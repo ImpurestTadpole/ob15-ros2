@@ -1,0 +1,9 @@
+# Set the current physical position of a joint as its new zero (home).
+# Physically move the joint to the desired home pose, then call this service.
+# The offset is stored in memory and can be saved back to motors.yaml.
+#
+# joint_name: name of the joint to zero, or "" to zero ALL joints
+string joint_name
+---
+bool success
+string message

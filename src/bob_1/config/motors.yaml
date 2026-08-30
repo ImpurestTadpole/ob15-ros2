@@ -1,0 +1,48 @@
+# Bob-1 wheel motor configuration for sts3215_node
+#
+# Bob-1 uses three STS3215 servos in wheel (velocity) mode to drive its
+# omni wheels.  Assign each motor a unique bus ID via the Feetech
+# configurator and update motor_ids below.
+#
+# Wheel layout (viewed from above):
+#
+#          wheel_3 (rear, ID 3)
+#              |
+#        base_link
+#       /           \
+# wheel_1 (ID 1)  wheel_2 (ID 2)
+# (front-left)    (front-right)
+
+sts3215_node:
+  ros__parameters:
+    port: /dev/ttyACM0
+    baud_rate: 1000000
+
+    # ── Motor ↔ joint mapping ─────────────────────────────────────────────
+    # Bus IDs must match what was programmed onto each servo.
+    motor_ids:   [1,         2,         3        ]
+    joint_names: ["wheel_1", "wheel_2", "wheel_3"]
+
+    # Wheel mode: velocity commands via WriteSpe / SyncWriteSpe
+    operating_mode: wheel
+
+    # ── Feedback & diagnostics ────────────────────────────────────────────
+    feedback_hz: 50.0
+    diag_hz: 1.0
+
+    # ── Speed / acceleration defaults ────────────────────────────────────
+    # Raw units: 0–3400 speed, 0–254 accel.
+    # 1500 raw ≈ 22 rpm — safe for initial testing.
+    default_speed: 1500
+    # Higher accel → wheel speed reaches Nav2 commands faster (WriteSpe trapezoid).
+    default_acc: 120
+
+    # ── Per-joint direction ───────────────────────────────────────────────
+    # Flip to -1 for any wheel that spins backwards relative to its joint
+    # frame defined in the URDF.
+    joint_directions: [1, 1, 1]
+
+    # ── Per-joint zero offsets (rad) ──────────────────────────────────────
+    # Run ~/set_zero_offset service after mechanical alignment, then
+    # paste the printed values here to persist them across restarts.
+    joint_offsets: [0.0, 0.0, 0.0]

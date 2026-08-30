@@ -1,0 +1,53 @@
+# moveit_controllers.yaml
+# Wires MoveIt's trajectory execution manager to the JointTrajectoryController
+# instances already defined in ob15_description/config/ob15_controllers.yaml.
+#
+# left_gripper_controller/right_gripper_controller/gantry_controller are
+# intentionally absent: per ob15_controllers.yaml they're
+# position_controllers/JointGroupPositionController (topic-based, no
+# FollowJointTrajectory action server), so MoveIt cannot execute through
+# them. left_gripper/right_gripper/torso stay planning-only SRDF groups
+# until those are changed to JointTrajectoryController/GripperActionController.
+
+moveit_simple_controller_manager:
+  ros__parameters:
+    controller_names:
+      - left_arm_controller
+      - right_arm_controller
+      - head_controller
+
+    left_arm_controller:
+      type: FollowJointTrajectory
+      action_ns: follow_joint_trajectory
+      default: true
+      joints:
+        - left_arm_joint_1
+        - left_arm_joint_2
+        - left_arm_joint_3
+        - left_arm_joint_4
+        - left_arm_joint_5
+
+    right_arm_controller:
+      type: FollowJointTrajectory
+      action_ns: follow_joint_trajectory
+      default: true
+      joints:
+        - right_arm_joint_1
+        - right_arm_joint_2
+        - right_arm_joint_3
+        - right_arm_joint_4
+        - right_arm_joint_5
+
+    head_controller:
+      type: FollowJointTrajectory
+      action_ns: follow_joint_trajectory
+      default: true
+      joints:
+        - head_pan_joint
+        - head_tilt_joint
+
+# Loaded via demo.launch.py's load_ros_params_yaml(), not passed as a raw
+# --params-file path, so this doesn't need the "/**: {ros__parameters: {...}}"
+# wrapper a strict rclcpp params-file parse would require for a bare
+# top-level scalar key.
+moveit_controller_manager: moveit_simple_controller_manager/MoveItSimpleControllerManager

@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>OB15 CONTROL</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">OB15</span>
+    <span class="brand-sub">CONTROL&nbsp;UNIT</span>
+  </div>
+  <div class="conn">
+    <span class="dot" id="conn-dot"></span>
+    <span id="conn-text">CONNECTING</span>
+  </div>
+</header>
+
+<!-- Always visible regardless of tab, so switching to SETUP/SCAN never
+     hides the fact that something is still running. -->
+<div class="status-strip" id="status-strip">
+  <span class="status-led" id="status-led"></span>
+  <span id="status-text">CHECKING…</span>
+  <button id="status-stop-btn" class="btn-link status-stop hidden">STOP</button>
+</div>
+
+<div class="safety-bar">
+  <button id="estop-btn" class="estop-btn">
+    <span class="estop-icon">&#9632;</span> E-STOP
+  </button>
+  <button id="stopall-btn" class="stopall-btn" title="Kill every running mode process">
+    STOP ALL
+  </button>
+  <button id="estop-info-btn" class="info-btn" aria-label="what does E-STOP do?">?</button>
+</div>
+<p class="safety-detail hidden" id="safety-detail">
+  E-STOP publishes <code>/e_stop</code> once to halt commanded base motion — it is
+  <strong>not</strong> a certified hardware latch (see README). STOP ALL just kills
+  this panel's running processes; it does not touch <code>/e_stop</code>.
+</p>
+
+<nav class="tabs" id="tabs">
+  <button class="tab active" data-tab="run"><span class="tab-icon">&#9632;</span>RUN</button>
+  <button class="tab" data-tab="scan"><span class="tab-icon">&#9678;</span>SCAN</button>
+  <button class="tab" data-tab="setup"><span class="tab-icon">&#9881;</span>SETUP</button>
+</nav>
+
+<main>
+  <section id="panel-run" class="panel grid active"><!-- run-mode cards injected here --></section>
+
+  <section id="panel-scan" class="panel grid-scan">
+    <p class="panel-intro">
+      Build a map by driving the robot around. Needs something to drive it —
+      pair with TELEOP in a second tab, or send it a path some other way.
+    </p>
+    <div class="grid"><!-- scan card injected here --></div>
+  </section>
+
+  <section id="panel-setup" class="panel">
+    <div class="card setup-card">
+      <div class="card-head">
+        <span class="card-num">00</span>
+        <span class="card-label">HARDWARE SETUP</span>
+      </div>
+      <p class="card-desc">
+        Set these once for this robot — they're saved in this browser and
+        applied automatically to every mode that needs them. You won't be
+        asked for a port again.
+      </p>
+      <div id="setup-fields" class="card-fields"><!-- global fields injected here --></div>
+      <div class="card-actions">
+        <button id="setup-save" class="btn btn-start">SAVE</button>
+      </div>
+      <p class="setup-status" id="setup-status" role="status"></p>
+    </div>
+  </section>
+</main>
+
+<template id="mode-card-tpl">
+  <section class="card">
+    <div class="card-head">
+      <span class="card-num"></span>
+      <span class="card-label"></span>
+      <span class="led" title="idle"></span>
+    </div>
+    <p class="card-desc"></p>
+    <p class="card-tag"></p>
+    <div class="card-fields"></div>
+    <p class="card-hint hidden"></p>
+    <div class="card-actions">
+      <button class="btn btn-start">START</button>
+      <button class="btn btn-stop" disabled>STOP</button>
+    </div>
+    <div class="card-meta">
+      <span class="uptime">IDLE</span>
+      <button class="btn-link log-toggle" aria-expanded="false">LOG ▾</button>
+    </div>
+    <pre class="log-panel hidden"></pre>
+  </section>
+</template>
+
+<div class="modal-overlay hidden" id="modal-overlay">
+  <div class="modal" role="alertdialog" aria-modal="true">
+    <p class="modal-message" id="modal-message"></p>
+    <div class="modal-actions">
+      <button class="btn" id="modal-cancel">CANCEL</button>
+      <button class="btn btn-start" id="modal-confirm">CONFIRM</button>
+    </div>
+  </div>
+</div>
+
+<footer class="footer">
+  <span>SERVED FROM <span id="footer-host">this device</span> · SAME-NETWORK ACCESS ONLY · NO AUTH</span>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# OB15 lift/gantry motor, on a DEDICATED lift-only bus (OPTIONAL / FUTURE).
+#
+# Not used by anything today: the lift is currently pre-positioned by
+# skill_executor_node.py shelling out to a LeRobot subprocess
+# (OB15Config + robot.lift_axis.apply_action(...)), not by a ROS2 node talking
+# to this bus directly. This config is here for if/when a ROS2-native lift
+# node is built (e.g. to pre-position the lift without spawning a Python
+# subprocess, or to expose lift height as a ROS2 topic/service for other
+# nodes to read). Until then, the lift only needs its own port at all if you
+# want the LeRobot-side arms to stop sharing a bus with it -- see
+# OB15Config.lift_axis.bus = "lift" + OB15Config.lift_port.
+#
+# Single motor, velocity-mode (matches LiftAxis's own P-controller-outputs-
+# velocity design in lerobot/robots/ob15/lift_axis.py). NEEDS BENCH
+# VERIFICATION -- direction/offset values here are placeholders.
+
+sts3215_node:
+  ros__parameters:
+    port: /dev/ob15_lift
+    baud_rate: 1000000
+
+    motor_ids:   [9]
+    joint_names: ["gantry_axis"]
+
+    robot_type: "generic"
+    operating_mode: wheel
+
+    feedback_hz: 50.0
+    diag_hz: 1.0
+
+    default_speed: 1500
+    default_acc: 120
+
+    joint_directions: [1]
+    joint_offsets: [0.0]

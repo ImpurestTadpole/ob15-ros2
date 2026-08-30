@@ -1,0 +1,92 @@
+# robot_localization EKF — fuses kiwi wheel odometry with ICM20948 IMU.
+#
+# Frame conventions (REP-105 / REP-103):
+#   world_frame = odom   → EKF publishes odom → base_link TF
+#   When use_imu:=true in bringup, kiwi_drive_node publish_tf is set to false
+#   and this EKF takes over the odom→base_link TF, giving slam_toolbox a
+#   gyro-corrected rotation estimate (dramatically reduces 180° turn failures).
+#
+# Source: http://docs.ros.org/en/humble/p/robot_localization/
+#
+# Sensor fusion matrix legend:
+#   [x, y, z,  roll, pitch, yaw,  vx, vy, vz,  vroll, vpitch, vyaw,  ax, ay, az]
+#   true  = include this state from this sensor
+#   false = ignore this state from this sensor
+#
+# Madgwick (imu.launch.py) publishes sensor_msgs/Imu on /imu — imu0 subscribes here.
+
+ekf_filter_node:
+  ros__parameters:
+    # Jetson under load (Nav2 + slam): 15 Hz stays within period when CPU spikes.
+    frequency:        15.0     # Hz
+    sensor_timeout:   0.1      # s — drop sensor if silent this long
+    two_d_mode:       true     # 2D robot — ignore z, roll, pitch
+    print_diagnostics: false
+
+    map_frame:       map
+    odom_frame:      odom
+    base_link_frame: base_link
+    world_frame:     odom      # publish odom → base_link TF
+
+    # ── Wheel odometry ────────────────────────────────────────────────────
+    # kiwi_drive_node publishes /odom (nav_msgs/Odometry).
+    #
+    # Velocity-only: do NOT feed accumulated x/y/yaw positions into the EKF.
+    # Rationale: on a holonomic robot the position rows are dead-reckoning integrals
+    # that drift with every wheel slip (rotation = high slip on omni).  Giving absolute
+    # drift positions to the EKF anchors it to noise.  Instead:
+    #   - EKF uses instantaneous velocities from the wheel encoders (good short-term)
+    #   - SLAM corrects the long-term position via the map→odom transform
+    #   - IMU gyro corrects the yaw rate
+    #
+    # If you see erratic odom→base_link jumps, also verify wheel_radius in
+    # config/kinematics.yaml by driving the robot 1 m in a straight line and
+    # checking that /odom shows ~1 m displacement. The URDF inertia estimate gives
+    # ~29 mm but 80 mm is configured — measure the physical wheel rolling radius.
+    odom0: /odom
+    odom0_config: [false, false, false,   # x, y, z  — ignore drift-prone dead-reckoning
+                   false, false, false,   # roll, pitch, yaw — SLAM owns global yaw
+                   true,  true,  false,   # vx, vy  — instantaneous wheel velocity
+                   false, false, true,    # vyaw    — wheel yaw rate
+                   false, false, false]
+    odom0_queue_size:    5
+    odom0_differential:  false
+    odom0_relative:      false
+
+    # ── ICM20948 IMU ──────────────────────────────────────────────────────
+    # Angular velocity (vyaw) from gyro — primary benefit for turns vs omni slip.
+    # Absolute yaw from Madgwick/orientation is OFF by default: magnetometers on a
+    # metal chassis fight LiDAR and cause slow “rotation drift” on the map.
+    # Enable Madgwick use_mag + set yaw true below only if you have good mag calibration.
+    #
+    # If your ICM20948 driver only publishes raw gyro+accel (no orientation):
+    #   Set the orientation row (roll/pitch/yaw) all to false (already so except yaw).
+    imu0: /imu
+    imu0_config: [false, false, false,
+                  false, false, false,   # no absolute yaw from IMU — LiDAR + wheel yaw dominate
+                  false, false, false,
+                  false, false, true,    # vyaw from gyro (most important — fixes 180° slip)
+                  false, false, false]   # ax, ay OFF — accelerometer noise on motor chassis causes TF jitter
+    imu0_queue_size:   5      # was 20 — drops backlogged IMU frames at startup
+    imu0_differential: false
+    imu0_relative:     false
+    imu0_remove_gravitational_acceleration: true
+
+    # ── Process noise ─────────────────────────────────────────────────────
+    # Larger diagonal = trust measurements over model prediction more.
+    # Reduce position noise if odometry is good; increase yaw noise if wheels slip.
+    process_noise_covariance: [0.05, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.05, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.06, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.03, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.03, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.06, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.025,0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.025,0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.04, 0.0,  0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,  0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,  0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.02, 0.0,  0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,  0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.01, 0.0,
+                               0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.015]

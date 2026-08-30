@@ -1,0 +1,1341 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This URDF was automatically created by SolidWorks to URDF Exporter! Originally created by Stephen Brawner (brawner@gmail.com) 
+     Commit Version: 1.6.0-4-g7f85cfe  Build Version: 1.6.7995.38578
+     For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
+<robot
+  name="ob15_v3.4.0">
+  <link
+    name="base_link">
+    <inertial>
+      <origin
+        xyz="0.000227406923243044 0.0130671772724113 0.220128853163736"
+        rpy="0 0 0" />
+      <mass
+        value="3.80129481000651" />
+      <inertia
+        ixx="0.0154062960624863"
+        ixy="2.36321257645946E-06"
+        ixz="-9.80680132287275E-06"
+        iyy="0.0156716898027313"
+        iyz="0.000155745615214642"
+        izz="0.0108067643554864" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="imu">
+    <inertial>
+      <origin
+        xyz="-0.000105429911337045 -0.0136768747498308 -0.000586751319977666"
+        rpy="0 0 0" />
+      <mass
+        value="0.000983130114678669" />
+      <inertia
+        ixx="4.80453456856933E-08"
+        ixy="-1.86464465664497E-11"
+        ixz="1.81575117408278E-12"
+        iyy="2.7278081339041E-08"
+        iyz="-1.83135751440595E-11"
+        izz="7.48563768128323E-08" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/imu.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.894117647058823 0.913725490196078 0.929411764705882 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/imu.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left joint 5"
+    type="fixed">
+    <origin
+      xyz="0.01324 -0.03738 0.09465"
+      rpy="0 0 -1.5707963267949" />
+    <parent
+      link="base_link" />
+    <child
+      link="imu" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="lidar">
+    <inertial>
+      <origin
+        xyz="1.09809425005158E-05 9.50156195258844E-05 -0.0180299082935733"
+        rpy="0 0 0" />
+      <mass
+        value="0.0403780051470826" />
+      <inertia
+        ixx="7.61675639579506E-06"
+        ixy="-9.92757712248929E-08"
+        ixz="5.59827255518102E-09"
+        iyy="7.68872455977658E-06"
+        iyz="5.26078132526942E-08"
+        izz="8.28491578675717E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/lidar.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/lidar.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="lidar"
+    type="fixed">
+    <origin
+      xyz="0 -0.07 0.1313"
+      rpy="0 0 -1.5707963267949" />
+    <parent
+      link="base_link" />
+    <child
+      link="lidar" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="gantry">
+    <inertial>
+      <origin
+        xyz="0.00766060821112642 0.000266090457667407 0.0602936521649751"
+        rpy="0 0 0" />
+      <mass
+        value="1.15156936218214" />
+      <inertia
+        ixx="0.00182596681483313"
+        ixy="-2.68480385243205E-06"
+        ixz="4.41016132091957E-05"
+        iyy="0.000569012861303081"
+        iyz="5.15560943421373E-06"
+        izz="0.00206128522528241" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/gantry.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/gantry.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="gantry_axis"
+    type="prismatic">
+    <origin
+      xyz="-0.000400000000000004 0.021799999999986 0.602"
+      rpy="0 0 -1.5707963267949" />
+    <parent
+      link="base_link" />
+    <child
+      link="gantry" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="left arm joint 1">
+    <inertial>
+      <origin
+        xyz="0.0310654654485579 0.00287208219688659 0.0123317354299847"
+        rpy="0 0 0" />
+      <mass
+        value="0.124593453165471" />
+      <inertia
+        ixx="5.55654382628675E-05"
+        ixy="-4.11688667006904E-07"
+        ixz="-4.5431846515384E-06"
+        iyy="5.96463816650412E-05"
+        iyz="1.92837324062342E-08"
+        izz="3.01527748323052E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left arm joint 1"
+    type="revolute">
+    <origin
+      xyz="0.0322872097975538 0.160320112477231 0.127537130191141"
+      rpy="0 0.00872664625997794 0" />
+    <parent
+      link="gantry" />
+    <child
+      link="left arm joint 1" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="left arm joint 2">
+    <inertial>
+      <origin
+        xyz="-0.0744632434878364 0.0188684646069674 0.000925271733399069"
+        rpy="0 0 0" />
+      <mass
+        value="0.159995166031966" />
+      <inertia
+        ixx="5.79761562045512E-05"
+        ixy="-1.39350080533991E-06"
+        ixz="-6.48557131577819E-06"
+        iyy="0.000151775948903435"
+        iyz="3.4447911580617E-08"
+        izz="0.000186575122412643" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left arm joint 1"
+    type="revolute">
+    <origin
+      xyz="0.0319717281138637 -0.0136589564859175 0.0542469531844121"
+      rpy="-0.000741227383288956 -0.00869511073876354 0.0850419404381087" />
+    <parent
+      link="left arm joint 1" />
+    <child
+      link="left arm joint 2" />
+    <axis
+      xyz="0 0.999999725290995 0.000741227315407504" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="left arm joint 3">
+    <inertial>
+      <origin
+        xyz="0.0790340765699223 0.0182569842857346 0.00161033864381988"
+        rpy="0 0 0" />
+      <mass
+        value="0.149423159890514" />
+      <inertia
+        ixx="4.71746981061866E-05"
+        ixy="-9.04133552615561E-07"
+        ixz="1.66119422477762E-06"
+        iyy="0.000101344756992935"
+        iyz="7.21980183905642E-08"
+        izz="0.000131271693190436" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left arm joint 3"
+    type="revolute">
+    <origin
+      xyz="-0.113557962424135 0.00247705488725469 0.0238148463304524"
+      rpy="0.00946710652767006 -0.0305422511812739 1.16016730833364E-05" />
+    <parent
+      link="left arm joint 2" />
+    <child
+      link="left arm joint 3" />
+    <axis
+      xyz="0 -1 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="left arm joint 4">
+    <inertial>
+      <origin
+        xyz="0.0359383172414235 0.0275675001540722 0.000239112461338564"
+        rpy="0 0 0" />
+      <mass
+        value="0.0742178834360231" />
+      <inertia
+        ixx="2.43970257918825E-05"
+        ixy="-1.84763700001348E-06"
+        ixz="-7.18033606287862E-08"
+        iyy="1.65414623537099E-05"
+        iyz="-3.67094584684858E-09"
+        izz="3.13245599620001E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 4.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left arm joint 4"
+    type="revolute">
+    <origin
+      xyz="0.134112624307316 0.00115539370246412 0.00496444983642397"
+      rpy="0.00872978111458258 0.0267996736912674 -0.00849238077350684" />
+    <parent
+      link="left arm joint 3" />
+    <child
+      link="left arm joint 4" />
+    <axis
+      xyz="0 1 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="left arm joint 5">
+    <inertial>
+      <origin
+        xyz="0.0501463120901506 0.000151011489472413 0.00868579197569508"
+        rpy="0 0 0" />
+      <mass
+        value="0.169502728945452" />
+      <inertia
+        ixx="5.94344709815636E-05"
+        ixy="2.02651931024528E-07"
+        ixz="-9.80696148790283E-07"
+        iyy="4.09653960243621E-05"
+        iyz="5.27627168857999E-09"
+        izz="8.88386109591778E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 5.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left arm joint 5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left arm joint 5"
+    type="revolute">
+    <origin
+      xyz="0.0605500000000011 0.019627206566553 0"
+      rpy="-0.0276155589723225 0 0" />
+    <parent
+      link="left arm joint 4" />
+    <child
+      link="left arm joint 5" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="left wrist camera">
+    <inertial>
+      <origin
+        xyz="-0.0132485462426345 -0.000187892935220535 -0.000367245282476447"
+        rpy="0 0 0" />
+      <mass
+        value="0.00437815290412137" />
+      <inertia
+        ixx="3.61122902775765E-07"
+        ixy="-7.13745909569918E-09"
+        ixz="-1.39504882325031E-08"
+        iyy="3.59835388945707E-07"
+        iyz="-1.03097448167475E-08"
+        izz="3.55130821317718E-07" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left wrist camera.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.250980392156863 0.250980392156863 0.250980392156863 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left wrist camera.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left wrist camera"
+    type="fixed">
+    <origin
+      xyz="0.0443716990492496 0 0.0601149267943406"
+      rpy="0 0.436332312998577 0" />
+    <parent
+      link="left arm joint 5" />
+    <child
+      link="left wrist camera" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="left pincopen gripper">
+    <inertial>
+      <origin
+        xyz="-0.00311853091152015 -9.11493103217254E-13 -2.00361949254102E-12"
+        rpy="0 0 0" />
+      <mass
+        value="0.00456369784198676" />
+      <inertia
+        ixx="8.48643461944272E-07"
+        ixy="-4.64458191635769E-17"
+        ixz="-2.22753574397015E-17"
+        iyy="1.82541355179797E-07"
+        iyz="-3.09787671173945E-15"
+        izz="7.06087180154131E-07" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left pincopen gripper.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.250980392156863 0.250980392156863 0.250980392156863 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/left pincopen gripper.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="left pincopen gripper joint"
+    type="fixed">
+    <origin
+      xyz="0.0081166 0 0"
+      rpy="0 0 0" />
+    <parent
+      link="left arm joint 5" />
+    <child
+      link="left pincopen gripper" />
+    <axis
+      xyz="0 0 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="right joint 1">
+    <inertial>
+      <origin
+        xyz="0.031052767632245 0.00300626323134756 0.0123317353940338"
+        rpy="0 0 0" />
+      <mass
+        value="0.124593454377926" />
+      <inertia
+        ixx="5.55690727728036E-05"
+        ixy="-4.2930347136981E-07"
+        ixz="-4.54322567847517E-06"
+        iyy="5.96427489067239E-05"
+        iyz="-3.43600991275602E-10"
+        izz="3.01527753923776E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right joint 1"
+    type="revolute">
+    <origin
+      xyz="0.0322872097975536 -0.159624432469794 0.127537130191141"
+      rpy="0 0.00872664625997127 0" />
+    <parent
+      link="gantry" />
+    <child
+      link="right joint 1" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="right joint 2">
+    <inertial>
+      <origin
+        xyz="-0.0743876214987609 0.0188691468108575 0.00347659615491358"
+        rpy="0 0 0" />
+      <mass
+        value="0.159995167437852" />
+      <inertia
+        ixx="5.7682226861924E-05"
+        ixy="-1.39541116279169E-06"
+        ixz="-2.04051519978043E-06"
+        iyy="0.000151776018161856"
+        iyz="1.08388365272491E-07"
+        izz="0.000186868981618547" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right joint 2"
+    type="revolute">
+    <origin
+      xyz="0.0321062954037278 -0.0143673143613275 0.0542469531844115"
+      rpy="0 0 0.089362115821264" />
+    <parent
+      link="right joint 1" />
+    <child
+      link="right joint 2" />
+    <axis
+      xyz="0 -1 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="right joint 3">
+    <inertial>
+      <origin
+        xyz="0.079017707833239 0.0182364273321905 0.00243527564640988"
+        rpy="0 0 0" />
+      <mass
+        value="0.149423159303969" />
+      <inertia
+        ixx="4.71526801261869E-05"
+        ixy="-9.12986867076584E-07"
+        ixz="9.446439444383E-07"
+        iyy="0.000101345908911825"
+        iyz="-1.96771408867337E-07"
+        izz="0.00013129255741167" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right joint 3"
+    type="revolute">
+    <origin
+      xyz="-0.112669978235763 0.00164473878679347 0.0277044207238661"
+      rpy="0 0 0" />
+    <parent
+      link="right joint 2" />
+    <child
+      link="right joint 3" />
+    <axis
+      xyz="0 -0.999961923064171 -0.00872653549837383" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="right joint 4">
+    <inertial>
+      <origin
+        xyz="0.0359383165528689 0.0275675006675697 0.000239116938436923"
+        rpy="0 0 0" />
+      <mass
+        value="0.0742178772429043" />
+      <inertia
+        ixx="2.43970287363736E-05"
+        ixy="-1.84764083236887E-06"
+        ixz="-7.18084767168605E-08"
+        iyy="1.65414610591417E-05"
+        iyz="-3.66727062566806E-09"
+        izz="3.13245620022452E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 4.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right joint 4"
+    type="revolute">
+    <origin
+      xyz="0.13405696222241 5.23707669716489E-05 0.00608544898702867"
+      rpy="0.0175391099788748 -0.0384233911415105 -0.00932730379469511" />
+    <parent
+      link="right joint 3" />
+    <child
+      link="right joint 4" />
+    <axis
+      xyz="0 -1 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="right joint 5">
+    <inertial>
+      <origin
+        xyz="0.0501463117110603 3.28872406854253E-05 0.0086870440234762"
+        rpy="0 0 0" />
+      <mass
+        value="0.169502734857373" />
+      <inertia
+        ixx="5.94344759258232E-05"
+        ixy="2.1597052742505E-07"
+        ixz="-9.77852008703095E-07"
+        iyy="4.09741046617679E-05"
+        iyz="-6.45653333751308E-07"
+        izz="8.88299066568688E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 5.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right joint 5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right joint 5"
+    type="revolute">
+    <origin
+      xyz="0.060550000000002 0.0196272065665533 0"
+      rpy="-0.0206201338931448 0 0" />
+    <parent
+      link="right joint 4" />
+    <child
+      link="right joint 5" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="right camera">
+    <inertial>
+      <origin
+        xyz="-0.0132485462426345 -0.00018789293522059 -0.000367245282476558"
+        rpy="0 0 0" />
+      <mass
+        value="0.00437815290412139" />
+      <inertia
+        ixx="3.61122902775769E-07"
+        ixy="-7.137459095699E-09"
+        ixz="-1.39504882325024E-08"
+        iyy="3.5983538894571E-07"
+        iyz="-1.03097448167476E-08"
+        izz="3.55130821317721E-07" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right camera.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.250980392156863 0.250980392156863 0.250980392156863 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right camera.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right camera"
+    type="fixed">
+    <origin
+      xyz="0.04437169904925 -0.000817453227120735 0.0601093686018283"
+      rpy="0.0150041861327257 0.436289198886664 0.00634084763337001" />
+    <parent
+      link="right joint 5" />
+    <child
+      link="right camera" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="right pincopen gripper">
+    <inertial>
+      <origin
+        xyz="-0.00311853091114783 -9.10216346738935E-13 -2.03681516097731E-12"
+        rpy="0 0 0" />
+      <mass
+        value="0.00456369784174775" />
+      <inertia
+        ixx="8.48643461881271E-07"
+        ixy="-4.47792016033346E-17"
+        ixz="-2.03393736828602E-17"
+        iyy="1.82541355089835E-07"
+        iyz="-3.11329249675842E-15"
+        izz="7.06087180113599E-07" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right pincopen gripper.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.250980392156863 0.250980392156863 0.250980392156863 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/right pincopen gripper.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="right pincopen gripper joint"
+    type="fixed">
+    <origin
+      xyz="0.00811658208409075 0 0"
+      rpy="0.0135985929851439 0 0" />
+    <parent
+      link="right joint 5" />
+    <child
+      link="right pincopen gripper" />
+    <axis
+      xyz="0 0 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="wheel 1">
+    <inertial>
+      <origin
+        xyz="-5.59470041822108E-09 0.0204310509222904 -1.58441196010384E-07"
+        rpy="0 0 0" />
+      <mass
+        value="0.18079654796542" />
+      <inertia
+        ixx="4.08531204954583E-05"
+        ixy="-5.72567124412787E-11"
+        ixz="7.91740570705575E-11"
+        iyy="7.76019017913277E-05"
+        iyz="2.11949567282209E-12"
+        izz="4.08552218323446E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/wheel 1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/wheel 1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="wheel 1"
+    type="continuous">
+    <origin
+      xyz="0.094724 -0.054833 0.01725"
+      rpy="0 0 -2.0944" />
+    <parent
+      link="base_link" />
+    <child
+      link="wheel 1" />
+    <axis
+      xyz="0 -1 0" />
+  </joint>
+  <link
+    name="wheel 2">
+    <inertial>
+      <origin
+        xyz="1.60722438504769E-11 0.0204312012227634 -1.5046547341413E-11"
+        rpy="0 0 0" />
+      <mass
+        value="0.180788293332334" />
+      <inertia
+        ixx="4.085192685007E-05"
+        ixy="5.5770195031426E-15"
+        ixz="-5.42518050005701E-10"
+        iyy="7.75961317301272E-05"
+        iyz="-2.43519012431863E-15"
+        izz="4.08507153608067E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/wheel 2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/wheel 2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="wheel 2"
+    type="continuous">
+    <origin
+      xyz="0.000125 0.10945 0.01725"
+      rpy="0 0 0" />
+    <parent
+      link="base_link" />
+    <child
+      link="wheel 2" />
+    <axis
+      xyz="0 -1 0" />
+  </joint>
+  <link
+    name="wheel 3">
+    <inertial>
+      <origin
+        xyz="-4.990693899809E-10 0.0204312259881899 1.99871350459874E-07"
+        rpy="0 0 0" />
+      <mass
+        value="0.180794754892371" />
+      <inertia
+        ixx="4.08535116480962E-05"
+        ixy="2.7728112727166E-11"
+        ixz="-2.48816352606191E-13"
+        iyy="7.7600658011697E-05"
+        iyz="4.55334575632192E-14"
+        izz="4.08535957890971E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/wheel 3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/wheel 3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="wheel 3"
+    type="continuous">
+    <origin
+      xyz="-0.094849 -0.054617 0.01725"
+      rpy="0 0 2.0944" />
+    <parent
+      link="base_link" />
+    <child
+      link="wheel 3" />
+    <axis
+      xyz="0 -1 0" />
+  </joint>
+  <link
+    name="head pan">
+    <inertial>
+      <origin
+        xyz="-0.0170482634587081 -0.000316625286364786 0.0191638225436314"
+        rpy="0 0 0" />
+      <mass
+        value="0.071987219642122" />
+      <inertia
+        ixx="1.41294096986022E-05"
+        ixy="-1.67560861564816E-08"
+        ixz="3.07921243757287E-06"
+        iyy="1.95761581702568E-05"
+        iyz="6.50498057887703E-09"
+        izz="2.27972031478547E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/head pan.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/head pan.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="head pan"
+    type="revolute">
+    <origin
+      xyz="0.000124999999999999 0.1031 0.9803"
+      rpy="0 0 -1.50209941970646" />
+    <parent
+      link="base_link" />
+    <child
+      link="head pan" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="head tilt">
+    <inertial>
+      <origin
+        xyz="0.000997376717798287 0.0183477547460805 0.0313905398485486"
+        rpy="0 0 0" />
+      <mass
+        value="0.0670013616786922" />
+      <inertia
+        ixx="6.65298332593209E-05"
+        ixy="9.91978508704158E-08"
+        ixz="6.21157066082086E-06"
+        iyy="3.49849308139934E-05"
+        iyz="4.38764295061823E-08"
+        izz="6.1192281473073E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/head tilt.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/head tilt.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="head tilt"
+    type="revolute">
+    <origin
+      xyz="-7.5183784488439E-05 -0.0192 0.0245483439040739"
+      rpy="0 0 0" />
+    <parent
+      link="head pan" />
+    <child
+      link="head tilt" />
+    <axis
+      xyz="0 -1 0" />
+    <limit
+      lower="0"
+      upper="0"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="head camera">
+    <inertial>
+      <origin
+        xyz="-0.0125690851839576 0.00112822879882427 -0.000211524168915123"
+        rpy="0 0 0" />
+      <mass
+        value="0.0456875670240439" />
+      <inertia
+        ixx="2.75472983091098E-05"
+        ixy="3.80681931993339E-07"
+        ixz="5.62879159948433E-09"
+        iyy="4.13493515327641E-06"
+        iyz="1.03963983925076E-09"
+        izz="2.78322772603417E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/head camera.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.866666666666667 0.909803921568627 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://ob15_v3.4.0/meshes/head camera.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="head camera"
+    type="fixed">
+    <origin
+      xyz="0.0366023423326337 -0.00100000000005622 0.0557144978635244"
+      rpy="5.35514883771973E-05 0.0432356894396845 0.00123897986786017" />
+    <parent
+      link="head pan" />
+    <child
+      link="head camera" />
+    <axis
+      xyz="0.118266098990224 0.987104736161685 -0.107883742174828" />
+  </joint>
+</robot>

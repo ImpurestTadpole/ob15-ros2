@@ -1,0 +1,11 @@
+# Scan the servo bus for all responding motor IDs.
+# Returns IDs, voltages, and current positions of every motor found.
+# Useful for initial setup and diagnosing wiring issues.
+#
+# (no request fields – just call it)
+---
+int32[]   motor_ids
+float32[] voltages    # volts
+float32[] positions   # radians
+bool      success
+string    message

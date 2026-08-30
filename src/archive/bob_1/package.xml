@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>bob_1</name>
+  <version>1.0.0</version>
+  <description>
+    Robot description, bringup, SLAM, navigation and teleop for Bob-1:
+    a 3-wheel omni-drive mobile robot with an LD06 LiDAR and Intel RealSense D435i.
+    Motor control is handled by the sts3215_control package.
+  </description>
+  <maintainer email="TODO@email.com">TODO</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- Robot description -->
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher_gui</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <!-- Visualisation -->
+  <exec_depend>rviz2</exec_depend>
+
+  <!-- Kinematics node -->
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+
+  <!-- Motor control -->
+  <exec_depend>sts3215_control</exec_depend>
+
+  <!-- Perception (clone/build under ~/ros2_ws/src if not available via apt) -->
+  <exec_depend>ldlidar_stl_ros2</exec_depend>
+  <exec_depend>realsense2_camera</exec_depend>
+
+  <!-- Teleop -->
+  <exec_depend>teleop_twist_keyboard</exec_depend>
+  <exec_depend>joy</exec_depend>
+  <exec_depend>teleop_twist_joy</exec_depend>
+
+  <!-- RTAB-Map 3D SLAM (RGB-D + optional scan); apt: ros-humble-rtabmap-launch -->
+  <exec_depend>rtabmap_launch</exec_depend>
+  <exec_depend>image_transport</exec_depend>
+
+  <!-- SLAM + Navigation -->
+  <exec_depend>slam_toolbox</exec_depend>
+  <exec_depend>nav2_bringup</exec_depend>
+  <exec_depend>nav2_behaviors</exec_depend>
+  <exec_depend>nav2_amcl</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>nav2_simple_commander</exec_depend>
+
+  <!-- IMU fusion (optional, needed when imu.launch.py is used on the Jetson) -->
+  <exec_depend>imu_tools</exec_depend>
+  <exec_depend>imu_filter_madgwick</exec_depend>
+  <exec_depend>robot_localization</exec_depend>
+  <!-- ros2_icm20948 is NOT listed here: PC/laptop only needs bob_1 for teleop/RViz.
+       Build https://github.com/norlab-ulaval/ros2_icm20948 on the Jetson alongside bob_1 for imu.launch.py -->
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

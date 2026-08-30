@@ -1,0 +1,7 @@
+# Applied in-scope via SetParametersFromFile in rtabmap_mapping.launch.py so the
+# upstream rtabmap.launch.py node still receives these without patching apt packages.
+#
+# tf_tolerance: relax TF lookups when wheel+EKF TF lags slightly behind LiDAR/camera stamps.
+/rtabmap/rtabmap:
+  ros__parameters:
+    tf_tolerance: 0.35

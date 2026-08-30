@@ -1,0 +1,66 @@
+# udev rules for ob15 robot — stable device names
+#
+# Provides:
+#   /dev/ob15_bus1   — Feetech bus1 (left arm + kiwi base, ttyACM*)
+#   /dev/ob15_bus2   — Feetech bus2 (right arm + lift, ttyACM*)
+#   /dev/ob15_cam_head        — D435i / head camera (V4L2)
+#   /dev/ob15_cam_left_wrist  — left wrist Innomaker (V4L2)
+#   /dev/ob15_cam_right_wrist — right wrist Innomaker (V4L2)
+#
+# INSTALL (run scripts/setup_udev.sh, or manually):
+#   1. Fill in ATTRS{serial} values below from your hardware
+#   2. sudo cp 99-ob15.rules /etc/udev/rules.d/
+#   3. sudo udevadm control --reload-rules && sudo udevadm trigger
+#   4. ls -la /dev/ob15_*     # verify all symlinks appear
+#
+# HOW TO FIND SERIAL NUMBERS:
+#   Plug in each USB device alone, then run:
+#     udevadm info -a /dev/ttyACM0 | grep -E 'ATTRS.serial'    (for buses)
+#     udevadm info -a /dev/video4  | grep -E 'ATTRS.serial'    (for cameras)
+#   Or use:  scripts/setup_udev.sh  -- it detects and prints them for you.
+#
+# NOTE: Camera V4L2 device nodes ending in 0, 2, 4 ... are the video nodes.
+# Nodes ending in 1, 3, 5 ... are metadata nodes — exclude them with
+# ENV{ID_V4L_CAPABILITIES}==":capture:".
+
+# ── Feetech bus1: left arm (IDs 1-6) + kiwi base wheels (IDs 7-9) ──────────
+# ttyACM1 on this system — serial confirmed via setup_udev.sh
+SUBSYSTEM=="tty", \
+  ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", \
+  ATTRS{serial}=="5AE6086368", \
+  SYMLINK+="ob15_bus1", MODE="0666", TAG+="uaccess"
+
+# ── Feetech bus2: right arm (IDs 1-6) + lift motor (ID 9) ───────────────────
+# ttyACM0 on this system — serial confirmed via setup_udev.sh
+SUBSYSTEM=="tty", \
+  ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", \
+  ATTRS{serial}=="5AE6080648", \
+  SYMLINK+="ob15_bus2", MODE="0666", TAG+="uaccess"
+
+# ── Head camera: Intel RealSense D435i (exposed as V4L2 on Jetson) ───────────
+# The D435i registers multiple video nodes; ID_V4L_CAPABILITIES selects capture.
+# Serial confirmed via setup_udev.sh (254343060891).
+# Note: RealSense-ROS driver auto-discovers by USB serial — this symlink is
+# provided for convenience but is not strictly required for nav.
+SUBSYSTEM=="video4linux", \
+  ATTRS{idVendor}=="8086", ATTRS{idProduct}=="0b3a", \
+  ATTRS{serial}=="254343060891", \
+  ENV{ID_V4L_CAPABILITIES}==":capture:", \
+  KERNEL=="video0", \
+  SYMLINK+="ob15_cam_head", MODE="0666", TAG+="uaccess"
+
+# ── Left wrist camera: Innomaker USB camera (USB port 1-2.4.2) ───────────────
+# Both Innomaker cameras report serial SN0001; distinguished by USB port path.
+# Swap KERNELS values here if left/right are physically reversed.
+SUBSYSTEM=="video4linux", \
+  ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="6366", \
+  KERNELS=="1-2.4.2", \
+  ENV{ID_V4L_CAPABILITIES}==":capture:", \
+  SYMLINK+="ob15_cam_left_wrist", MODE="0666", TAG+="uaccess"
+
+# ── Right wrist camera: Innomaker USB camera (USB port 1-2.4.3) ──────────────
+SUBSYSTEM=="video4linux", \
+  ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="6366", \
+  KERNELS=="1-2.4.3", \
+  ENV{ID_V4L_CAPABILITIES}==":capture:", \
+  SYMLINK+="ob15_cam_right_wrist", MODE="0666", TAG+="uaccess"

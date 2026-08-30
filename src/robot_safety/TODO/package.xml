@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>robot_safety</name>
+  <version>0.1.0</version>
+  <description>
+    Velocity limiter, command watchdog, and E-stop handler for the robot.
+
+    Sits between command publishers (Nav2, bridge, voice, joy) and the wheel
+    driver. Clips velocities to safe ranges, stops the robot if commands go
+    silent, and provides a hardware E-stop hook.
+
+    Designed for bob_1 platform and forward-compatible with full XLerobot
+    (when arms and lift are added, this package gains lift_limiter and
+    arm_limiter nodes).
+  </description>
+  <maintainer email="TODO@email.com">TODO</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

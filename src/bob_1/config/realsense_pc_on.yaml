@@ -1,0 +1,13 @@
+# Used when realsense_pointcloud:=true (robot.launch.py → rs_launch.py config_file).
+# LibRealSense 2.57+ NEON point cloud registers ROS params under pointcloud__neon_.* (see
+# named_filter.cpp). robot.launch also passes pointcloud.enable:=true (rs_launch whitelist);
+# keep both: short names for launch/docs, neon_* so declare_parameter overrides match the driver.
+# stream_filter: 2 = color texture (RS2_STREAM_COLOR); 1 = depth, 3 = IR.
+# enable_rgbd: RTAB-Map uses /color + /aligned_depth, not the combined rgbd message.
+enable_sync: true
+align_depth.enable: true
+enable_rgbd: false
+pointcloud.enable: true
+pointcloud__neon_.enable: true
+pointcloud__neon_.stream_filter: 2
+pointcloud__neon_.allow_no_texture_points: true

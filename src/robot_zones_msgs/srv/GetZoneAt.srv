@@ -1,0 +1,23 @@
+# GetZoneAt.srv
+# Point-in-polygon room lookup: "which zone contains this map-frame point?"
+#
+# Distinct from GetZone.srv (name -> zone data). This is the reverse
+# direction: (x, y) -> which zone's region_polygon contains it, if any.
+# Only zones with a region_polygon defined in apartment_zones.yaml are
+# considered -- point-only zones (no region_polygon) can never match here,
+# since they have no area, only a parking_pose.
+#
+# If the point falls inside more than one zone's polygon (overlapping
+# regions -- shouldn't normally happen but isn't validated against), the
+# first match in zones_file's list order wins; matches lists every zone
+# that actually contains the point, for callers that want to detect and
+# handle overlap themselves.
+
+float64 x
+float64 y
+
+---
+
+bool success
+string zone_name          # first matching zone's name; empty if none matched
+string[] matches          # every matching zone's name, in zones_file order

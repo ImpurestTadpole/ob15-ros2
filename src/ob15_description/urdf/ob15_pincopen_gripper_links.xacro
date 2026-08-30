@@ -1,0 +1,156 @@
+<?xml version="1.0"?>
+<!--
+  OB15 PincOpen gripper links
+
+  finger_mesh_variant:
+    detailed — full-resolution finger STLs (default, matches pinc_open_driver RViz)
+    simple   — simplified finger STLs (lighter mesh, same kinematics)
+    new      — custom new_finger.STL on both finger links (visual only)
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:macro name="ob15_pincopen_gripper_links"
+               params="prefix finger_mesh_variant:=detailed">
+
+    <xacro:property name="mesh_scale" value="0.001 0.001 0.001"/>
+    <xacro:property name="linkage_color" value="0 0.5 1.0 1.0"/>
+    <xacro:property name="tip_color" value="0 0 0.7 1.0"/>
+    <xacro:property name="new_finger_mesh"
+                    value="package://pinc_open_driver/meshes/new_finger.STL"/>
+    <!-- new_finger.STL visual offsets (mm-scale mesh ×0.001); tuned vs Pollen finger hinge -->
+    <xacro:property name="new_finger_origin_right" value="-0.026918 -0.008662 -0.008500"/>
+    <xacro:property name="new_finger_rpy_right"    value="0 0 0"/>
+    <xacro:property name="new_finger_origin_left"  value="0.039402 0.008866 -0.008561"/>
+    <xacro:property name="new_finger_rpy_left"     value="0 0 ${pi}"/>
+
+    <xacro:if value="${finger_mesh_variant == 'simple'}">
+      <xacro:property name="finger_visual_mesh" value="simple"/>
+    </xacro:if>
+    <xacro:if value="${finger_mesh_variant == 'new'}">
+      <xacro:property name="finger_visual_mesh" value="new"/>
+    </xacro:if>
+    <xacro:unless value="${finger_mesh_variant == 'simple' or finger_mesh_variant == 'new'}">
+      <xacro:property name="finger_visual_mesh" value="detailed"/>
+    </xacro:unless>
+
+    <xacro:macro name="pinc_inertial" params="mass ixx:=1e-6 iyy:=1e-6 izz:=1e-6">
+      <inertial>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <mass value="${mass}"/>
+        <inertia ixx="${ixx}" ixy="0" ixz="0" iyy="${iyy}" iyz="0" izz="${izz}"/>
+      </inertial>
+    </xacro:macro>
+
+    <xacro:macro name="pinc_visual_mesh"
+                 params="mesh_file color_rgba:='0 0 1.0 1.0' origin_xyz:='0 0 0' origin_rpy:='0 0 0'">
+      <visual>
+        <origin xyz="${origin_xyz}" rpy="${origin_rpy}"/>
+        <geometry>
+          <mesh filename="${mesh_file}" scale="${mesh_scale}"/>
+        </geometry>
+        <material name="pinc_${prefix}_${mesh_file}">
+          <color rgba="${color_rgba}"/>
+        </material>
+      </visual>
+    </xacro:macro>
+
+    <xacro:macro name="pinc_finger_visual" params="side">
+      <xacro:if value="${finger_visual_mesh == 'new' and side == 'right'}">
+        <xacro:pinc_visual_mesh mesh_file="${new_finger_mesh}" color_rgba="${tip_color}"
+            origin_xyz="${new_finger_origin_right}" origin_rpy="${new_finger_rpy_right}"/>
+      </xacro:if>
+      <xacro:if value="${finger_visual_mesh == 'new' and side == 'left'}">
+        <xacro:pinc_visual_mesh mesh_file="${new_finger_mesh}" color_rgba="${tip_color}"
+            origin_xyz="${new_finger_origin_left}" origin_rpy="${new_finger_rpy_left}"/>
+      </xacro:if>
+      <xacro:if value="${finger_visual_mesh == 'simple' and side == 'right'}">
+        <xacro:pinc_visual_mesh
+            mesh_file="package://pinc_open_driver/meshes/gripper_right_finger_simple.stl"
+            color_rgba="${tip_color}"/>
+      </xacro:if>
+      <xacro:if value="${finger_visual_mesh == 'simple' and side == 'left'}">
+        <xacro:pinc_visual_mesh
+            mesh_file="package://pinc_open_driver/meshes/gripper_left_finger_simple.stl"
+            color_rgba="${tip_color}"/>
+      </xacro:if>
+      <xacro:if value="${finger_visual_mesh == 'detailed' and side == 'right'}">
+        <xacro:pinc_visual_mesh
+            mesh_file="package://pinc_open_driver/meshes/gripper_right_finger.stl"
+            color_rgba="${tip_color}"/>
+      </xacro:if>
+      <xacro:if value="${finger_visual_mesh == 'detailed' and side == 'left'}">
+        <xacro:pinc_visual_mesh
+            mesh_file="package://pinc_open_driver/meshes/gripper_left_finger.stl"
+            color_rgba="${tip_color}"/>
+      </xacro:if>
+    </xacro:macro>
+
+    <link name="${prefix}base_link">
+      <xacro:pinc_inertial mass="0.08" ixx="5e-5" iyy="5e-5" izz="5e-5"/>
+      <xacro:pinc_visual_mesh
+          mesh_file="package://pinc_open_driver/meshes/Gripper_Palm_Shell_w_motor_v1.stl"/>
+      <collision>
+        <origin xyz="0.029 0 0.0033" rpy="0 0 0"/>
+        <geometry><box size="0.06 0.1 0.0323"/></geometry>
+      </collision>
+      <collision>
+        <origin xyz="0.024 0 0.03" rpy="0 0 0"/>
+        <geometry><box size="0.048 0.025 0.025"/></geometry>
+      </collision>
+    </link>
+
+    <link name="${prefix}coupler">
+      <xacro:pinc_inertial mass="0.001" ixx="1e-7" iyy="1e-7" izz="1e-7"/>
+    </link>
+
+    <link name="${prefix}right_arm">
+      <xacro:pinc_inertial mass="0.005" ixx="1e-6" iyy="1e-6" izz="1e-6"/>
+      <xacro:pinc_visual_mesh
+          mesh_file="package://pinc_open_driver/meshes/gripper_right_arm.stl"
+          color_rgba="${linkage_color}"/>
+      <collision>
+        <geometry>
+          <mesh filename="package://pinc_open_driver/meshes/gripper_right_arm_simple.stl"
+                scale="${mesh_scale}"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <link name="${prefix}left_arm">
+      <xacro:pinc_inertial mass="0.005" ixx="1e-6" iyy="1e-6" izz="1e-6"/>
+      <xacro:pinc_visual_mesh
+          mesh_file="package://pinc_open_driver/meshes/gripper_left_arm.stl"
+          color_rgba="${linkage_color}"/>
+      <collision>
+        <geometry>
+          <mesh filename="package://pinc_open_driver/meshes/gripper_left_arm_simple.stl"
+                scale="${mesh_scale}"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <link name="${prefix}right_finger">
+      <xacro:pinc_inertial mass="0.003" ixx="1e-6" iyy="1e-6" izz="1e-6"/>
+      <xacro:pinc_finger_visual side="right"/>
+      <collision>
+        <geometry>
+          <mesh filename="package://pinc_open_driver/meshes/gripper_right_finger_simple.stl"
+                scale="${mesh_scale}"/>
+        </geometry>
+      </collision>
+    </link>
+
+    <link name="${prefix}left_finger">
+      <xacro:pinc_inertial mass="0.003" ixx="1e-6" iyy="1e-6" izz="1e-6"/>
+      <xacro:pinc_finger_visual side="left"/>
+      <collision>
+        <geometry>
+          <mesh filename="package://pinc_open_driver/meshes/gripper_left_finger_simple.stl"
+                scale="${mesh_scale}"/>
+        </geometry>
+      </collision>
+    </link>
+
+  </xacro:macro>
+
+</robot>

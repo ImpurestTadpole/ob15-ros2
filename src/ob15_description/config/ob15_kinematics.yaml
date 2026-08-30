@@ -1,0 +1,23 @@
+# OB15 holonomic base kinematics (ob15_kiwi_drive_node)
+#
+# Wheel contact positions from ob15.urdf (base_link frame, atan2(y, x)):
+#   wheel_1: (0.0547, -0.0948)  ~ -60 deg
+#   wheel_2: (0.0547,  0.0948)  ~ +60 deg
+#   wheel_3: (-0.1095, 0)       ~ 180 deg
+#
+# IK matrix rows are built inside ob15_kiwi_drive_node from these values.
+
+ob15_kiwi_drive_node:
+  ros__parameters:
+    wheel_radius: 0.050
+    wheel_base: 0.1094
+    wheel_directions: [1, 1, 1]
+    max_linear_speed: 0.5
+    max_angular_speed: 2.0
+    odom_frame: odom
+    base_frame: base_link
+    publish_tf: true
+    linear_deadband: 0.012
+    angular_deadband: 0.03
+    cmd_vel_timeout_sec: 0.35
+    motion_enable_delay_sec: 2.0

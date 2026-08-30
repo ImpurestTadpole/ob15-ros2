@@ -1,0 +1,865 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ob15.urdf — XLerobot without head pan/tilt motors
+
+  ob15 IS XLerobot hardware, running config_xlerobot.py with use_head=False.
+  All structural dimensions are taken directly from the XLerobot simulation
+  URDF (xlerobot/simulation/Maniskill/assets/xlerobot/xlerobot.urdf).
+
+  Kinematic tree
+  ──────────────
+  base_link                         kiwi drive base plate (SolidWorks, bob_1)
+  ├── wheel_{1,2,3}_Link            omnidirectional wheels (SolidWorks)
+  ├── lidar_Link                    LD06, fixed to base (SolidWorks)
+  ├── IMU_Link                      ICM-20948, fixed to base (SolidWorks)
+  ├── top_base_link                 top of mast structure — FIXED at z=0.730 m
+  │   └── head_gimbal_base_link     passive RGBD gimbal base (no pan/tilt motors)
+  │       └── head_gimbal_yaw       [fixed at 0°] passive yaw
+  │           └── head_gimbal_pitch [fixed at 0°] passive pitch
+  │               └── realsense_Link  RealSense D435i
+  └── mast_column_link              structural column — FIXED at z=0.05 m
+      └── lift_joint  [PRISMATIC]   gantry, axis −Z, 5–575 mm range
+          └── lift_platform_link    moving arm carrier
+              ├── right_arm_mount   [fixed] SO-101 right arm origin
+              │   └── right_arm_shoulder_pan … right_arm_gripper
+              │       ├── right_wrist_camera_link
+              │       └── right_arm_tcp
+              └── left_arm_mount    [fixed] SO-101 left arm origin
+                  └── left_arm_shoulder_pan  … left_arm_gripper
+                      ├── left_wrist_camera_link
+                      └── left_arm_tcp
+
+  Key dimensions (all from xlerobot simulation URDF):
+    arm mount height (home):     z = 0.760 m from base_link
+    arm lateral offset:          y = ±0.133 m
+    arm fore-aft offset:         x = −0.135 m
+    arm mount rotation:          rpy = 0 0 1.5708
+    top structure:               z = 0.730 m from base_link
+    head pan position on mast:   x = −0.178 m from top structure
+    SO-101 joint chain:          unchanged from xlerobot simulation URDF
+    lift range:                  5 mm (soft_min) – 575 mm (soft_max)
+    lift home:                   0 mm = top of travel (fully retracted)
+
+  What differs from xlerobot simulation URDF:
+    - No head_pan_joint / head_tilt_joint (use_head=False)
+    - Head camera on passive gimbal, not servo-driven
+    - Lift prismatic joint added (xlerobot sim does not model the gantry)
+    - Base geometry from bob_1 SolidWorks export (real wheel positions)
+
+  LeRobot joint-name correspondence:
+    right_arm_shoulder_pan   ← xlerobot sim "Rotation"
+    right_arm_shoulder_lift  ← xlerobot sim "Pitch"
+    right_arm_elbow_flex     ← xlerobot sim "Elbow"
+    right_arm_wrist_flex     ← xlerobot sim "Wrist_Pitch"
+    right_arm_wrist_roll     ← xlerobot sim "Wrist_Roll"
+    right_arm_gripper        ← xlerobot sim "Jaw"
+    (left arm: same with left_ prefix)
+-->
+<robot name="ob15">
+
+  <!-- ================================================================
+       MATERIALS
+  ================================================================ -->
+  <material name="grey">     <color rgba="0.75 0.75 0.75 1"/></material>
+  <material name="blue_grey"><color rgba="0.79 0.82 0.93 1"/></material>
+  <material name="white">    <color rgba="0.95 0.95 0.95 1"/></material>
+  <material name="dark_grey"><color rgba="0.25 0.25 0.25 1"/></material>
+  <material name="black">    <color rgba="0.1  0.1  0.1  1"/></material>
+
+  <!-- ================================================================
+       BASE LINK  (kiwi drive base plate)
+       Geometry: SolidWorks export of ob15 base plate — same hardware as bob_1.
+  ================================================================ -->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-0.00655499645351295 -0.000324759970161488 0.0360211372992258" rpy="0 0 0"/>
+      <mass value="1.53486259138286"/>
+      <inertia
+        ixx="0.00380329916789786" ixy="-1.06423217380697E-05" ixz="-3.67194417952495E-06"
+        iyy="0.00371765882945681" iyz="1.87505394207758E-06"  izz="0.00726860646933325"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/base_link.STL"/></geometry>
+      <material name="grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/base_link.STL"/></geometry>
+    </collision>
+  </link>
+
+  <!-- ================================================================
+       KIWI DRIVE WHEELS  (STS3215 motors, IDs 7-9 on bus1)
+       Geometry: SolidWorks export — same hardware as bob_1.
+  ================================================================ -->
+  <link name="wheel_1_Link">
+    <inertial>
+      <origin xyz="0.0204310510493478 -4.36422473854003E-09 1.58443024825261E-07" rpy="0 0 0"/>
+      <mass value="0.180796545632134"/>
+      <inertia
+        ixx="7.76019010105551E-05" ixy="-5.72409918028511E-11" ixz="-1.65666584114271E-12"
+        iyy="4.08531185774016E-05" iyz="-6.24595037290955E-11" izz="4.08552229845034E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/wheel_1_Link.STL"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/wheel_1_Link.STL"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_1" type="continuous">
+    <origin xyz="0.0547249999999991 -0.0947864804442074 0.0178882960922785" rpy="0 0 -1.0471975511966"/>
+    <parent link="base_link"/>
+    <child link="wheel_1_Link"/>
+    <axis xyz="1 0 0"/>
+  </joint>
+
+  <link name="wheel_2_Link">
+    <inertial>
+      <origin xyz="0.0204310514094745 -2.83567699183029E-09 -1.58398654970249E-07" rpy="0 0 0"/>
+      <mass value="0.18079654284338"/>
+      <inertia
+        ixx="7.76019000984125E-05" ixy="5.72230517297315E-11" ixz="-1.0723880135501E-12"
+        iyy="4.08531164195044E-05" iyz="3.96547848604647E-11"  izz="4.08552242424332E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/wheel_2_Link.STL"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/wheel_2_Link.STL"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_2" type="continuous">
+    <origin xyz="0.0547250000000005 0.0947864804442066 0.0178882960922785" rpy="0 0 1.04719755119659"/>
+    <parent link="base_link"/>
+    <child link="wheel_2_Link"/>
+    <axis xyz="1 0 0"/>
+  </joint>
+
+  <link name="wheel_3_Link">
+    <inertial>
+      <origin xyz="0.0204312012213239 -1.3646375425104E-11 1.45720727151577E-11" rpy="0 0 0"/>
+      <mass value="0.180788294047605"/>
+      <inertia
+        ixx="7.75961319314373E-05" ixy="-2.20984224470783E-15" ixz="5.05651706843093E-15"
+        iyy="4.0851930634854E-05"  iyz="5.37894612164998E-10"  izz="4.08507117742758E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/wheel_3_Link.STL"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/wheel_3_Link.STL"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_3" type="continuous">
+    <origin xyz="-0.10945 0 0.0178882960922785" rpy="0 0 -3.14159265358976"/>
+    <parent link="base_link"/>
+    <child link="wheel_3_Link"/>
+    <axis xyz="1 0 0"/>
+  </joint>
+
+  <!-- ================================================================
+       LD06 LIDAR  (fixed to base plate, not lifted)
+       Geometry: SolidWorks export — same as bob_1.
+  ================================================================ -->
+  <link name="lidar_Link">
+    <inertial>
+      <origin xyz="1.09809425005089E-05 9.50156195258803E-05 -0.011292567181614" rpy="0 0 0"/>
+      <mass value="0.0403780051470826"/>
+      <inertia
+        ixx="7.61675639579506E-06" ixy="-9.9275771224893E-08" ixz="5.59827255518186E-09"
+        iyy="7.68872455977659E-06" iyz="5.2607813252693E-08"  izz="8.28491578675718E-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/lidar_Link.STL"/></geometry>
+      <material name="grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/lidar_Link.STL"/></geometry>
+    </collision>
+  </link>
+  <joint name="lidar_LD06" type="fixed">
+    <origin xyz="0.03 0 0.134562658888041" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="lidar_Link"/>
+    <axis xyz="0 0 0"/>
+  </joint>
+
+  <!-- ================================================================
+       ICM-20948 IMU  (fixed to base plate, not lifted)
+       Geometry: SolidWorks export — same as bob_1.
+  ================================================================ -->
+  <link name="IMU_Link">
+    <inertial>
+      <origin xyz="-1.04083408558608E-17 -0.00367245385696598 0.00571638195932437" rpy="0 0 0"/>
+      <mass value="0.000932626991902185"/>
+      <inertia
+        ixx="4.38035975134656E-08" ixy="-1.53286002932948E-23" ixz="-1.52320274128292E-23"
+        iyy="4.89591155863464E-08" iyz="1.14755043104711E-08"  izz="3.58836159904909E-08"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/IMU_Link.STL"/></geometry>
+      <material name="blue_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/IMU_Link.STL"/></geometry>
+    </collision>
+  </link>
+  <joint name="IMU" type="fixed">
+    <origin xyz="0.01225 0.0305256531354788 0.1046" rpy="1.5707963267949 0 -1.5707963267949"/>
+    <parent link="base_link"/>
+    <child link="IMU_Link"/>
+    <axis xyz="0 0 0"/>
+  </joint>
+
+  <!-- ================================================================
+       MAST TOP STRUCTURE  (fixed)
+       Mirrors top_base_joint in xlerobot simulation:
+         <joint name="top_base_joint">
+           <origin xyz="0 0 0.73"/>
+           <parent link="base_link"/>
+       The top_base_link is the top of the IKEA-cart / column structure,
+       730 mm above the kiwi drive base plate.
+  ================================================================ -->
+  <link name="top_base_link">
+    <inertial>
+      <origin rpy="0 0 0" xyz="0 0 -0.365"/>
+      <mass value="4.3542"/>
+      <inertia ixx="0.0045" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.0045"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 -0.365" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.025" length="0.730"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.365" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.025" length="0.730"/></geometry>
+    </collision>
+  </link>
+
+  <!-- z = 0.730 m — matches xlerobot simulation top_base_joint -->
+  <joint name="top_base_joint" type="fixed">
+    <origin xyz="0 0 0.730" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="top_base_link"/>
+  </joint>
+
+  <!-- ================================================================
+       HEAD CAMERA — RealSense D435i on passive 2-axis RGBD gimbal
+       ob15 has NO head pan/tilt motors (use_head=False).
+       Camera is at approximately the same position as the xlerobot
+       head_pan motor:  x = -0.178 m from top_base_link origin.
+       Gimbal yaw and pitch joints are passive — modelled as fixed at 0°.
+       Source: xlerobot sim head_pan_joint: xyz="-0.178 0 0"
+  ================================================================ -->
+  <link name="head_gimbal_base_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.080"/>
+      <inertia ixx="2e-5" ixy="0" ixz="0" iyy="2e-5" iyz="0" izz="2e-5"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.04 0.04 0.03"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.04 0.04 0.03"/></geometry>
+    </collision>
+  </link>
+  <!-- x = -0.178 m mirrors xlerobot sim head_pan_joint xyz="-0.178 0 0" -->
+  <joint name="head_gimbal_base_joint" type="fixed">
+    <origin xyz="-0.178 0 0" rpy="0 0 0"/>
+    <parent link="top_base_link"/>
+    <child link="head_gimbal_base_link"/>
+  </joint>
+
+  <!-- Passive gimbal yaw — spring-stabilised, modelled fixed at 0° (forward) -->
+  <link name="head_gimbal_yaw_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.020"/>
+      <inertia ixx="5e-6" ixy="0" ixz="0" iyy="5e-6" iyz="0" izz="5e-6"/>
+    </inertial>
+  </link>
+  <joint name="head_gimbal_yaw" type="fixed">
+    <origin xyz="0 0 0.02" rpy="0 0 0"/>
+    <parent link="head_gimbal_base_link"/>
+    <child link="head_gimbal_yaw_link"/>
+  </joint>
+
+  <!-- Passive gimbal pitch — modelled fixed at 0° (level) -->
+  <link name="head_gimbal_pitch_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.020"/>
+      <inertia ixx="5e-6" ixy="0" ixz="0" iyy="5e-6" iyz="0" izz="5e-6"/>
+    </inertial>
+  </link>
+  <joint name="head_gimbal_pitch" type="fixed">
+    <origin xyz="0 0 0.02" rpy="0 0 0"/>
+    <parent link="head_gimbal_yaw_link"/>
+    <child link="head_gimbal_pitch_link"/>
+  </joint>
+
+  <!-- RealSense D435i body.  Source: xlerobot sim head_camera_joint: xyz="0.055 0 0.0225" -->
+  <link name="realsense_Link">
+    <inertial>
+      <origin xyz="-0.0126215598758477 0.00111270271929535 -2.79439589594005E-05" rpy="0 0 0"/>
+      <mass value="0.0456876188171446"/>
+      <inertia
+        ixx="2.75464237988082E-05" ixy="4.09668942827343E-07" ixz="7.41494024285616E-09"
+        iyy="4.1359193461711E-06"  iyz="-1.50955243344182E-09" izz="2.78322226660558E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/realsense_Link.STL"/></geometry>
+      <material name="blue_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://bob_1/meshes/realsense_Link.STL"/></geometry>
+    </collision>
+  </link>
+  <!-- xyz mirrors xlerobot sim head_camera_joint: xyz="0.055 0 0.0225" -->
+  <joint name="realsense_d435i" type="fixed">
+    <origin xyz="0.055 0 0.0225" rpy="0 0 0"/>
+    <parent link="head_gimbal_pitch_link"/>
+    <child link="realsense_Link"/>
+  </joint>
+
+  <!-- RealSense optical frames (matches realsense2_description convention) -->
+  <link name="realsense_color_frame"/>
+  <joint name="realsense_color_joint" type="fixed">
+    <origin xyz="0 0.015 0" rpy="0 0 0"/>
+    <parent link="realsense_Link"/>
+    <child link="realsense_color_frame"/>
+  </joint>
+  <link name="realsense_color_optical_frame"/>
+  <joint name="realsense_color_optical_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="-1.5707963267949 0 -1.5707963267949"/>
+    <parent link="realsense_color_frame"/>
+    <child link="realsense_color_optical_frame"/>
+  </joint>
+
+  <!-- ================================================================
+       MAST COLUMN (structural, for collision)
+       A simple cylinder from z=0.05 up to lift home height 0.760 m.
+       Parented to base_link; serves as the rail the lift slides on.
+  ================================================================ -->
+  <link name="mast_column_link">
+    <inertial>
+      <origin xyz="0 0 0.355" rpy="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="5e-3" ixy="0" ixz="0" iyy="5e-3" iyz="0" izz="2e-4"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.355" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.020" length="0.710"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.355" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.020" length="0.710"/></geometry>
+    </collision>
+  </link>
+  <joint name="mast_column_joint" type="fixed">
+    <origin xyz="0 0 0.05" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="mast_column_link"/>
+  </joint>
+
+  <!-- ================================================================
+       LIFT AXIS  (gantry, STS3215 motor ID 9 on bus2)
+
+       Prismatic joint sliding on the mast column.
+         axis = -Z  →  positive joint value = platform descends
+         home = 0 m = top of travel (fully retracted)
+         max  = 0.575 m (575 mm below home)
+
+       Origin placed so that at joint=0 (home/top) the platform sits at
+       z = 0.760 m from base_link — exactly the xlerobot arm mount height.
+         origin z = 0.760 - 0.05 = 0.710 m from mast_column_joint origin
+
+       Matches LiftAxisConfig: soft_min_mm=5, soft_max_mm=575.
+  ================================================================ -->
+  <link name="lift_platform_link">
+    <inertial>
+      <origin xyz="-0.135 0 0" rpy="0 0 0"/>
+      <mass value="0.8"/>
+      <inertia ixx="5e-3" ixy="0" ixz="0" iyy="5e-3" iyz="0" izz="1e-2"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.135 0 0.01" rpy="0 0 0"/>
+      <geometry><box size="0.25 0.30 0.015"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.135 0 0.01" rpy="0 0 0"/>
+      <geometry><box size="0.25 0.30 0.015"/></geometry>
+    </collision>
+  </link>
+
+  <joint name="lift_joint" type="prismatic">
+    <origin xyz="0 0 0.710" rpy="0 0 0"/>
+    <parent link="mast_column_link"/>
+    <child link="lift_platform_link"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="0.005" upper="0.575" effort="20.0" velocity="0.1"/>
+    <dynamics damping="5.0" friction="2.0"/>
+  </joint>
+
+  <!-- ================================================================
+       RIGHT ARM  —  SO-101, 6 DoF
+       Parented to lift_platform_link (moves with gantry).
+       Mount position: xyz="-0.135 -0.133 0" relative to lift_platform_link.
+       Source: xlerobot sim arm_base_joint xyz="-0.135 -0.133 0.760"
+               (0.760 is lift_platform_link z at home; subtract → 0)
+       Rotation: rpy="0 0 1.5708" — matches xlerobot sim arm_base_joint.
+       Joint names: match LeRobot right_arm_* motor names.
+       Inter-joint transforms: SO-101 physical geometry from xlerobot sim.
+  ================================================================ -->
+  <link name="right_arm_base_link">
+    <inertial>
+      <origin xyz="-2.45960666746703E-07 0.0311418169687909 0.0175746661003382" rpy="0 0 0"/>
+      <mass value="0.123"/>
+      <inertia ixx="2.5e-4" ixy="0" ixz="0" iyy="2.5e-4" iyz="0" izz="2.5e-4"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0.015 0.010" rpy="0 0 0"/>
+      <geometry><box size="0.045 0.045 0.020"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0.015 0.010" rpy="0 0 0"/>
+      <geometry><box size="0.045 0.045 0.020"/></geometry>
+    </collision>
+  </link>
+
+  <!-- Source: xlerobot sim arm_base_joint xyz="-0.135 -0.133 0.760",
+       rpy="0 0 1.5708" — at lift home, platform is at 0.760m so arm is at
+       xyz="-0.135 -0.133 0" relative to platform. -->
+  <joint name="right_arm_mount" type="fixed">
+    <origin xyz="-0.135 -0.133 0" rpy="0 0 1.5708"/>
+    <parent link="lift_platform_link"/>
+    <child link="right_arm_base_link"/>
+  </joint>
+
+  <!-- Motor 1: shoulder pan (yaw).  Source: xlerobot sim "Rotation" joint -->
+  <link name="right_arm_shoulder_link">
+    <inertial>
+      <origin xyz="-9.07886224712597E-07 0.0590971820568318 0.031089016892169" rpy="0 0 0"/>
+      <mass value="0.119226314127197"/>
+      <inertia
+        ixx="5.90408775624429E-05" ixy="4.90800532852998E-07" ixz="-5.90451772654387E-08"
+        iyy="3.21498601038881E-05" iyz="-4.58026206663885E-06" izz="6.21453059069143E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0.030 0.015" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.018" length="0.055"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0.030 0.015" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.018" length="0.055"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_shoulder_pan" type="revolute">
+    <origin xyz="0 -0.0452 0.0165" rpy="1.5708 0 0"/>
+    <parent link="right_arm_base_link"/>
+    <child link="right_arm_shoulder_link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-2.1" upper="2.1" effort="8.85" velocity="3.14"/>
+  </joint>
+
+  <!-- Motor 2: shoulder lift.  Source: xlerobot sim "Pitch" joint -->
+  <link name="right_arm_upper_arm_link">
+    <inertial>
+      <origin xyz="-1.7205170190925E-05 0.0701802156327694 0.00310545118155671" rpy="0 0 0"/>
+      <mass value="0.145629065085029"/>
+      <inertia
+        ixx="4.87878264676839E-05" ixy="-8.42174025424793E-08" ixz="1.27940024048619E-08"
+        iyy="1.52420147929847E-05" iyz="-5.33069012427491E-07" izz="5.34987183282803E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0.055 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.016" length="0.113"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0.055 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.016" length="0.113"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_shoulder_lift" type="revolute">
+    <origin xyz="0 0.1025 0.0306" rpy="1.5708 0 0"/>
+    <parent link="right_arm_shoulder_link"/>
+    <child link="right_arm_upper_arm_link"/>
+    <axis xyz="-1 0 0"/>
+    <limit lower="-0.1" upper="3.45" effort="8.85" velocity="3.14"/>
+  </joint>
+
+  <!-- Motor 3: elbow flex.  Source: xlerobot sim "Elbow" joint -->
+  <link name="right_arm_lower_arm_link">
+    <inertial>
+      <origin xyz="-0.00339603710186651 0.00137796353960074 0.0768006751156044" rpy="0 0 0"/>
+      <mass value="0.147967774582291"/>
+      <inertia
+        ixx="3.57237609990671E-05" ixy="-3.80651685948671E-07" ixz="-4.27680540088505E-07"
+        iyy="3.51398882879786E-05" iyz="7.26085490286543E-07"  izz="1.02745427781718E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.125"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.125"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_elbow_flex" type="revolute">
+    <origin xyz="0 0.11257 0.028" rpy="-1.5708 0 0"/>
+    <parent link="right_arm_upper_arm_link"/>
+    <child link="right_arm_lower_arm_link"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-0.2" upper="3.14159" effort="8.85" velocity="3.14"/>
+  </joint>
+
+  <!-- Motor 4: wrist flex.  Source: xlerobot sim "Wrist_Pitch" joint -->
+  <link name="right_arm_wrist_link">
+    <inertial>
+      <origin xyz="-0.00852653127372418 -0.0352278997897927 -2.34622481569413E-05" rpy="0 0 0"/>
+      <mass value="0.066132067097723"/>
+      <inertia
+        ixx="1.95717492443445E-05" ixy="-6.62714374412293E-07" ixz="5.20089016442066E-09"
+        iyy="2.38028417569933E-05" iyz="4.09549055863776E-08"  izz="3.4540143384536E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.025 -0.018 0" rpy="0 1.5708 0"/>
+      <geometry><box size="0.025 0.035 0.055"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.025 -0.018 0" rpy="0 1.5708 0"/>
+      <geometry><box size="0.025 0.035 0.055"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_wrist_flex" type="revolute">
+    <origin xyz="0 0.0052 0.1349" rpy="-1.5708 0 0"/>
+    <parent link="right_arm_lower_arm_link"/>
+    <child link="right_arm_wrist_link"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.8" upper="1.8" effort="4.1" velocity="3.14"/>
+  </joint>
+
+  <!-- Motor 5: wrist roll.  Source: xlerobot sim "Wrist_Roll" joint -->
+  <link name="right_arm_gripper_base_link">
+    <inertial>
+      <origin xyz="0.00552376906426563 -0.0280167153359021 0.000483582592841092" rpy="0 0 0"/>
+      <mass value="0.0929859131176897"/>
+      <inertia
+        ixx="4.3328249304211E-05" ixy="7.09654328670947E-06" ixz="5.99838530879484E-07"
+        iyy="3.04451747368212E-05" iyz="-1.58743247545413E-07" izz="5.02460913506734E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.005 -0.028 0" rpy="0 0 0"/>
+      <geometry><box size="0.06 0.04 0.03"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0.005 -0.028 0" rpy="0 0 0"/>
+      <geometry><box size="0.06 0.04 0.03"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_wrist_roll" type="revolute">
+    <origin xyz="0 -0.0601 0" rpy="0 1.5708 0"/>
+    <parent link="right_arm_wrist_link"/>
+    <child link="right_arm_gripper_base_link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-3.14159" upper="3.14159" effort="4.1" velocity="3.14"/>
+  </joint>
+
+  <!-- Motor 6: gripper.  Source: xlerobot sim "Jaw" joint -->
+  <link name="right_arm_gripper_link">
+    <inertial>
+      <origin xyz="-0.00161744605468241 -0.0303472584046471 0.000449645961853651" rpy="0 0 0"/>
+      <mass value="0.0202443794940372"/>
+      <inertia
+        ixx="1.10911325081525E-05" ixy="-5.35076503033314E-07" ixz="-9.46105662101403E-09"
+        iyy="3.03576451001973E-06" iyz="-1.71146075110732E-07" izz="8.9916083370498E-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.002 -0.030 0" rpy="0 0 0"/>
+      <geometry><box size="0.025 0.025 0.02"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.002 -0.030 0" rpy="0 0 0"/>
+      <geometry><box size="0.025 0.025 0.02"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_arm_gripper" type="revolute">
+    <origin xyz="-0.0202 -0.0244 0" rpy="3.14159 0 3.33"/>
+    <parent link="right_arm_gripper_base_link"/>
+    <child link="right_arm_gripper_link"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0" upper="1.7" effort="4.1" velocity="3.14"/>
+  </joint>
+
+  <!-- Right wrist camera.  Source: xlerobot sim Right_Arm_Camera_joint xyz="0 -0.02 0.05" -->
+  <link name="right_wrist_camera_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.010"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.005" rpy="0 0 0"/>
+      <geometry><box size="0.025 0.010 0.010"/></geometry>
+      <material name="black"/>
+    </visual>
+  </link>
+  <joint name="right_wrist_camera_joint" type="fixed">
+    <origin xyz="0 -0.02 0.05" rpy="1.5708 0 -1.5708"/>
+    <parent link="right_arm_gripper_base_link"/>
+    <child link="right_wrist_camera_link"/>
+  </joint>
+
+  <!-- Right arm TCP (tool-centre-point / EE frame) -->
+  <link name="right_arm_tcp"/>
+  <joint name="right_arm_tcp_joint" type="fixed">
+    <origin xyz="0.01 -0.097 0" rpy="0 0 0"/>
+    <parent link="right_arm_gripper_base_link"/>
+    <child link="right_arm_tcp"/>
+  </joint>
+
+  <!-- ================================================================
+       LEFT ARM  —  SO-101, 6 DoF (mirror of right arm)
+       Mount position from xlerobot sim arm_base_joint_2: xyz="-0.135 0.133 0.760"
+       → relative to lift_platform_link: xyz="-0.135 0.133 0"
+  ================================================================ -->
+  <link name="left_arm_base_link">
+    <inertial>
+      <origin xyz="-2.45960666746703E-07 0.0311418169687909 0.0175746661003382" rpy="0 0 0"/>
+      <mass value="0.123"/>
+      <inertia ixx="2.5e-4" ixy="0" ixz="0" iyy="2.5e-4" iyz="0" izz="2.5e-4"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0.015 0.010" rpy="0 0 0"/>
+      <geometry><box size="0.045 0.045 0.020"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0.015 0.010" rpy="0 0 0"/>
+      <geometry><box size="0.045 0.045 0.020"/></geometry>
+    </collision>
+  </link>
+
+  <!-- Source: xlerobot sim arm_base_joint_2 xyz="-0.135 0.133 0.760" rpy="0 0 1.5708" -->
+  <joint name="left_arm_mount" type="fixed">
+    <origin xyz="-0.135 0.133 0" rpy="0 0 1.5708"/>
+    <parent link="lift_platform_link"/>
+    <child link="left_arm_base_link"/>
+  </joint>
+
+  <link name="left_arm_shoulder_link">
+    <inertial>
+      <origin xyz="-9.07886224712597E-07 0.0590971820568318 0.031089016892169" rpy="0 0 0"/>
+      <mass value="0.119226314127197"/>
+      <inertia
+        ixx="5.90408775624429E-05" ixy="4.90800532852998E-07" ixz="-5.90451772654387E-08"
+        iyy="3.21498601038881E-05" iyz="-4.58026206663885E-06" izz="6.21453059069143E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0.030 0.015" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.018" length="0.055"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0.030 0.015" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.018" length="0.055"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_shoulder_pan" type="revolute">
+    <origin xyz="0 -0.0452 0.0165" rpy="1.5708 0 0"/>
+    <parent link="left_arm_base_link"/>
+    <child link="left_arm_shoulder_link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-2.1" upper="2.1" effort="8.85" velocity="3.14"/>
+  </joint>
+
+  <link name="left_arm_upper_arm_link">
+    <inertial>
+      <origin xyz="-1.7205170190925E-05 0.0701802156327694 0.00310545118155671" rpy="0 0 0"/>
+      <mass value="0.145629065085029"/>
+      <inertia
+        ixx="4.87878264676839E-05" ixy="-8.42174025424793E-08" ixz="1.27940024048619E-08"
+        iyy="1.52420147929847E-05" iyz="-5.33069012427491E-07" izz="5.34987183282803E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0.055 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.016" length="0.113"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0.055 0" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.016" length="0.113"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_shoulder_lift" type="revolute">
+    <origin xyz="0 0.1025 0.0306" rpy="1.5708 0 0"/>
+    <parent link="left_arm_shoulder_link"/>
+    <child link="left_arm_upper_arm_link"/>
+    <axis xyz="-1 0 0"/>
+    <limit lower="-0.1" upper="3.45" effort="8.85" velocity="3.14"/>
+  </joint>
+
+  <link name="left_arm_lower_arm_link">
+    <inertial>
+      <origin xyz="-0.00339603710186651 0.00137796353960074 0.0768006751156044" rpy="0 0 0"/>
+      <mass value="0.147967774582291"/>
+      <inertia
+        ixx="3.57237609990671E-05" ixy="-3.80651685948671E-07" ixz="-4.27680540088505E-07"
+        iyy="3.51398882879786E-05" iyz="7.26085490286543E-07"  izz="1.02745427781718E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.125"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.065" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.014" length="0.125"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_elbow_flex" type="revolute">
+    <origin xyz="0 0.11257 0.028" rpy="-1.5708 0 0"/>
+    <parent link="left_arm_upper_arm_link"/>
+    <child link="left_arm_lower_arm_link"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-0.2" upper="3.14159" effort="8.85" velocity="3.14"/>
+  </joint>
+
+  <link name="left_arm_wrist_link">
+    <inertial>
+      <origin xyz="-0.00852653127372418 -0.0352278997897927 -2.34622481569413E-05" rpy="0 0 0"/>
+      <mass value="0.066132067097723"/>
+      <inertia
+        ixx="1.95717492443445E-05" ixy="-6.62714374412293E-07" ixz="5.20089016442066E-09"
+        iyy="2.38028417569933E-05" iyz="4.09549055863776E-08"  izz="3.4540143384536E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.025 -0.018 0" rpy="0 1.5708 0"/>
+      <geometry><box size="0.025 0.035 0.055"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.025 -0.018 0" rpy="0 1.5708 0"/>
+      <geometry><box size="0.025 0.035 0.055"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_wrist_flex" type="revolute">
+    <origin xyz="0 0.0052 0.1349" rpy="-1.5708 0 0"/>
+    <parent link="left_arm_lower_arm_link"/>
+    <child link="left_arm_wrist_link"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-1.8" upper="1.8" effort="4.1" velocity="3.14"/>
+  </joint>
+
+  <link name="left_arm_gripper_base_link">
+    <inertial>
+      <origin xyz="0.00552376906426563 -0.0280167153359021 0.000483582592841092" rpy="0 0 0"/>
+      <mass value="0.0929859131176897"/>
+      <inertia
+        ixx="4.3328249304211E-05" ixy="7.09654328670947E-06" ixz="5.99838530879484E-07"
+        iyy="3.04451747368212E-05" iyz="-1.58743247545413E-07" izz="5.02460913506734E-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0.005 -0.028 0" rpy="0 0 0"/>
+      <geometry><box size="0.06 0.04 0.03"/></geometry>
+      <material name="white"/>
+    </visual>
+    <collision>
+      <origin xyz="0.005 -0.028 0" rpy="0 0 0"/>
+      <geometry><box size="0.06 0.04 0.03"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_wrist_roll" type="revolute">
+    <origin xyz="0 -0.0601 0" rpy="0 1.5708 0"/>
+    <parent link="left_arm_wrist_link"/>
+    <child link="left_arm_gripper_base_link"/>
+    <axis xyz="0 -1 0"/>
+    <limit lower="-3.14159" upper="3.14159" effort="4.1" velocity="3.14"/>
+  </joint>
+
+  <link name="left_arm_gripper_link">
+    <inertial>
+      <origin xyz="-0.00161744605468241 -0.0303472584046471 0.000449645961853651" rpy="0 0 0"/>
+      <mass value="0.0202443794940372"/>
+      <inertia
+        ixx="1.10911325081525E-05" ixy="-5.35076503033314E-07" ixz="-9.46105662101403E-09"
+        iyy="3.03576451001973E-06" iyz="-1.71146075110732E-07" izz="8.9916083370498E-06"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.002 -0.030 0" rpy="0 0 0"/>
+      <geometry><box size="0.025 0.025 0.02"/></geometry>
+      <material name="dark_grey"/>
+    </visual>
+    <collision>
+      <origin xyz="-0.002 -0.030 0" rpy="0 0 0"/>
+      <geometry><box size="0.025 0.025 0.02"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_arm_gripper" type="revolute">
+    <origin xyz="-0.0202 -0.0244 0" rpy="3.14159 0 3.33"/>
+    <parent link="left_arm_gripper_base_link"/>
+    <child link="left_arm_gripper_link"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0" upper="1.7" effort="4.1" velocity="3.14"/>
+  </joint>
+
+  <!-- Left wrist camera.  Source: xlerobot sim Left_Arm_Camera_joint xyz="0 -0.02 0.05" -->
+  <link name="left_wrist_camera_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.010"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.005" rpy="0 0 0"/>
+      <geometry><box size="0.025 0.010 0.010"/></geometry>
+      <material name="black"/>
+    </visual>
+  </link>
+  <joint name="left_wrist_camera_joint" type="fixed">
+    <origin xyz="0 -0.02 0.05" rpy="1.5708 0 -1.5708"/>
+    <parent link="left_arm_gripper_base_link"/>
+    <child link="left_wrist_camera_link"/>
+  </joint>
+
+  <!-- Left arm TCP -->
+  <link name="left_arm_tcp"/>
+  <joint name="left_arm_tcp_joint" type="fixed">
+    <origin xyz="0.01 -0.097 0" rpy="0 0 0"/>
+    <parent link="left_arm_gripper_base_link"/>
+    <child link="left_arm_tcp"/>
+  </joint>
+
+</robot>

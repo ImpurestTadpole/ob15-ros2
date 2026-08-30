@@ -1,0 +1,1 @@
+controller_joint_names: ['', 'gantry_axis', 'left arm joint 1', 'left arm joint 1', 'left arm joint 3', 'left arm joint 4', 'left arm joint 5', 'left pincopen gripper joint', 'right joint 1', 'right joint 2', 'right joint 3', 'right joint 4', 'right joint 5', 'right pincopen gripper joint', 'wheel 1', 'wheel 2', 'wheel 3', 'head pan', 'head tilt', 'head camera', ]

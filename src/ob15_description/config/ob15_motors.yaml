@@ -1,0 +1,32 @@
+# OB15 navigation — wheel motors only (sts3215_control)
+#
+# Bus layout (LeRobot / config_xlerobot.py):
+#   ttyACM1 (bus1): left arm IDs 1-6 + base wheels 7-9
+#   ttyACM0 (bus2): right arm IDs 1-6 + gantry 9
+#
+# Nav must use bus1 wheels ONLY. Do NOT use bob_1/config/motors.yaml — that
+# targets ttyACM0 IDs 1-3 and will drive arm servos instead of the base.
+#
+# Wheel ↔ motor mapping (verify on bench if any wheel spins wrong):
+#   wheel_1 (URDF, y-)  → ID 9  (LeRobot base_right_wheel)
+#   wheel_2 (URDF, y+)  → ID 7  (LeRobot base_left_wheel)
+#   wheel_3 (URDF, rear) → ID 8  (LeRobot base_back_wheel)
+
+sts3215_node:
+  ros__parameters:
+    port: /dev/ttyACM1
+    baud_rate: 1000000
+
+    motor_ids:   [9,         7,         8        ]
+    joint_names: ["wheel_1", "wheel_2", "wheel_3"]
+
+    operating_mode: wheel
+
+    feedback_hz: 50.0
+    diag_hz: 1.0
+
+    default_speed: 1500
+    default_acc: 120
+
+    joint_directions: [1, 1, 1]
+    joint_offsets: [0.0, 0.0, 0.0]

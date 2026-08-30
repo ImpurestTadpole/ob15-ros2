@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sts3215_control</name>
+  <version>0.2.0</version>
+  <description>
+    Professional-grade ROS 2 driver for Feetech STS3215 serial bus servos.
+    Supports position control, diff-drive velocity control, arm trajectory
+    control, hardware diagnostics, and custom calibration services.
+  </description>
+  <maintainer email="user@example.com">user</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+
+  <!-- Core ROS -->
+  <depend>rclcpp</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>trajectory_msgs</depend>
+
+  <!-- Hardware diagnostics -->
+  <depend>diagnostic_updater</depend>
+  <depend>diagnostic_msgs</depend>
+
+  <!-- Service generation -->
+  <member_of_group>rosidl_interface_packages</member_of_group>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

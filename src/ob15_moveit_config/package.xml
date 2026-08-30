@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd"
+            schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ob15_moveit_config</name>
+  <version>0.1.0</version>
+  <description>
+    Hand-authored MoveIt2 configuration for OB15 (see README.md for why this
+    wasn't generated via the MoveIt Setup Assistant GUI). Planning groups:
+    torso, left_arm, right_arm, head; left_gripper/right_gripper are
+    planning-only (see moveit_controllers.yaml). Robot description is sourced
+    from ob15_description's ob15.xacro -- this package has no urdf/meshes of
+    its own.
+  </description>
+  <maintainer email="TODO@email.com">TODO</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>ob15_description</exec_depend>
+  <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>moveit_ros_planning_interface</exec_depend>
+  <exec_depend>moveit_simple_controller_manager</exec_depend>
+  <exec_depend>moveit_kinematics</exec_depend>
+  <exec_depend>ompl</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher_gui</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>rviz_visual_tools</exec_depend>
+  <exec_depend>moveit_ros_visualization</exec_depend>
+  <exec_depend>xacro</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

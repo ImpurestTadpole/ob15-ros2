@@ -1,0 +1,58 @@
+# Bob-1 / OB15 wheel motor configuration for sts3215_node
+#
+# CORRECTED 2026-07-19: this file previously pointed at /dev/ttyACM0 IDs [1,2,3],
+# which on the real OB15 wiring are the RIGHT ARM's shoulder_pan/shoulder_lift/
+# elbow_flex servos (see LeRobot's config_ob15.py motor ID scheme), not wheels.
+# Since bringup.launch.py and robot.launch.py both default `motors_config` to THIS
+# file, that bug meant a default `ros2 launch bob_1 bringup.launch.py` would have
+# commanded the right arm's shoulder/elbow servos with continuous wheel-velocity
+# writes. Content below now matches the verified-correct
+# ob15_description/config/ob15_motors.yaml.
+#
+# Bus layout (LeRobot / config_ob15.py, default 2-bus wiring):
+#   ttyACM1 (left_arm_port/base_port): left arm IDs 1-6 + base wheels 7-9
+#   ttyACM0 (right_arm_port/head_port): right arm IDs 1-6 + head 7-8 (+ gantry 9)
+#
+# Nav must use the base's wheels ONLY -- never point this file at a port/ID range
+# that overlaps an arm. If you rewire the base onto its own dedicated port (see
+# ob15_description/config/ob15_base_only_motors.yaml), update `port:` below (or
+# switch bringup.launch.py's `motors_config` argument) to match.
+#
+# Wheel ↔ motor mapping (verify on bench if any wheel spins wrong):
+#   wheel_1 (URDF, y-)   → ID 9  (LeRobot base_right_wheel)
+#   wheel_2 (URDF, y+)   → ID 7  (LeRobot base_left_wheel)
+#   wheel_3 (URDF, rear) → ID 8  (LeRobot base_back_wheel)
+
+sts3215_node:
+  ros__parameters:
+    port: /dev/ttyACM1
+    baud_rate: 1000000
+
+    # ── Motor ↔ joint mapping ─────────────────────────────────────────────
+    # Bus IDs must match what was programmed onto each servo.
+    motor_ids:   [9,         7,         8        ]
+    joint_names: ["wheel_1", "wheel_2", "wheel_3"]
+
+    # Wheel mode: velocity commands via WriteSpe / SyncWriteSpe
+    operating_mode: wheel
+
+    # ── Feedback & diagnostics ────────────────────────────────────────────
+    feedback_hz: 50.0
+    diag_hz: 1.0
+
+    # ── Speed / acceleration defaults ────────────────────────────────────
+    # Raw units: 0–3400 speed, 0–254 accel.
+    # 1500 raw ≈ 22 rpm — safe for initial testing.
+    default_speed: 1500
+    # Higher accel → wheel speed reaches Nav2 commands faster (WriteSpe trapezoid).
+    default_acc: 120
+
+    # ── Per-joint direction ───────────────────────────────────────────────
+    # Flip to -1 for any wheel that spins backwards relative to its joint
+    # frame defined in the URDF.
+    joint_directions: [1, 1, 1]
+
+    # ── Per-joint zero offsets (rad) ──────────────────────────────────────
+    # Run ~/set_zero_offset service after mechanical alignment, then
+    # paste the printed values here to persist them across restarts.
+    joint_offsets: [0.0, 0.0, 0.0]

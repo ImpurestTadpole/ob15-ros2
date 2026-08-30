@@ -1,0 +1,18 @@
+# GetZone.srv
+# Query one named zone from zone_server by name.
+#
+# Replaces the previous cross-node-parameter hack in zone_server.py, which
+# didn't actually work: self.set_parameters() on a *caller* node has no
+# effect on a different node's parameters, so the old "set query_name then
+# call Trigger" scheme always returned "zone not found" for any zone not
+# already in the caller's local YAML cache. See
+# robot_lerobot_bridge/BRIDGE_RUNDOWN.md (Bug 2) for the full writeup.
+
+string name
+
+---
+
+bool success
+# YAML-serialized zone dict (same format as one entry of apartment_zones.yaml's
+# `zones` list) on success; empty on failure.
+string zone_yaml

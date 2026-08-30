@@ -1,0 +1,18 @@
+# OB15 — Adafruit BNO055 (onboard IMU, I2C via Jetson header)
+bno055:
+  ros__parameters:
+    ros_topic_prefix: "bno055/"
+    connection_type: "i2c"
+    i2c_bus: 7
+    i2c_addr: 0x28
+    data_query_frequency: 50
+    calib_status_frequency: 0.5
+    frame_id: "imu"
+    operation_mode: 0x0C
+    # P2 = chip upside-down on X. If breakout is flat right-side-up, use P1.
+    placement_axis_remap: "P2"
+    acc_factor: 100.0
+    mag_factor: 16000000.0
+    gyr_factor: 900.0
+    grav_factor: 100.0
+    set_offsets: false

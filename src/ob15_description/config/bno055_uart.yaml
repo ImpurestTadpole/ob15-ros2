@@ -1,0 +1,18 @@
+# OB15 — BNO055 over USB-UART (CP2104). Use when /dev/ttyUSB* is present.
+bno055:
+  ros__parameters:
+    ros_topic_prefix: "bno055/"
+    connection_type: "uart"
+    uart_port: "/dev/ttyUSB0"
+    uart_baudrate: 115200
+    uart_timeout: 0.1
+    data_query_frequency: 50
+    calib_status_frequency: 0.5
+    frame_id: "imu"
+    operation_mode: 0x0C
+    placement_axis_remap: "P2"
+    acc_factor: 100.0
+    mag_factor: 16000000.0
+    gyr_factor: 900.0
+    grav_factor: 100.0
+    set_offsets: false

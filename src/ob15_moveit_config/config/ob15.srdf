@@ -1,0 +1,154 @@
+<?xml version="1.0" ?>
+<!--
+  ob15.srdf — hand-authored MoveIt2 SRDF for OB15 (see ../README.md for why
+  this wasn't generated via the MoveIt Setup Assistant GUI, and what that
+  means for the collision matrix below).
+-->
+<robot name="ob15_v3_6_1">
+
+  <!-- ═══════════════════════ GROUPS ═══════════════════════ -->
+
+  <group name="torso">
+    <joint name="gantry_axis"/>
+  </group>
+
+  <group name="left_arm">
+    <joint name="left_arm_joint_1"/>
+    <joint name="left_arm_joint_2"/>
+    <joint name="left_arm_joint_3"/>
+    <joint name="left_arm_joint_4"/>
+    <joint name="left_arm_joint_5"/>
+  </group>
+
+  <group name="right_arm">
+    <joint name="right_arm_joint_1"/>
+    <joint name="right_arm_joint_2"/>
+    <joint name="right_arm_joint_3"/>
+    <joint name="right_arm_joint_4"/>
+    <joint name="right_arm_joint_5"/>
+  </group>
+
+  <!-- Gripper groups: planning/collision only. left_gripper_controller and
+       right_gripper_controller (ob15_controllers.yaml) are
+       position_controllers/JointGroupPositionController, which has no
+       FollowJointTrajectory/GripperCommand action server, so MoveIt cannot
+       execute these groups today — see ../README.md. -->
+  <group name="left_gripper">
+    <joint name="left_pinc_open_gripper"/>
+  </group>
+
+  <group name="right_gripper">
+    <joint name="right_pinc_open_gripper"/>
+  </group>
+
+  <group name="head">
+    <joint name="head_pan_joint"/>
+    <joint name="head_tilt_joint"/>
+  </group>
+
+  <!-- ═══════════════════ END EFFECTORS ═══════════════════ -->
+
+  <end_effector name="left_eef" parent_link="left_arm_link_5" group="left_gripper"/>
+  <end_effector name="right_eef" parent_link="right_arm_link_5" group="right_gripper"/>
+
+  <!-- ═══════════════════ GROUP STATES ═══════════════════ -->
+
+  <group_state name="home" group="left_arm">
+    <joint name="left_arm_joint_1" value="0"/>
+    <joint name="left_arm_joint_2" value="0"/>
+    <joint name="left_arm_joint_3" value="0"/>
+    <joint name="left_arm_joint_4" value="0"/>
+    <joint name="left_arm_joint_5" value="0"/>
+  </group_state>
+
+  <group_state name="home" group="right_arm">
+    <joint name="right_arm_joint_1" value="0"/>
+    <joint name="right_arm_joint_2" value="0"/>
+    <joint name="right_arm_joint_3" value="0"/>
+    <joint name="right_arm_joint_4" value="0"/>
+    <joint name="right_arm_joint_5" value="0"/>
+  </group_state>
+
+  <group_state name="open" group="left_gripper">
+    <joint name="left_pinc_open_gripper" value="-2.44"/>
+  </group_state>
+  <group_state name="closed" group="left_gripper">
+    <joint name="left_pinc_open_gripper" value="0"/>
+  </group_state>
+
+  <group_state name="open" group="right_gripper">
+    <joint name="right_pinc_open_gripper" value="-2.44"/>
+  </group_state>
+  <group_state name="closed" group="right_gripper">
+    <joint name="right_pinc_open_gripper" value="0"/>
+  </group_state>
+
+  <!-- ═══════════════════ VIRTUAL JOINT ═══════════════════ -->
+  <!-- base_link is fixed to "world" for arm planning purposes — the base
+       itself is driven by Nav2/sts3215_control, not MoveIt. -->
+  <virtual_joint name="virtual_joint" type="fixed" parent_frame="world" child_link="base_link"/>
+
+  <!-- ═══════════════ PASSIVE JOINTS ═══════════════ -->
+  <!-- Wheels have no ros2_control interface in this workspace (driven by
+       sts3215_control's standalone node) — mark passive so MoveIt doesn't
+       expect to command them. -->
+  <passive_joint name="wheel_1_joint"/>
+  <passive_joint name="wheel_2_joint"/>
+  <passive_joint name="wheel_3_joint"/>
+
+  <!-- ═══════════════ DISABLE COLLISIONS ═══════════════
+       Only structurally-adjacent link pairs (share a joint) plus a few
+       known-overlapping sibling pairs in the PincOpen four-bar linkage are
+       disabled here. This is NOT the exhaustive Default/Never/Adjacent
+       sampling pass MoveIt Setup Assistant's GUI performs — it's the
+       minimum needed so the robot doesn't report a permanent self-collision
+       against itself at every joint on startup. Before trusting this for
+       real motion, load this srdf into
+       `ros2 run moveit_setup_assistant moveit_setup_assistant` and run
+       "Regenerate Default Collision Matrix" to catch any remaining
+       always/never-colliding pairs (e.g. mesh overlap between wrist cameras
+       and forearm links) that this hand-written pass didn't sample for. -->
+
+  <disable_collisions link1="base_link" link2="imu" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="lidar" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="gantry" reason="Adjacent"/>
+  <disable_collisions link1="gantry" link2="left_arm_link_1" reason="Adjacent"/>
+  <disable_collisions link1="left_arm_link_1" link2="left_arm_link_2" reason="Adjacent"/>
+  <disable_collisions link1="left_arm_link_2" link2="left_arm_link_3" reason="Adjacent"/>
+  <disable_collisions link1="left_arm_link_3" link2="left_arm_link_4" reason="Adjacent"/>
+  <disable_collisions link1="left_arm_link_4" link2="left_arm_link_5" reason="Adjacent"/>
+  <disable_collisions link1="left_arm_link_5" link2="left_wrist_camera" reason="Adjacent"/>
+  <disable_collisions link1="left_arm_link_5" link2="left_pincopen_mount" reason="Adjacent"/>
+  <disable_collisions link1="left_pincopen_mount" link2="left_pinc_open_base_link" reason="Adjacent"/>
+  <disable_collisions link1="left_pinc_open_base_link" link2="left_pinc_open_coupler" reason="Adjacent"/>
+  <disable_collisions link1="left_pinc_open_base_link" link2="left_pinc_open_right_arm" reason="Adjacent"/>
+  <disable_collisions link1="left_pinc_open_base_link" link2="left_pinc_open_left_arm" reason="Adjacent"/>
+  <disable_collisions link1="left_pinc_open_right_arm" link2="left_pinc_open_right_finger" reason="Adjacent"/>
+  <disable_collisions link1="left_pinc_open_left_arm" link2="left_pinc_open_left_finger" reason="Adjacent"/>
+  <disable_collisions link1="left_pinc_open_left_arm" link2="left_pinc_open_coupler" reason="Default"/>
+  <disable_collisions link1="left_pinc_open_right_arm" link2="left_pinc_open_coupler" reason="Default"/>
+
+  <disable_collisions link1="gantry" link2="right_arm_link_1" reason="Adjacent"/>
+  <disable_collisions link1="right_arm_link_1" link2="right_arm_link_2" reason="Adjacent"/>
+  <disable_collisions link1="right_arm_link_2" link2="right_arm_link_3" reason="Adjacent"/>
+  <disable_collisions link1="right_arm_link_3" link2="right_arm_link_4" reason="Adjacent"/>
+  <disable_collisions link1="right_arm_link_4" link2="right_arm_link_5" reason="Adjacent"/>
+  <disable_collisions link1="right_arm_link_5" link2="right_wrist_camera" reason="Adjacent"/>
+  <disable_collisions link1="right_arm_link_5" link2="right_pincopen_mount" reason="Adjacent"/>
+  <disable_collisions link1="right_pincopen_mount" link2="right_pinc_open_base_link" reason="Adjacent"/>
+  <disable_collisions link1="right_pinc_open_base_link" link2="right_pinc_open_coupler" reason="Adjacent"/>
+  <disable_collisions link1="right_pinc_open_base_link" link2="right_pinc_open_right_arm" reason="Adjacent"/>
+  <disable_collisions link1="right_pinc_open_base_link" link2="right_pinc_open_left_arm" reason="Adjacent"/>
+  <disable_collisions link1="right_pinc_open_right_arm" link2="right_pinc_open_right_finger" reason="Adjacent"/>
+  <disable_collisions link1="right_pinc_open_left_arm" link2="right_pinc_open_left_finger" reason="Adjacent"/>
+  <disable_collisions link1="right_pinc_open_left_arm" link2="right_pinc_open_coupler" reason="Default"/>
+  <disable_collisions link1="right_pinc_open_right_arm" link2="right_pinc_open_coupler" reason="Default"/>
+
+  <disable_collisions link1="base_link" link2="wheel_1" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="wheel_2" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="wheel_3" reason="Adjacent"/>
+  <disable_collisions link1="base_link" link2="head_pan" reason="Adjacent"/>
+  <disable_collisions link1="head_pan" link2="head_tilt" reason="Adjacent"/>
+  <disable_collisions link1="head_tilt" link2="head_camera" reason="Adjacent"/>
+
+</robot>

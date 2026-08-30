@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_web_ui</name>
+  <version>0.1.0</version>
+  <description>
+    LAN web control panel for the OB15 mode scripts (scanning, teleop,
+    autonomous nav, auto-nav+LeRobot, arms-only, bridge-only) plus a
+    /e_stop trigger. Pure-stdlib HTTP server (no Flask/FastAPI) so nothing
+    extra needs installing on the Jetson.
+  </description>
+  <maintainer email="robot@ob15.local">ob15</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>ros2launch</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

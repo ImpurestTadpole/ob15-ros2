@@ -1,0 +1,36 @@
+# OB15 navigation — wheel motors only, on a DEDICATED base-only bus.
+#
+# Use this instead of bob_1/config/motors.yaml once the base wheels have been
+# physically rewired off the shared left_arm+base adapter and onto their own
+# serial adapter (see bob_1/config/99-ob15.rules "FUTURE WIRING" /dev/ob15_base
+# symlink). This is the highest-value single split: it lets Nav2/sts3215_node
+# own the base bus permanently, with no lifecycle handoff needed to release the
+# left arm during policy mode (only the arm buses get released for policy runs).
+#
+# On the LeRobot side, set OB15Config.base_port to match (e.g. "/dev/ob15_base"),
+# distinct from left_arm_port.
+#
+# Wheel ↔ motor mapping is unchanged from the shared-bus config -- only the
+# port changes (bench-verify wheel spin direction after rewiring):
+#   wheel_1 (URDF, y-)   → ID 9  (LeRobot base_right_wheel)
+#   wheel_2 (URDF, y+)   → ID 7  (LeRobot base_left_wheel)
+#   wheel_3 (URDF, rear) → ID 8  (LeRobot base_back_wheel)
+
+sts3215_node:
+  ros__parameters:
+    port: /dev/ob15_base
+    baud_rate: 1000000
+
+    motor_ids:   [9,         7,         8        ]
+    joint_names: ["wheel_1", "wheel_2", "wheel_3"]
+
+    operating_mode: wheel
+
+    feedback_hz: 50.0
+    diag_hz: 1.0
+
+    default_speed: 1500
+    default_acc: 120
+
+    joint_directions: [1, 1, 1]
+    joint_offsets: [0.0, 0.0, 0.0]

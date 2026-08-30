@@ -1,0 +1,37 @@
+lerobot_bridge_node:
+  ros__parameters:
+    # Path to the Python binary in the lerobot conda environment.
+    # Update if your conda root is not ~/miniconda3.
+    lerobot_python: "/home/jetson/miniconda3/envs/lerobot/bin/python"
+
+    # ob15_host module — the ZMQ hardware interface daemon
+    ob15_host_module: "lerobot.robots.ob15.ob15_host"
+
+    # ZMQ ports ob15_host listens on (must match --zmq-*-port args)
+    zmq_cmd_port: 5555
+    zmq_obs_port: 5556
+
+    # ROS2 lifecycle node name for the Feetech wheel driver
+    # Used to deactivate it before giving bus1 to ob15_host.
+    sts3215_node_name: "/sts3215_node"
+
+    # Robot type passed to the inference client (lerobot-rollout --robot.type).
+    # Must be "ob15_client" (ZMQ), not "ob15" (direct hardware) -- ob15_host
+    # already owns the physical buses at this point in the handoff, so a
+    # direct-hardware client here would contend for the same serial ports.
+    robot_type: "ob15_client"
+
+    # remote_ip for the ob15_client robot config -- where ob15_host is
+    # listening. 127.0.0.1 if inference runs on the same machine as
+    # ob15_host (the common case); set to the Jetson's LAN IP if inference
+    # runs on a separate GPU PC.
+    robot_remote_ip: "127.0.0.1"
+
+    # lerobot-rollout --strategy.type. "base" = autonomous rollout, no
+    # recording -- the right default for skill_executor-driven policy runs.
+    strategy_type: "base"
+
+    # Optional draccus --config_path passed straight through to
+    # lerobot-rollout for advanced overrides beyond robot_type/remote_ip/
+    # zmq ports above. Leave empty for plain ob15_client defaults.
+    robot_config_path: ""

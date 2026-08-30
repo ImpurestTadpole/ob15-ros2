@@ -1,0 +1,13 @@
+# home_pose.yaml — the OB15's known "home"/dock origin in the map frame.
+#
+# Defaults to the map origin (0, 0, 0) -- i.e. wherever the robot was
+# standing when SLAM/AMCL's frame was initialized. Edit x/y/yaw to the
+# actual charging dock or parking spot once it's been measured on hardware
+# (same calibration step as robot_zones' parking_pose entries -- see
+# PROJECT_STATE.md Phase 2: Mapping & zone calibration).
+
+home_pose:
+  frame_id: map
+  x: 0.0
+  y: 0.0
+  yaw: 0.0

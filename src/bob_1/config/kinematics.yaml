@@ -1,0 +1,66 @@
+# Bob-1 kiwi (holonomic 3-wheel) drive kinematics
+#
+# Bob-1 uses the same geometry as the LeKiwi robot:
+# three omni wheels evenly spaced 120° apart around the base.
+#
+# ─── Geometry (from SolidWorks URDF export) ─────────────────────────────────
+#
+#           wheel_1  (front-left,  yaw = -60°)
+#           +y
+#           |
+#  wheel_3  +── +x     wheel_2  (front-right, yaw = +60°)
+#  (rear,   yaw = 180°)
+#
+#  R = distance from base_link origin to each wheel contact: 0.1095 m
+#
+# ─── Inverse kinematics matrix K (body → wheel) ─────────────────────────────
+#
+#  [ω₁]         [ √3/2   1/2   R ] [v_x]
+#  [ω₂] = (1/r)·[−√3/2   1/2   R ]·[v_y]
+#  [ω₃]         [  0    −1     R ] [ω_z]
+#
+#  where r = wheel_radius, R = wheel_base.
+#
+# ─── Forward kinematics (wheel → body) ──────────────────────────────────────
+#
+#  [v_x ]       [ √3/2  −√3/2   0   ] [ω₁]
+#  [v_y ] = (r)·[ 1/2    1/2   −1   ]·[ω₂]  × (2/3)
+#  [ω_z ]       [ 1/R    1/R   1/R  ] [ω₃]
+#
+# ────────────────────────────────────────────────────────────────────────────
+
+kiwi_drive_node:
+  ros__parameters:
+
+    # ── Mechanical parameters ──────────────────────────────────────────────
+    # Measure wheel_radius from the physical robot (floor to wheel centre).
+    # Estimated from URDF inertia (Ixx = ½mr², m=0.1808 kg, Ixx=7.76e-5):
+    #   r ≈ sqrt(2·7.76e-5 / 0.1808) ≈ 0.029 m
+    # Round to a nominal value; tune empirically for accurate odometry.
+    wheel_radius: 0.050         # metres  ← adjust to your physical wheel
+
+    # Distance from base_link origin to each wheel contact point (= R).
+    # Taken directly from URDF: sqrt(0.0547² + 0.0948²) = 0.10946 m
+    wheel_base: 0.1095          # metres
+
+    # ── Per-wheel direction multipliers ───────────────────────────────────
+    # Set to -1 for any wheel whose physical wiring reverses the direction.
+    # Positive = spinning "forward" moves the robot in the wheel's rolling
+    # direction as defined by the kinematics matrix above.
+    wheel_directions: [1, 1, 1]   # [wheel_1, wheel_2, wheel_3]
+
+    # ── Velocity limits ────────────────────────────────────────────────────
+    max_linear_speed:  0.5   # m/s   – clip incoming cmd_vel linear components
+    max_angular_speed: 2.0   # rad/s – clip incoming cmd_vel angular.z
+
+    # ── Odometry ───────────────────────────────────────────────────────────
+    odom_frame:       odom
+    base_frame:       base_link
+    publish_tf:       true   # broadcast odom → base_link TF
+    odom_hz:          50.0   # must match sts3215_node feedback_hz
+
+    # ── cmd_vel safety (stops “creep” when Nav2 wakes up / TF glitch) ─────
+    linear_deadband:          0.004   # m/s — below this → 0 (keep below Nav2 crawl speeds)
+    angular_deadband:         0.03    # rad/s
+    cmd_vel_timeout_sec:      0.35    # stop wheels if no cmd_vel (0 = disable watchdog)
+    motion_enable_delay_sec:  2.0     # hold wheels at 0 after node start (0 = off)

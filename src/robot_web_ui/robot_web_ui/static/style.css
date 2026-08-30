@@ -1,0 +1,576 @@
+/* OB15 CONTROL — teenage engineering-flavored panel:
+   warm off-white body, black silkscreen text, one signature orange,
+   flat chunky modules, numbered like synth panels, all-caps mono. */
+
+:root {
+  --cream:      #f2efe6;
+  --panel:      #ffffff;
+  --ink:        #131313;
+  --ink-soft:   #5b5850;
+  --line:       #131313;
+  --orange:     #ff5b17;
+  --orange-ink: #ffffff;
+  --green:      #2fae53;
+  --red:        #e8341a;
+  --grey:       #d8d4c7;
+  --radius:     14px;
+  --radius-sm:  8px;
+  --gap:        14px;
+  font-size: 16px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--cream);
+  color: var(--ink);
+  font-family: "JetBrains Mono", "SFMono-Regular", ui-monospace, "Menlo", "Consolas", monospace;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--orange);
+  outline-offset: 2px;
+}
+
+.hidden { display: none !important; }
+
+/* ── top bar ─────────────────────────────────────────────────────────── */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px 10px;
+}
+
+.brand-mark {
+  font-weight: 700;
+  font-size: 1.6rem;
+  letter-spacing: 0.02em;
+}
+
+.brand-sub {
+  margin-left: 10px;
+  font-size: 0.7rem;
+  letter-spacing: 0.18em;
+  color: var(--ink-soft);
+}
+
+.conn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  color: var(--ink-soft);
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--grey);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.dot.up   { background: var(--green); box-shadow: none; }
+.dot.down { background: var(--red);   box-shadow: none; }
+
+/* ── status strip — always visible, independent of active tab ─────────── */
+/* The single most important fix here: before, switching to SETUP or SCAN
+   hid any indication that e.g. TELEOP was still running elsewhere. */
+
+.status-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 20px 12px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 2px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.status-led {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--grey);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  flex-shrink: 0;
+}
+.status-led.on {
+  background: var(--orange);
+  box-shadow: 0 0 0 3px rgba(255, 91, 23, 0.22);
+  animation: led-breathe 2s ease-in-out infinite;
+}
+@keyframes led-breathe {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.55; }
+}
+
+#status-text { flex: 1; }
+
+.status-stop {
+  color: var(--red);
+  font-weight: 700;
+}
+
+/* ── safety bar ──────────────────────────────────────────────────────── */
+/* E-STOP is the dominant action; STOP ALL is deliberately smaller/quieter
+   so the two aren't mistaken for equivalent-weight buttons. The long
+   caveat about /e_stop not being a real latch is opt-in (behind "?")
+   instead of always-on paragraph text competing for attention. */
+
+.safety-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 20px 6px;
+}
+
+.estop-btn {
+  background: var(--red);
+  color: #fff;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  font-size: 1rem;
+  padding: 14px 26px;
+  cursor: pointer;
+  transition: transform 0.05s ease, filter 0.15s ease;
+}
+.estop-btn:hover { filter: brightness(1.08); }
+.estop-btn:active { transform: translateY(1px); }
+.estop-btn.tripped {
+  background: var(--ink);
+  animation: pulse 1s infinite;
+}
+.estop-icon { margin-right: 6px; }
+
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(232, 52, 26, 0.55); }
+  50%      { box-shadow: 0 0 0 8px rgba(232, 52, 26, 0); }
+}
+
+.stopall-btn {
+  background: none;
+  color: var(--ink-soft);
+  border: 1.5px solid var(--grey);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  font-size: 0.72rem;
+  padding: 9px 12px;
+  cursor: pointer;
+}
+.stopall-btn:hover { background: var(--grey); color: var(--ink); }
+
+.info-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid var(--grey);
+  background: none;
+  color: var(--ink-soft);
+  font-weight: 700;
+  font-size: 0.75rem;
+  cursor: pointer;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.info-btn:hover, .info-btn[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
+
+.safety-detail {
+  margin: 0 20px 18px;
+  font-size: 0.72rem;
+  color: var(--ink-soft);
+  line-height: 1.5;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1.5px dashed var(--grey);
+  border-radius: var(--radius-sm);
+}
+.safety-detail code {
+  background: var(--grey);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* ── tabs ────────────────────────────────────────────────────────────── */
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin: 18px 20px 18px;
+  border-bottom: 2px solid var(--line);
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: none;
+  border: 2px solid var(--line);
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  font-size: 0.78rem;
+  padding: 10px 20px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transform: translateY(2px);
+}
+
+.tab-icon { color: var(--orange); font-size: 0.85em; }
+
+.tab.active {
+  background: var(--panel);
+  color: var(--ink);
+  transform: translateY(0);
+}
+
+.tab:not(.active):hover {
+  color: var(--ink);
+  background: var(--grey);
+}
+
+/* !important here is load-bearing: #panel-run also carries the .grid
+   layout class (for its card grid), and the unrelated ".grid { display:
+   grid }" rule further down this file has equal specificity and comes
+   later in source order -- without !important it silently wins and the
+   "inactive" panel never actually hides. */
+.panel:not(.active) { display: none !important; }
+.panel.active.grid { display: grid; }
+.panel.active:not(.grid) { display: block; }
+
+/* ── grid of mode cards ──────────────────────────────────────────────── */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--gap);
+  padding: 0 20px 30px;
+}
+
+.grid-scan .panel-intro { max-width: 460px; }
+.grid-scan .grid { max-width: 420px; padding: 0 20px 30px; grid-template-columns: 1fr; }
+
+.panel-intro {
+  margin: 0 20px 16px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+
+.setup-card {
+  max-width: 460px;
+  margin: 0 20px 30px;
+}
+
+.setup-status {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--green);
+  font-weight: 700;
+  min-height: 1em;
+}
+
+.card {
+  background: var(--panel);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-num {
+  font-size: 0.7rem;
+  color: var(--orange);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  border: 1.5px solid var(--orange);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.card-label {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-size: 1rem;
+  flex: 1;
+}
+
+.led {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--grey);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  flex-shrink: 0;
+}
+.led.on {
+  background: var(--orange);
+  box-shadow: 0 0 0 3px rgba(255, 91, 23, 0.22);
+}
+
+.card-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  line-height: 1.45;
+}
+
+.card-tag {
+  margin: -4px 0 0;
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.card-tag:empty { display: none; }
+.card-tag::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--grey);
+  flex-shrink: 0;
+}
+.card-tag.exclusive::before { background: var(--red); }
+.card-tag.aux::before { background: var(--orange); }
+
+.card-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.card-fields:empty { display: none; }
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.72rem;
+  letter-spacing: 0.03em;
+}
+
+.field label {
+  color: var(--ink-soft);
+  text-transform: uppercase;
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+}
+
+.field input[type="text"],
+.field select {
+  width: 100%;
+  font-size: 0.8rem;
+  padding: 9px 10px;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--cream);
+  color: var(--ink);
+}
+.field input[type="text"]:invalid { border-color: var(--red); }
+
+/* boolean fields stay inline (label + toggle on one row reads better than stacked) */
+.field[data-type="bool"] {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.field[data-type="bool"] label { text-transform: none; font-size: 0.75rem; }
+
+.field .toggle {
+  position: relative;
+  width: 40px;
+  height: 22px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.field .toggle input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.field .toggle .track {
+  position: absolute; inset: 0;
+  background: var(--grey);
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  transition: background 0.15s ease;
+}
+.field .toggle .knob {
+  position: absolute;
+  top: 1.5px; left: 2px;
+  width: 15px; height: 15px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1.5px solid var(--line);
+  transition: transform 0.15s ease;
+}
+.field .toggle input:checked + .track { background: var(--orange); }
+.field .toggle input:checked + .track + .knob { transform: translateX(18px); }
+
+.card-hint {
+  margin: -6px 0 0;
+  font-size: 0.68rem;
+  color: var(--red);
+  line-height: 1.4;
+}
+.card-hint a, .card-hint button.link {
+  color: var(--ink);
+  text-decoration: underline;
+  background: none;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.card-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  flex: 1;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  font-size: 0.75rem;
+  padding: 12px 10px;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--line);
+  cursor: pointer;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.btn-start {
+  background: var(--orange);
+  color: var(--orange-ink);
+}
+.btn-start:hover:not(:disabled) { filter: brightness(1.06); }
+.btn-start:disabled { background: var(--grey); color: var(--ink-soft); cursor: default; filter: none; }
+
+.btn-stop:hover:not(:disabled) { background: var(--grey); }
+.btn-stop:disabled { color: var(--ink-soft); cursor: default; opacity: 0.5; }
+
+.card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.68rem;
+  color: var(--ink-soft);
+}
+
+.btn-link {
+  background: none;
+  border: none;
+  color: var(--ink-soft);
+  font-size: 0.68rem;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  padding: 0;
+}
+.btn-link:hover { color: var(--ink); }
+
+.log-panel {
+  margin: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--ink);
+  color: #d9d6c9;
+  font-size: 0.68rem;
+  line-height: 1.45;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── modal (replaces native confirm()) ──────────────────────────────── */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(19, 19, 19, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: 20px;
+}
+
+.modal {
+  background: var(--panel);
+  border: 2px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  max-width: 380px;
+  width: 100%;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+}
+
+.modal-message {
+  margin: 0 0 18px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ── footer ──────────────────────────────────────────────────────────── */
+
+.footer {
+  padding: 14px 20px 26px;
+  font-size: 0.65rem;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  text-align: center;
+}
+
+/* ── toast (start/stop errors) ──────────────────────────────────────── */
+
+.toast {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: var(--cream);
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  letter-spacing: 0.03em;
+  max-width: 90vw;
+  z-index: 50;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+.toast.error { background: var(--red); color: #fff; }
+
+@media (max-width: 480px) {
+  .safety-bar { flex-wrap: wrap; }
+  .info-btn { margin-left: 0; order: 3; }
+  .tabs { overflow-x: auto; }
+}

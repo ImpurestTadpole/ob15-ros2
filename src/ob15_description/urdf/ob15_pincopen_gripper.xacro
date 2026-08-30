@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:include filename="$(find ob15_description)/urdf/ob15_pincopen_gripper_links.xacro"/>
+  <xacro:include filename="$(find ob15_description)/urdf/ob15_pincopen_gripper_joints.xacro"/>
+  <xacro:include filename="$(find ob15_description)/urdf/ob15_pincopen_gripper_ros2_control.xacro"/>
+
+  <xacro:macro name="ob15_pincopen_gripper"
+               params="side parent xyz rpy
+                       serial_port:='/dev/pinc-gripper'
+                       servo_id:='6'
+                       use_mock_hardware:='true'
+                       kinematic_offset_xyz:='0 0 0'
+                       kinematic_offset_rpy:='0 0 0'
+                       baud_rate:='1000000'
+                       serial_timeout:='50'
+                       comm_config_delay_ms:='100'
+                       gripper_open_position:='-2.44'
+                       finger_mesh_variant:='detailed'">
+
+    <xacro:property name="prefix" value="${side}_pinc_open_"/>
+    <xacro:property name="mount_link" value="${side}_pincopen_mount"/>
+
+    <link name="${mount_link}"/>
+    <joint name="${side}_pincopen_mount_joint" type="fixed">
+      <origin xyz="${xyz}" rpy="${rpy}"/>
+      <parent link="${parent}"/>
+      <child  link="${mount_link}"/>
+    </joint>
+
+    <joint name="${side}_pincopen_kinematic_joint" type="fixed">
+      <origin xyz="${kinematic_offset_xyz}" rpy="${kinematic_offset_rpy}"/>
+      <parent link="${mount_link}"/>
+      <child  link="${prefix}base_link"/>
+    </joint>
+
+    <xacro:ob15_pincopen_gripper_links
+        prefix="${prefix}"
+        finger_mesh_variant="${finger_mesh_variant}"/>
+    <xacro:ob15_pincopen_gripper_joints prefix="${prefix}"/>
+
+    <xacro:ob15_pincopen_ros2_control
+        prefix="${prefix}"
+        use_mock_hardware="${use_mock_hardware}"
+        serial_port="${serial_port}"
+        servo_id="${servo_id}"
+        baud_rate="${baud_rate}"
+        serial_timeout="${serial_timeout}"
+        comm_config_delay_ms="${comm_config_delay_ms}"
+        gripper_initial_position="${gripper_open_position}"/>
+
+  </xacro:macro>
+
+</robot>

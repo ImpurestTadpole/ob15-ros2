@@ -1,0 +1,90 @@
+# apartment_zones.yaml
+#
+# Defines named zones in the robot's apartment map.
+# Place this at: ~/ros2_ws/src/bob_1/config/apartment_zones.yaml
+# OR (when robot_zones package exists): ~/ros2_ws/src/robot_zones/config/apartment_zones.yaml
+#
+# After mapping (RUNNING.md Option A or B), drive the robot to each zone manually,
+# capture its pose from /amcl_pose or /tf, then fill in the values below.
+#
+# Frame: all poses are in the `map` frame (the saved RTAB-Map or slam_toolbox map).
+#
+# Schema notes:
+#   - parking_pose: where Nav2 stops the robot before manipulation begins
+#   - workspace_volume: 3D box in map frame for "is the target object here?" queries
+#                       Required only for type=manipulation zones
+#   - lift_height_mm: pre-positioned lift height for this zone (0-575mm, see lift_fix.md)
+#   - head_pan/tilt_deg: pre-positioned head angles
+#   - policies: zone-specific policy paths (HuggingFace repo IDs or local paths)
+#   - apriltag_id: only required for type=charging zones (used for precision docking)
+
+zones:
+  # ─────────────────────────────────────────────────────────────────────
+  # Example manipulation zone — replace with your actual zones after mapping
+  # ─────────────────────────────────────────────────────────────────────
+  - name: kitchen_counter
+    type: manipulation
+    parking_pose:
+      x: 0.0          # TODO: capture from /amcl_pose after driving here
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, 0.0, 0.85]   # TODO: define a 3D box covering the manipulation area
+      max: [0.0, 0.0, 1.10]
+    lift_height_mm: 850         # typical counter height
+    head_pan_deg: 0
+    head_tilt_deg: -25
+    lighting:
+      typical_lux: 300
+      direction: overhead
+    policies:
+      # Will be filled in once policies are trained — leave commented out for now
+      # pick: "YourUser/policy_kitchen_pick_v1"
+      # place: "YourUser/policy_kitchen_place_v1"
+    expected_objects:
+      - mug
+      - plate
+      - bowl
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Example navigation-only zone (no manipulation here)
+  # ─────────────────────────────────────────────────────────────────────
+  # - name: living_room_center
+  #   type: navigation_only
+  #   parking_pose:
+  #     x: 0.0
+  #     y: 0.0
+  #     yaw: 0.0
+  #   bounds_2d:
+  #     - [0.0, 0.0]   # polygon vertices in map frame
+  #     - [3.0, 0.0]
+  #     - [3.0, 3.0]
+  #     - [0.0, 3.0]
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Example passage zone (constrained motion through doorway)
+  # ─────────────────────────────────────────────────────────────────────
+  # - name: kitchen_doorway
+  #   type: passage
+  #   bounds_2d:
+  #     - [0.0, 0.0]
+  #     - [0.5, 0.0]
+  #     - [0.5, 0.8]
+  #     - [0.0, 0.8]
+  #   constraints:
+  #     max_speed: 0.2
+  #     no_arm_extension: true
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Charging zone (optional in v1; required if implementing auto-dock)
+  # ─────────────────────────────────────────────────────────────────────
+  # - name: charging_station
+  #   type: charging
+  #   parking_pose: { x: 0.0, y: 0.0, yaw: 0.0 }       # ~30cm out from station
+  #   docking_pose: { x: 0.05, y: 0.0, yaw: 0.0 }      # final docked position
+  #   apriltag_id: 0                                    # printed tag mounted on station
+  #   apriltag_size_m: 0.10                             # 10cm tag
+  #   target_tag_pose_in_camera:                        # captured during initial cal
+  #     position: { x: 0.0, y: -0.02, z: 0.35 }
+  #     orientation: { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+  #   charge_threshold_a: 0.3                           # amps; calibrate per receiver

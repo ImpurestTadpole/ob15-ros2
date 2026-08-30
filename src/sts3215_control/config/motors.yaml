@@ -1,0 +1,13 @@
+sts3215_node:
+  ros__parameters:
+    port: /dev/sts_servos   # set by udev rule; falls back to /dev/ttyACM0 if rule not installed
+    baud_rate: 1000000
+    # List the bus IDs of every STS3215 on the cable chain
+    motor_ids: [9]
+    # One ROS joint name per motor ID (same order)
+    joint_names: ["joint_9"]
+    feedback_hz: 50.0
+    # Raw speed units (0-3400). 1500 ≈ 22 rpm – safe for initial testing
+    default_speed: 1500
+    # Raw acceleration (0-254, units of 100 steps/s²). 50 = 5000 steps/s²
+    default_acc: 50

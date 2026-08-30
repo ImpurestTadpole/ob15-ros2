@@ -1,0 +1,45 @@
+# Udev rules for Feetech STS3215 servo bus adapters
+#
+# Gives the servo bus a stable device name (/dev/sts_servos) regardless
+# of how many other USB-serial devices are connected.
+#
+# INSTALL (run once on each robot machine):
+#   sudo cp 99-sts3215.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger
+#   ls -la /dev/sts_servos          # verify
+#
+# FIND YOUR ADAPTER'S IDs:
+#   lsusb                           # lists Vendor:Product for every USB device
+#   udevadm info -a -n /dev/ttyACM0 | grep -E 'idVendor|idProduct|serial'
+#
+# MULTIPLE BUSES (e.g. dual-arm):
+#   Duplicate a rule block, change SYMLINK to "sts_servos_right", and add
+#   ATTRS{serial}=="<second_adapter_serial>" to distinguish them.
+#
+# ── Common USB-Serial adapters used with Feetech servos ──────────────────────
+
+# CH340 / CH341  (QinHeng Electronics) – most common Feetech adapter
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", \
+  SYMLINK+="sts_servos", MODE="0666", TAG+="uaccess"
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", \
+  SYMLINK+="sts_servos", MODE="0666", TAG+="uaccess"
+
+# CP2102 / CP2104  (Silicon Labs) – common alternative
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", \
+  SYMLINK+="sts_servos", MODE="0666", TAG+="uaccess"
+
+# FTDI FT232  – used on some Feetech debug boards
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", \
+  SYMLINK+="sts_servos", MODE="0666", TAG+="uaccess"
+
+# CDC-ACM (ttyACM*)  – some STM32-based Feetech hubs register as ACM
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", \
+  SYMLINK+="sts_servos", MODE="0666", TAG+="uaccess"
+
+# ── NOTE ─────────────────────────────────────────────────────────────────────
+# If your adapter is not listed above, add a line following the same pattern.
+# The rule matches ANY adapter with that Vendor:Product, so if you share a
+# machine with another device using the same chip, add an ATTRS{serial}
+# filter to be specific (see header comments above).

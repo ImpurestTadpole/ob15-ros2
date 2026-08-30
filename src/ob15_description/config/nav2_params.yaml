@@ -1,0 +1,409 @@
+# Nav2 parameters for Bob-1  (holonomic / kiwi-drive)
+#
+# Key differences from a diff-drive robot:
+#   • AMCL uses OmniMotionModel instead of DifferentialMotionModel
+#   • DWB local planner has min_vel_y / max_vel_y enabled for side-slip
+#   • robot_radius set to ~0.15 m (wheels + small safety margin for Nav2 inflation)
+#
+# Costmaps + obstacle avoidance:
+#   • global_costmap: static map + /scan (LiDAR only — stable global plan)
+#   • local_costmap: VoxelLayer in odom — /scan + RealSense PointCloud2 (/camera/camera/depth/color/points)
+#     plus /depth_scan (2D slice) for fast clearing; DWB samples trajectories on the result
+#   • inflation_layer: clearance buffer; tune inflation_radius vs doorway width
+#   • Recovery (spin / backup / wait) uses local_costmap via behavior_server
+#
+# slam_toolbox builds the map from lasers; Nav2 costmaps drive avoidance while navigating.
+#
+# Tested with: ROS 2 Humble, Nav2 1.1.x, slam_toolbox 2.x
+
+amcl:
+  ros__parameters:
+    use_sim_time: false
+
+    # ── Holonomic motion model ─────────────────────────────────────────────
+    robot_model_type: "nav2_amcl::OmniMotionModel"
+
+    # Particle filter
+    min_particles:    500
+    max_particles:    2000
+    kld_err:          0.05
+    kld_z:            0.99
+
+    # Laser
+    laser_model_type:          likelihood_field
+    laser_max_range:           6.0
+    laser_min_range:           0.12
+    max_beams:                 60
+    laser_likelihood_max_dist: 2.0
+
+    # Odometry noise (tune after calibration)
+    alpha1: 0.4   # rotation noise from rotation (omni slip)
+    alpha2: 0.2   # rotation noise from translation
+    alpha3: 0.2   # translation noise from translation
+    alpha4: 0.3   # translation noise from rotation
+    alpha5: 0.3   # strafe noise (holonomic)
+
+    # Frames
+    odom_frame_id:   odom
+    base_frame_id:   base_link
+    global_frame_id: map
+    scan_topic:      scan
+
+    # Seed pose at startup (localize mode). Override with launch:
+    #   amcl_initial_x:=… amcl_initial_y:=… amcl_initial_yaw:=…
+    # or amcl_set_initial_pose:=false to use only RViz /initialpose.
+    set_initial_pose: true
+    initial_pose:
+      x:   0.0
+      y:   0.0
+      z:   0.0
+      yaw: 0.0
+
+    # Recovery
+    recovery_alpha_slow: 0.001
+    recovery_alpha_fast: 0.1
+    resample_interval:   1
+    transform_tolerance: 0.5
+
+    # Localize a bit more often while translating / rotating (helps scan ↔ map alignment when moving)
+    update_min_d: 0.15
+    update_min_a: 0.15
+
+# ── BT Navigator ──────────────────────────────────────────────────────────────
+bt_navigator:
+  ros__parameters:
+    use_sim_time: false
+    global_frame:  map
+    robot_base_frame: base_link
+    odom_topic:    /odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+    # Must match nav2_bt_navigator XML plugins (see /opt/ros/humble/share/nav2_bringup/params/nav2_params.yaml).
+    plugin_lib_names:
+      - nav2_compute_path_to_pose_action_bt_node
+      - nav2_compute_path_through_poses_action_bt_node
+      - nav2_smooth_path_action_bt_node
+      - nav2_follow_path_action_bt_node
+      - nav2_spin_action_bt_node
+      - nav2_wait_action_bt_node
+      - nav2_assisted_teleop_action_bt_node
+      - nav2_back_up_action_bt_node
+      - nav2_drive_on_heading_bt_node
+      - nav2_clear_costmap_service_bt_node
+      - nav2_is_stuck_condition_bt_node
+      - nav2_goal_reached_condition_bt_node
+      - nav2_goal_updated_condition_bt_node
+      - nav2_globally_updated_goal_condition_bt_node
+      - nav2_is_path_valid_condition_bt_node
+      - nav2_initial_pose_received_condition_bt_node
+      - nav2_reinitialize_global_localization_service_bt_node
+      - nav2_rate_controller_bt_node
+      - nav2_distance_controller_bt_node
+      - nav2_speed_controller_bt_node
+      - nav2_truncate_path_action_bt_node
+      - nav2_truncate_path_local_action_bt_node
+      - nav2_goal_updater_node_bt_node
+      - nav2_recovery_node_bt_node
+      - nav2_pipeline_sequence_bt_node
+      - nav2_round_robin_node_bt_node
+      - nav2_transform_available_condition_bt_node
+      - nav2_time_expired_condition_bt_node
+      - nav2_path_expiring_timer_condition
+      - nav2_distance_traveled_condition_bt_node
+      - nav2_single_trigger_bt_node
+      - nav2_goal_updated_controller_bt_node
+      - nav2_is_battery_low_condition_bt_node
+      - nav2_navigate_through_poses_action_bt_node
+      - nav2_navigate_to_pose_action_bt_node
+      - nav2_remove_passed_goals_action_bt_node
+      - nav2_planner_selector_bt_node
+      - nav2_controller_selector_bt_node
+      - nav2_goal_checker_selector_bt_node
+      - nav2_controller_cancel_bt_node
+      - nav2_path_longer_on_approach_bt_node
+      - nav2_wait_cancel_bt_node
+      - nav2_spin_cancel_bt_node
+      - nav2_back_up_cancel_bt_node
+      - nav2_assisted_teleop_cancel_bt_node
+      - nav2_drive_on_heading_cancel_bt_node
+      - nav2_is_battery_charging_condition_bt_node
+
+# ── Controller server (DWB – holonomic) ────────────────────────────────────────
+controller_server:
+  ros__parameters:
+    use_sim_time: false
+    # Jetson + SLAM: 18 Hz often misses → DWB stutters; 12 Hz is more reliable.
+    controller_frequency: 12.0
+    min_x_velocity_threshold:   0.001
+    min_y_velocity_threshold:   0.001   # enable Y-axis threshold
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 1.2
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins:    ["general_goal_checker"]
+    controller_plugins:      ["FollowPath"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      # 0.5 m / 10 s was too strict for slow starts + holonomic slip → "Failed to make progress".
+      required_movement_radius: 0.08
+      movement_time_allowance:  30.0
+
+    general_goal_checker:
+      plugin:           "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance:    0.12
+      yaw_goal_tolerance:   0.15
+      stateful:             true
+
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+
+      # ── Velocity limits (holonomic; tune down if the robot moves too fast) ──
+      # Lower max_vel_theta reduces wheel slip during mapping — lidar SLAM tracks better.
+      # 0.25 m/s felt like “hardly moving” with DWB + costmaps; 0.40 is still safe indoors.
+      min_vel_x:    -0.40
+      max_vel_x:     0.40
+      min_vel_y:    -0.40    # holonomic strafe
+      max_vel_y:     0.40    # holonomic strafe
+      max_vel_theta: 0.80
+      min_speed_xy:  0.0
+      max_speed_xy:  0.40
+      min_speed_theta: 0.0
+
+      # ── Acceleration limits ──────────────────────────────────────────────
+      acc_lim_x:     1.0
+      acc_lim_y:     1.0    # holonomic
+      acc_lim_theta: 2.0
+      decel_lim_x:  -1.0
+      decel_lim_y:  -1.0
+      decel_lim_theta: -2.5
+
+      # ── Trajectory sampling ──────────────────────────────────────────────
+      vx_samples:     10
+      vy_samples:      8    # holonomic — sample lateral velocities
+      vtheta_samples:  16
+      # Longer rollouts so BaseObstacle “sees” obstacles before the footprint reaches them.
+      sim_time:        2.2
+      linear_granularity:  0.05
+      angular_granularity: 0.025
+      # Slightly loose for map→odom jitter and multi-host clock skew (RViz on PC1).
+      transform_tolerance: 0.55
+      xy_goal_tolerance:   0.12
+      # Must be well below max linear speed or rotate-to-goal / stopping logic misbehaves.
+      trans_stopped_velocity: 0.02
+
+      # ── Trajectory critics (local costmap collision + path tracking) ───────
+      critics:
+        - "RotateToGoal"
+        - "Oscillation"
+        - "BaseObstacle"
+        - "GoalAlign"
+        - "PathAlign"
+        - "PathDist"
+        - "GoalDist"
+      # BaseObstacle vs path critics: stock Nav2 uses BaseObstacle.scale≈0.02 with PathAlign≈32
+      # (raw obstacle costs are large). If the robot still hugs walls, raise BaseObstacle and/or
+      # widen local inflation (below). If it stalls in doorways, lower BaseObstacle slightly.
+      BaseObstacle.scale:  0.55
+      Oscillation.scale:   1.0
+      PathAlign.scale:     28.0
+      PathAlign.forward_point_distance: 0.1
+      GoalAlign.scale:     22.0
+      GoalAlign.forward_point_distance: 0.1
+      PathDist.scale:      28.0
+      GoalDist.scale:      22.0
+      RotateToGoal.scale:  32.0
+      # High slowing_factor makes final approach crawl; 2.0 still orients without inching forever.
+      RotateToGoal.slowing_factor: 2.0
+      RotateToGoal.lookahead_time: -1.0
+
+# ── Planner server (NavFn) ────────────────────────────────────────────────────
+planner_server:
+  ros__parameters:
+    use_sim_time: false
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_smac_planner/SmacPlanner2D"
+      tolerance: 0.5
+      allow_unknown: true
+      max_iterations: 1000000
+      smooth_path: true
+
+# ── Recovery behaviors (Nav2 Humble: nav2_behaviors / behavior_server) ────────
+behavior_server:
+  ros__parameters:
+    use_sim_time: false
+    costmap_topic: local_costmap/costmap_raw
+    footprint_topic: local_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "wait"]
+    spin:
+      plugin: "nav2_behaviors/Spin"
+    backup:
+      plugin: "nav2_behaviors/BackUp"
+    wait:
+      plugin: "nav2_behaviors/Wait"
+    max_rotational_vel: 0.65
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 3.2
+    global_frame: odom
+    robot_base_frame: base_link
+    transform_tolerance: 0.5
+
+# ── Local costmap ─────────────────────────────────────────────────────────────
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time:    false
+      # DWB ~12 Hz with controller_frequency — keep costmap usable on Jetson CPU.
+      update_frequency: 10.0
+      publish_frequency: 8.0
+      global_frame:   odom
+      robot_base_frame: base_link
+      rolling_window: true
+      width:          5
+      height:         5
+      resolution:     0.05
+      # Costmap TF tolerance — raise slightly if RViz on another host shows TF extrapolation.
+      transform_tolerance: 0.65
+      robot_radius:   0.15
+      always_send_full_costmap: true
+      plugins: ["voxel_layer", "inflation_layer"]
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: true
+        publish_voxel_map: false
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        unknown_threshold: 15
+        # LiDAR 360° + RealSense depth cloud (3D) + depth→LaserScan forward slice (fast 2D).
+        observation_sources: scan depth_cloud depth_scan
+        scan:
+          topic:      /scan
+          sensor_frame: lidar
+          data_type:  LaserScan
+          raytrace_max_range: 5.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 4.5
+          obstacle_min_range: 0.0
+          marking:    true
+          clearing:   true
+          inf_is_valid: false
+        depth_cloud:
+          topic: /camera/camera/depth/color/points
+          sensor_frame: camera_depth_optical_frame
+          data_type: PointCloud2
+          marking:    true
+          clearing:   true
+          obstacle_max_range: 3.5
+          obstacle_min_range: 0.2
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          max_obstacle_height: 2.0
+          min_obstacle_height: 0.05
+          inf_is_valid: false
+        depth_scan:
+          topic: /depth_scan
+          sensor_frame: camera_depth_optical_frame
+          data_type: LaserScan
+          marking:    true
+          clearing:   true
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 3.5
+          obstacle_min_range: 0.2
+          inf_is_valid: false
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        # Lower cost_scaling_factor = cost stays high farther from the obstacle → earlier avoidance.
+        cost_scaling_factor: 2.5
+        inflation_radius:    0.55
+
+# ── Global costmap ────────────────────────────────────────────────────────────
+# The global costmap is used for path planning.  It should contain STABLE obstacle
+# information so the planner can find consistent routes.
+#
+# Only the 360° LiDAR scan is used here:
+#   • LiDAR sees all directions → global planner can route around any obstacle.
+#   • Depth camera has a narrow forward FoV.  Adding it to the global costmap
+#     causes "Sensor origin out of map bounds" warnings when the robot is near
+#     the map edge, and marks transient obstacles permanently in the plan-space.
+#   • Depth camera observations belong in the LOCAL costmap only (reactive).
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time:    false
+      update_frequency: 3.0
+      publish_frequency: 2.0
+      global_frame:   map
+      robot_base_frame: base_link
+      robot_radius:   0.15
+      resolution:     0.05
+      transform_tolerance: 0.65
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        # LD06 LiDAR only — 360° stable obstacle data for path planning.
+        observation_sources: scan
+        scan:
+          topic:      /scan
+          sensor_frame: lidar
+          data_type:  LaserScan
+          raytrace_max_range: 5.0
+          obstacle_max_range: 4.5
+          marking:    true
+          clearing:   true
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        # Smaller inflation on global map lets the planner find paths in tighter
+        # spaces.  The local costmap (below) uses a larger radius for safety.
+        cost_scaling_factor: 5.0
+        inflation_radius:    0.35
+
+# ── Map server ────────────────────────────────────────────────────────────────
+map_server:
+  ros__parameters:
+    use_sim_time: false
+    yaml_filename: ""    # filled by navigation.launch.py via argument
+
+# ── Map saver ─────────────────────────────────────────────────────────────────
+map_saver:
+  ros__parameters:
+    use_sim_time: false
+    save_map_timeout: 5.0
+    free_thresh_default:     0.25
+    occupied_thresh_default: 0.65
+
+# ── Lifecycle manager ─────────────────────────────────────────────────────────
+# NOTE: lifecycle_manager_navigation uses INLINE parameters from navigation.launch.py,
+# not this block.  These values are kept here as documentation only.
+lifecycle_manager_navigation:
+  ros__parameters:
+    use_sim_time:  false
+    autostart:     true
+    bond_timeout:  10.0
+    # DWB loads ~7 critics on Jetson — takes >1 s. Default 1.0 causes abort.
+    service_call_timeout_sec: 10.0
+    attempt_respawn_reconnection: true
+    node_names:
+      - planner_server
+      - controller_server
+      - behavior_server
+      - bt_navigator
+
+lifecycle_manager_localization:
+  ros__parameters:
+    use_sim_time: false
+    autostart:    true
+    bond_timeout: 4.0
+    node_names:
+      - map_server
+      - amcl

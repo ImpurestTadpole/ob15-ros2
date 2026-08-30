@@ -1,0 +1,61 @@
+# Bob-1 joystick configuration for teleop_twist_joy
+#
+# Holonomic mapping — uses all 3 degrees of freedom:
+#
+#   Left  stick  Y  (axis 1) →  linear.x   (forward / backward)
+#   Left  stick  X  (axis 0) →  linear.y   (strafe left / right)
+#   Right stick  X  (axis 3) →  angular.z  (rotate CCW / CW)
+#
+# ── PS4 / DualSense ──────────────────────────────────────────────────────────
+#   Axis 0  Left  stick X      Axis 3  Right stick X
+#   Axis 1  Left  stick Y      Axis 4  Right stick Y
+#   Button 4  L1 (shoulder)    Button 5  R1 (shoulder)
+#   Button 6  L2 (trigger)     Button 7  R2 (trigger)
+#
+# ── Xbox One / Series ────────────────────────────────────────────────────────
+#   Axis 0  Left  stick X      Axis 3  Right stick X
+#   Axis 1  Left  stick Y      Axis 4  Right stick Y
+#   Button 4  LB               Button 5  RB
+#   Axis 2  LT  (−1=released)  Axis 5  RT (−1=released)
+#
+# Set enable_button to 5 (R1/RB) as dead-man switch.
+# Hold R1/RB + move sticks to drive.
+# Hold R1/RB + L1/LB simultaneously to boost speed (turbo).
+#
+# ─────────────────────────────────────────────────────────────────────────────
+
+teleop_twist_joy_node:
+  ros__parameters:
+
+    # Dead-man switch — must be held to publish /cmd_vel
+    enable_button: 5          # R1 (PS4) / RB (Xbox)
+
+    # Optional turbo: hold enable_button + enable_turbo_button for max speed
+    enable_turbo_button: 4    # L1 (PS4) / LB (Xbox)
+
+    # ── Axis assignments ──────────────────────────────────────────────────
+    axis_linear:
+      x: 1          # Left stick Y  →  forward / backward
+      y: 0          # Left stick X  →  strafe left (+) / right (−)
+
+    axis_angular:
+      yaw: 3        # Right stick X →  rotate CCW (+) / CW (−)
+
+    # ── Scaling (normal mode) ─────────────────────────────────────────────
+    scale_linear:
+      x: 0.3        # m/s  — max forward/back speed at full stick deflection
+      y: 0.3        # m/s  — max strafe speed
+
+    scale_angular:
+      yaw: 1.0      # rad/s — max rotation speed
+
+    # ── Scaling (turbo mode – hold L1+R1 / LB+RB) ─────────────────────────
+    scale_linear_turbo:
+      x: 0.5
+      y: 0.5
+
+    scale_angular_turbo:
+      yaw: 2.0
+
+    # Inverts: set true if an axis drives the wrong direction
+    inverted_reverse: false

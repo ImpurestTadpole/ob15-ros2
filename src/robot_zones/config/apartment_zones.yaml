@@ -1,0 +1,123 @@
+# apartment_zones.yaml
+#
+# Named zones in the robot's apartment map.
+# All poses are in the `map` frame (from the saved RTAB-Map map).
+#
+# HOW TO FILL IN POSES after mapping:
+#   1. Launch nav stack:  ros2 launch bob_1 bringup.launch.py
+#   2. Drive robot to the parking spot for each zone (joystick or RViz 2D Goal)
+#   3. Capture pose:      ros2 topic echo /amcl_pose --once
+#   4. Copy x, y, and yaw (from quaternion: yaw = atan2(2*qz*qw, 1-2*qz^2)) below
+#   5. Remove the TODO comments for that zone
+#
+# Schema fields:
+#   name            unique identifier used in BT InvokePolicy + voice commands
+#   type            manipulation | navigation_only | passage | charging
+#   parking_pose    where Nav2 stops before manipulation begins (map frame)
+#   workspace_volume  3D box (map frame) for workspace-clear collision checks
+#   lift_height_mm  pre-position lift to this height before invoking policy
+#   policies        HuggingFace IDs or absolute local paths to policy checkpoints
+#   apriltag_id     only for type=charging (precision docking)
+#   region_polygon  OPTIONAL, independent of parking_pose/type. A room-shaped
+#                   AREA (not a point): list of [x, y] map-frame vertices,
+#                   >= 3 points, open (don't repeat the first point at the
+#                   end). Used only by zone_server's get_zone_at service to
+#                   answer "which zone contains this (x, y)?" -- e.g. for a
+#                   whole "kitchen" region distinct from the single
+#                   kitchen_counter parking spot. Not read by skill_executor;
+#                   has no effect on navigation or costmap behavior (that
+#                   would be Nav2 costmap filters, a separate mechanism this
+#                   repo doesn't use). Zones with no region_polygon simply
+#                   never match get_zone_at.
+#                   To get vertices: drive/teleop the robot around the
+#                   room's actual boundary at each corner and capture
+#                   /amcl_pose (or map->base_link TF) at each, same as
+#                   parking_pose -- then list them in order (clockwise or
+#                   counterclockwise, doesn't matter, just don't cross edges).
+
+zones:
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # PACKING STATION — trained skill: Odog16/ob15_packing_box
+  # 233 episodes collected; policies: smolvla_ob15_packing_box_policy_30k_4
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: packing_station
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO: drive here, run: ros2 topic echo /amcl_pose --once
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.4, 0.7]   # TODO: adjust to actual table/box location
+      max: [0.8,  0.4, 1.1]
+    lift_height_mm: 300        # typical table-height reach — tune per episode review
+    policies:
+      pack: "Odog16/smolvla_ob15_packing_box_policy_30k_4"
+    expected_objects:
+      - box
+      - items to pack
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # KITCHEN COUNTER
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: kitchen_counter
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.3, 0.85]
+      max: [0.7,  0.3, 1.10]
+    lift_height_mm: 350        # counter height — adjust after test episodes
+    policies:
+      {}  # TODO: fill in once a kitchen policy is trained
+    expected_objects:
+      - mug
+      - plate
+      - bowl
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # KITCHEN (room region) — no parking_pose/policies of its own; exists only
+  # so get_zone_at can answer "is the robot in the kitchen" as a whole room,
+  # distinct from the kitchen_counter manipulation spot above. type left as
+  # navigation_only since region-only zones aren't a real type of their own
+  # (nothing branches on type today anyway -- see zone_server.py).
+  # ═══════════════════════════════════════════════════════════════════════════
+  # - name: kitchen
+  #   type: navigation_only
+  #   region_polygon:   # TODO: walk the room's corners, capture pose at each
+  #     - [0.0, 0.0]
+  #     - [0.0, 0.0]
+  #     - [0.0, 0.0]
+  #     - [0.0, 0.0]
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CHARGER — optional, uncomment when apriltag_dock is set up
+  # ═══════════════════════════════════════════════════════════════════════════
+  # - name: charging_station
+  #   type: charging
+  #   parking_pose:
+  #     x: 0.0    # TODO: ~30 cm in front of the station
+  #     y: 0.0
+  #     yaw: 0.0
+  #   docking_pose:
+  #     x: 0.05   # final aligned position
+  #     y: 0.0
+  #     yaw: 0.0
+  #   apriltag_id: 0
+  #   apriltag_size_m: 0.10
+  #   charge_threshold_a: 0.3
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Template for adding new zones:
+  # ───────────────────────────────────────────────────────────────────────────
+  # - name: my_zone
+  #   type: manipulation
+  #   parking_pose: { x: 0.0, y: 0.0, yaw: 0.0 }
+  #   workspace_volume:
+  #     min: [0.0, -0.3, 0.7]
+  #     max: [0.7,  0.3, 1.1]
+  #   lift_height_mm: 300
+  #   policies:
+  #     pick: "YourUser/policy_my_zone_pick_v1"

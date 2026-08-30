@@ -1,0 +1,97 @@
+<?xml version="1.0"?>
+<!--
+  execute_skill.xml — BehaviorTree.CPP v3 tree for skill_executor's
+  ExecuteSkill goal (zone_name, policy_key).
+
+  This is a 1:1 translation of the sequence currently hardcoded in
+  skill_executor_node.py::_execute_cb (see that file's module docstring:
+  "This node does NOT use BehaviorTree.CPP ... The BT.CPP upgrade is
+  deferred until there are 3+ skills that need different tree structures.")
+
+  Root layout:
+
+    ReactiveFallback                      -- E-stop watchdog wraps everything
+    ├─ EstopTripped?                       -- ticked every loop; SUCCESS aborts tree
+    └─ Sequence "MainSequence"
+        ├─ GetZone                         -- zone_server::GetZone.srv (via robot_zones_msgs)
+        ├─ NavigateToPose                  -- nav2_behavior_tree builtin, /navigate_to_pose
+        ├─ Fallback "OptionalLift"
+        │   ├─ ZoneHasLift? -> Inverter    -- SUCCESS+invert => skip if no lift_height_mm
+        │   └─ SetLiftHeight               -- one-shot lerobot CLI subprocess (blocking BT node)
+        ├─ SelectPolicy                    -- resolves policies[policy_key] from zone dict
+        └─ RunPolicy                       -- skill_msgs/RunPolicy action, bridge_node.py
+
+  Node -> current-code mapping (for whoever writes the BT.CPP plugins):
+    GetZone         -> SkillExecutorNode._get_zone()          (robot_zones_msgs/GetZone)
+    NavigateToPose  -> SkillExecutorNode._navigate_to_zone()  (nav2_msgs/NavigateToPose, builtin BT node)
+    ZoneHasLift     -> zone.get("lift_height_mm", 0) truthiness check (condition node, no I/O)
+    SetLiftHeight   -> SkillExecutorNode._set_lift_height()   (blocking subprocess; wrap in async
+                       BT node so cancel propagates -- current Python code blocks the whole
+                       executor callback for up to 30s)
+    SelectPolicy    -> policy_key lookup / fallback-to-first-policy logic in _execute_cb
+    RunPolicy       -> SkillExecutorNode._run_policy()        (skill_msgs/RunPolicy action)
+    EstopTripped    -> subscribe /e_stop (std_msgs/Bool), published by robot_safety::safety_monitor
+
+  Blackboard ports:
+    {zone_name}      in  -- from ExecuteSkill goal
+    {policy_key}      in  -- from ExecuteSkill goal (task_description.split()[0] today)
+    {zone}            out of GetZone, in to NavigateToPose/SetLiftHeight/SelectPolicy
+    {parking_pose}    out of GetZone (or read straight off {zone})
+    {lift_height_mm}  out of GetZone
+    {policy_path}     out of SelectPolicy, in to RunPolicy
+    {task_description} pass-through from goal, in to RunPolicy
+    {failure_reason}  out on any leaf failure, surfaced as the ExecuteSkill result
+
+  Not modeled here (future skills, once there are 3+ and this tree needs to
+  branch): per-zone approach strategies, retry/backoff on nav failure,
+  multi-policy skills within one zone visit.
+-->
+<root main_tree_to_execute="ExecuteSkill">
+  <BehaviorTree ID="ExecuteSkill">
+    <ReactiveFallback name="EstopWatchdog">
+
+      <!-- SUCCESS here short-circuits the fallback and aborts MainSequence
+           below (BT.CPP halts running siblings when a fallback finds an
+           earlier child returning SUCCESS on a re-tick). -->
+      <EstopTripped name="check_estop" estop_topic="/e_stop"/>
+
+      <Sequence name="MainSequence">
+
+        <GetZone name="get_zone"
+                 zone_name="{zone_name}"
+                 zone="{zone}"
+                 parking_pose="{parking_pose}"
+                 lift_height_mm="{lift_height_mm}"
+                 failure_reason="{failure_reason}"/>
+
+        <NavigateToPose name="navigate_to_zone"
+                         goal="{parking_pose}"
+                         server_timeout="60000"/>
+
+        <Fallback name="OptionalLift">
+          <Inverter>
+            <ZoneHasLift zone="{zone}"/>
+          </Inverter>
+          <SetLiftHeight name="preposition_lift"
+                          lift_height_mm="{lift_height_mm}"
+                          settle_s="3.0"
+                          lerobot_python="/home/jetson/miniconda3/envs/lerobot/bin/python"
+                          failure_reason="{failure_reason}"/>
+        </Fallback>
+
+        <SelectPolicy name="select_policy"
+                       zone="{zone}"
+                       policy_key="{policy_key}"
+                       policy_path="{policy_path}"
+                       failure_reason="{failure_reason}"/>
+
+        <RunPolicy name="run_policy"
+                    policy_path="{policy_path}"
+                    task_description="{task_description}"
+                    timeout_s="60.0"
+                    failure_reason="{failure_reason}"/>
+
+      </Sequence>
+    </ReactiveFallback>
+  </BehaviorTree>
+</root>

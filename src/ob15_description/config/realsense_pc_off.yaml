@@ -1,0 +1,7 @@
+# Used when realsense_pointcloud:=false — no NEON PointCloud2 / rgbd topic (lighter USB/CPU).
+# Nav2 still uses /depth_scan. Sync + align_depth stay on so aligned depth exists for RTAB-Map
+# (/camera/camera/aligned_depth_to_color/image_raw) without the heavy 3D cloud.
+enable_sync: true
+align_depth.enable: true
+enable_rgbd: false
+pointcloud__neon_.enable: false

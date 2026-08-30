@@ -1,0 +1,175 @@
+# ob15_controllers.yaml
+# =====================
+# ros2_control controller configuration for the OB15 bimanual mobile robot.
+#
+# Hardware interfaces:
+#   ob15_hardware        — arms (5+5), gantry, head (mock only -- no real plugin;
+#                           real arms/head/gantry are driven directly by LeRobot)
+#   left_pinc_open_      — left PincOpen gripper (PincOpenDriver or mock)
+#   right_pinc_open_     — right PincOpen gripper (PincOpenDriver or mock)
+#
+# Wheels are intentionally absent from this controller_manager -- they're driven for
+# real by sts3215_control's standalone sts3215_node (see robot_nav.launch.py), which
+# bypasses ros2_control entirely.
+#
+# All gains are starting points — tune with rqt_reconfigure on hardware.
+#
+# NOTE: gripper joint names follow the pinc_open_driver prefix convention:
+#   left_pinc_open_gripper
+#   right_pinc_open_gripper
+
+controller_manager:
+  ros__parameters:
+    update_rate: 100  # Hz
+
+    # ── Broadcasters ──────────────────────────────────────────────
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    # ── Arms ──────────────────────────────────────────────────────
+    left_arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+    right_arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+    # ── Grippers ──────────────────────────────────────────────────
+    left_gripper_controller:
+      type: position_controllers/JointGroupPositionController
+
+    right_gripper_controller:
+      type: position_controllers/JointGroupPositionController
+
+    # ── Head ──────────────────────────────────────────────────────
+    head_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+    # ── Gantry ────────────────────────────────────────────────────
+    gantry_controller:
+      type: position_controllers/JointGroupPositionController
+
+    # NOTE: no wheel_controller here -- the real wheels are driven by
+    # sts3215_control's standalone sts3215_node (see robot_nav.launch.py),
+    # not ros2_control. See ob15.xacro's <ros2_control> block for why.
+
+
+# ── Left arm ──────────────────────────────────────────────────────────────
+left_arm_controller:
+  ros__parameters:
+    joints:
+      - left_arm_joint_1
+      - left_arm_joint_2
+      - left_arm_joint_3
+      - left_arm_joint_4
+      - left_arm_joint_5
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+    state_publish_rate: 50.0
+    action_monitor_rate: 20.0
+    allow_partial_joints_goal: false
+    constraints:
+      goal_time: 2.0
+      stopped_velocity_tolerance: 0.05
+      left_arm_joint_1: { trajectory: 0.1, goal: 0.05 }
+      left_arm_joint_2: { trajectory: 0.1, goal: 0.05 }
+      left_arm_joint_3: { trajectory: 0.1, goal: 0.05 }
+      left_arm_joint_4: { trajectory: 0.1, goal: 0.05 }
+      left_arm_joint_5: { trajectory: 0.1, goal: 0.05 }
+    gains:
+      left_arm_joint_1: { p: 100.0, i: 0.01, d: 10.0, i_clamp: 1.0 }
+      left_arm_joint_2: { p: 100.0, i: 0.01, d: 10.0, i_clamp: 1.0 }
+      left_arm_joint_3: { p:  80.0, i: 0.01, d:  8.0, i_clamp: 1.0 }
+      left_arm_joint_4: { p:  60.0, i: 0.01, d:  6.0, i_clamp: 1.0 }
+      left_arm_joint_5: { p:  50.0, i: 0.01, d:  5.0, i_clamp: 1.0 }
+
+
+# ── Right arm ─────────────────────────────────────────────────────────────
+right_arm_controller:
+  ros__parameters:
+    joints:
+      - right_arm_joint_1
+      - right_arm_joint_2
+      - right_arm_joint_3
+      - right_arm_joint_4
+      - right_arm_joint_5
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+    state_publish_rate: 50.0
+    action_monitor_rate: 20.0
+    allow_partial_joints_goal: false
+    constraints:
+      goal_time: 2.0
+      stopped_velocity_tolerance: 0.05
+      right_arm_joint_1: { trajectory: 0.1, goal: 0.05 }
+      right_arm_joint_2: { trajectory: 0.1, goal: 0.05 }
+      right_arm_joint_3: { trajectory: 0.1, goal: 0.05 }
+      right_arm_joint_4: { trajectory: 0.1, goal: 0.05 }
+      right_arm_joint_5: { trajectory: 0.1, goal: 0.05 }
+    gains:
+      right_arm_joint_1: { p: 100.0, i: 0.01, d: 10.0, i_clamp: 1.0 }
+      right_arm_joint_2: { p: 100.0, i: 0.01, d: 10.0, i_clamp: 1.0 }
+      right_arm_joint_3: { p:  80.0, i: 0.01, d:  8.0, i_clamp: 1.0 }
+      right_arm_joint_4: { p:  60.0, i: 0.01, d:  6.0, i_clamp: 1.0 }
+      right_arm_joint_5: { p:  50.0, i: 0.01, d:  5.0, i_clamp: 1.0 }
+
+
+# ── Left gripper ──────────────────────────────────────────────────────────
+# Actuated: left_pinc_open_gripper (-2.44..0 rad). Mimic finger joints follow via URDF
+# (robot_state_publisher + joint_state_broadcaster); PincOpenDriver handles mimics on HW.
+left_gripper_controller:
+  ros__parameters:
+    joints:
+      - left_pinc_open_gripper
+    interface_name: position
+
+
+# ── Right gripper ─────────────────────────────────────────────────────────
+right_gripper_controller:
+  ros__parameters:
+    joints:
+      - right_pinc_open_gripper
+    interface_name: position
+
+
+# ── Head ──────────────────────────────────────────────────────────────────
+# head_camera_joint is fixed — no motor, not in any controller.
+head_controller:
+  ros__parameters:
+    joints:
+      - head_pan_joint
+      - head_tilt_joint
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+    state_publish_rate: 50.0
+    action_monitor_rate: 20.0
+    constraints:
+      goal_time: 2.0
+      stopped_velocity_tolerance: 0.05
+      head_pan_joint:  { trajectory: 0.1, goal: 0.05 }
+      head_tilt_joint: { trajectory: 0.1, goal: 0.05 }
+    gains:
+      head_pan_joint:  { p: 40.0, i: 0.01, d: 4.0, i_clamp: 0.5 }
+      head_tilt_joint: { p: 40.0, i: 0.01, d: 4.0, i_clamp: 0.5 }
+
+
+# ── Gantry ────────────────────────────────────────────────────────────────
+gantry_controller:
+  ros__parameters:
+    joints:
+      - gantry_axis
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+
+# Wheels are NOT controlled here -- see the note next to gantry_controller above.

@@ -1,0 +1,31 @@
+# RunPolicy.action
+# Invokes a LeRobot policy checkpoint for one skill execution episode.
+# Used by skill_executor BTs to hand off from Nav2 to policy control.
+#
+# Action space is 15D (ob15: 12 arm joints + 3 base velocity).
+# Lift is pre-positioned before calling this action; it is not in the policy
+# action vector. Base is commanded directly by ob15_host (Nav2 is dormant).
+
+# ── Goal ───────────────────────────────────────────────────────────────────
+# HuggingFace repo ID or absolute local path to the policy checkpoint.
+# Example: "Odog16/smolvla_ob15_packing_box_policy_30k_4"
+string policy_path
+
+# Human-readable task description forwarded to the policy if it uses
+# task-conditioned inference (e.g. SmolVLA).
+string task_description
+
+# Maximum wall-clock seconds to run policy before aborting.
+float32 timeout_s 60.0
+
+# Number of inference steps to run (0 = policy decides via its own episode end).
+int32 max_steps 0
+---
+# ── Result ─────────────────────────────────────────────────────────────────
+bool success
+string failure_reason
+---
+# ── Feedback ───────────────────────────────────────────────────────────────
+string status       # e.g. "loading", "running", "stopping"
+int32 steps_run
+float32 elapsed_s

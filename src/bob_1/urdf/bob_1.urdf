@@ -1,0 +1,365 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This URDF was automatically created by SolidWorks to URDF Exporter! Originally created by Stephen Brawner (brawner@gmail.com) 
+     Commit Version: 1.6.0-4-g7f85cfe  Build Version: 1.6.7995.38578
+     For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
+<robot
+  name="bob_1">
+  <link
+    name="base_link">
+    <inertial>
+      <origin
+        xyz="-0.00655499645351295 -0.000324759970161488 0.0360211372992258"
+        rpy="0 0 0" />
+      <mass
+        value="1.53486259138286" />
+      <inertia
+        ixx="0.00380329916789786"
+        ixy="-1.06423217380697E-05"
+        ixz="-3.67194417952495E-06"
+        iyy="0.00371765882945681"
+        iyz="1.87505394207758E-06"
+        izz="0.00726860646933325" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="wheel_1_Link">
+    <inertial>
+      <origin
+        xyz="0.0204310510493478 -4.36422473854003E-09 1.58443024825261E-07"
+        rpy="0 0 0" />
+      <mass
+        value="0.180796545632134" />
+      <inertia
+        ixx="7.76019010105551E-05"
+        ixy="-5.72409918028511E-11"
+        ixz="-1.65666584114271E-12"
+        iyy="4.08531185774016E-05"
+        iyz="-6.24595037290955E-11"
+        izz="4.08552229845034E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/wheel_1_Link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/wheel_1_Link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="wheel_1"
+    type="continuous">
+    <origin
+      xyz="0.0547249999999991 -0.0947864804442074 0.0178882960922785"
+      rpy="0 0 -1.0471975511966" />
+    <parent
+      link="base_link" />
+    <child
+      link="wheel_1_Link" />
+    <axis
+      xyz="1 0 0" />
+  </joint>
+  <link
+    name="wheel_2_Link">
+    <inertial>
+      <origin
+        xyz="0.0204310514094745 -2.83567699183029E-09 -1.58398654970249E-07"
+        rpy="0 0 0" />
+      <mass
+        value="0.18079654284338" />
+      <inertia
+        ixx="7.76019000984125E-05"
+        ixy="5.72230517297315E-11"
+        ixz="-1.0723880135501E-12"
+        iyy="4.08531164195044E-05"
+        iyz="3.96547848604647E-11"
+        izz="4.08552242424332E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/wheel_2_Link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/wheel_2_Link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="wheel_2"
+    type="continuous">
+    <origin
+      xyz="0.0547250000000005 0.0947864804442066 0.0178882960922785"
+      rpy="0 0 1.04719755119659" />
+    <parent
+      link="base_link" />
+    <child
+      link="wheel_2_Link" />
+    <axis
+      xyz="1 0 0" />
+  </joint>
+  <link
+    name="wheel_3_Link">
+    <inertial>
+      <origin
+        xyz="0.0204312012213239 -1.3646375425104E-11 1.45720727151577E-11"
+        rpy="0 0 0" />
+      <mass
+        value="0.180788294047605" />
+      <inertia
+        ixx="7.75961319314373E-05"
+        ixy="-2.20984224470783E-15"
+        ixz="5.05651706843093E-15"
+        iyy="4.0851930634854E-05"
+        iyz="5.37894612164998E-10"
+        izz="4.08507117742758E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/wheel_3_Link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/wheel_3_Link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="wheel_3"
+    type="continuous">
+    <origin
+      xyz="-0.10945 0 0.0178882960922785"
+      rpy="0 0 -3.14159265358976" />
+    <parent
+      link="base_link" />
+    <child
+      link="wheel_3_Link" />
+    <axis
+      xyz="1 0 0" />
+  </joint>
+  <link
+    name="lidar_Link">
+    <inertial>
+      <origin
+        xyz="1.09809425005089E-05 9.50156195258803E-05 -0.011292567181614"
+        rpy="0 0 0" />
+      <mass
+        value="0.0403780051470826" />
+      <inertia
+        ixx="7.61675639579506E-06"
+        ixy="-9.9275771224893E-08"
+        ixz="5.59827255518186E-09"
+        iyy="7.68872455977659E-06"
+        iyz="5.2607813252693E-08"
+        izz="8.28491578675718E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/lidar_Link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.752941176470588 0.752941176470588 0.752941176470588 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/lidar_Link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="lidar_LD06"
+    type="fixed">
+    <origin
+      xyz="0.03 0 0.134562658888041"
+      rpy="0 0 0" />
+    <parent
+      link="base_link" />
+    <child
+      link="lidar_Link" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="realsense_Link">
+    <inertial>
+      <origin
+        xyz="-0.0126215598758477 0.00111270271929535 -2.79439589594005E-05"
+        rpy="0 0 0" />
+      <mass
+        value="0.0456876188171446" />
+      <inertia
+        ixx="2.75464237988082E-05"
+        ixy="4.09668942827343E-07"
+        ixz="7.41494024285616E-09"
+        iyy="4.1359193461711E-06"
+        iyz="-1.50955243344182E-09"
+        izz="2.78322226660558E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/realsense_Link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.866666666666667 0.909803921568627 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/realsense_Link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="realsense_d435i"
+    type="fixed">
+    <origin
+      xyz="0.09505 0 0.113"
+      rpy="0 0 0" />
+    <parent
+      link="base_link" />
+    <child
+      link="realsense_Link" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+  <link
+    name="IMU_Link">
+    <inertial>
+      <origin
+        xyz="-1.04083408558608E-17 -0.00367245385696598 0.00571638195932437"
+        rpy="0 0 0" />
+      <mass
+        value="0.000932626991902185" />
+      <inertia
+        ixx="4.38035975134656E-08"
+        ixy="-1.53286002932948E-23"
+        ixz="-1.52320274128292E-23"
+        iyy="4.89591155863464E-08"
+        iyz="1.14755043104711E-08"
+        izz="3.58836159904909E-08" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/IMU_Link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.792156862745098 0.819607843137255 0.933333333333333 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://bob_1/meshes/IMU_Link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="IMU"
+    type="fixed">
+    <origin
+      xyz="0.01225 0.0305256531354788 0.1046"
+      rpy="1.5707963267949 0 -1.5707963267949" />
+    <parent
+      link="base_link" />
+    <child
+      link="IMU_Link" />
+    <axis
+      xyz="0 0 0" />
+  </joint>
+</robot>

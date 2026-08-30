@@ -1,0 +1,47 @@
+<?xml version="1.0"?>
+<!-- OB15 wrapper: PincOpen ros2_control with configurable default (open) position. -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:macro name="ob15_pincopen_ros2_control"
+               params="prefix
+                       use_mock_hardware:=^|false
+                       baud_rate:='1000000'
+                       comm_config_delay_ms:='100'
+                       serial_port:='/dev/pinc-gripper'
+                       serial_timeout:='50'
+                       servo_id:='6'
+                       gripper_initial_position:='-2.44'">
+
+    <ros2_control name="${prefix}ros2_control_hw_interface" type="system">
+      <hardware>
+        <xacro:if value="${use_mock_hardware}">
+          <plugin>mock_components/GenericSystem</plugin>
+        </xacro:if>
+        <xacro:unless value="${use_mock_hardware}">
+          <plugin>pinc_open_driver/PincOpenDriver</plugin>
+          <param name="baud_rate">${baud_rate}</param>
+          <param name="comm_config_delay_ms">${comm_config_delay_ms}</param>
+          <param name="servo_id">${servo_id}</param>
+          <param name="serial_port">${serial_port}</param>
+          <param name="serial_timeout">${serial_timeout}</param>
+        </xacro:unless>
+      </hardware>
+
+      <!-- Actuated coupler joint: -2.44 rad ≈ open, 0 rad ≈ closed -->
+      <joint name="${prefix}gripper">
+        <command_interface name="position">
+          <param name="min">-2.44</param>
+          <param name="max">0.0</param>
+        </command_interface>
+        <state_interface name="position">
+          <param name="initial_value">${gripper_initial_position}</param>
+        </state_interface>
+        <state_interface name="velocity">
+          <param name="initial_value">0.0</param>
+        </state_interface>
+      </joint>
+    </ros2_control>
+
+  </xacro:macro>
+
+</robot>

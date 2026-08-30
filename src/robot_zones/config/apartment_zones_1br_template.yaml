@@ -1,0 +1,252 @@
+# apartment_zones_1br_template.yaml
+#
+# TEMPLATE for a generic ~700 sq ft one-bedroom / one-bathroom apartment. This is
+# NOT wired up as the active zones file (skill_executor's `zones_file` param and
+# zone_server both default to apartment_zones.yaml, not this file) -- copy this to
+# apartment_zones.yaml (or point `zones_file` at it) once the placeholder poses
+# below are filled in from a real SLAM walkthrough of your specific apartment.
+#
+# Every `parking_pose`/`docking_pose` x/y/yaw below is a placeholder (0.0) and MUST
+# be replaced -- there is no way to generate real map-frame coordinates without an
+# actual map. Room layout/order is a generic 1BR guess (entry -> kitchen -> living
+# room -> hallway -> bedroom -> bathroom); reorder/rename/delete zones to match your
+# actual floor plan before filling in poses.
+#
+# HOW TO FILL IN POSES after mapping:
+#   1. Build the map once (RTAB-Map or slam_toolbox mapping mode), save it, then
+#      launch nav in localize mode:  ros2 launch bob_1 bringup.launch.py map_mode:=localize
+#      (or slam mode against the same map, if using slam_toolbox for localization too)
+#   2. Drive the robot to the parking spot for each zone (joystick/keyboard teleop
+#      or RViz "2D Goal Pose") -- roughly the pose you want it parked at BEFORE any
+#      manipulation policy starts (not necessarily touching the counter/table).
+#   3. Capture pose:
+#        - localize mode (AMCL):     ros2 topic echo /amcl_pose --once
+#        - slam mode (slam_toolbox): ros2 topic echo /pose --once   (or read the
+#          map->base_link TF directly: ros2 run tf2_ros tf2_echo map base_link)
+#   4. Convert quaternion z/w to yaw:  yaw = atan2(2*qz*qw, 1 - 2*qz^2)
+#   5. Paste x, y, yaw into the zone below and delete its TODO comment.
+#   6. workspace_volume (manipulation zones only): a 3D box in the map frame used
+#      for collision/reach checks around the counter/table/nightstand surface --
+#      measure roughly with a tape measure relative to the parking_pose, or refine
+#      after watching a few teleop episodes.
+#
+# Schema fields (see robot_zones/robot_zones/zone_server.py, skill_executor_node.py):
+#   name              unique identifier used in BT InvokePolicy + voice commands
+#   type              manipulation | navigation_only | passage | charging
+#   parking_pose      where Nav2 stops before manipulation begins (map frame)
+#   workspace_volume  3D box (map frame) for workspace-clear collision checks
+#   lift_height_mm    pre-position lift to this height before invoking policy
+#   policies          dict[skill_key -> HF repo id or absolute local path];
+#                      {} until a policy is trained for that zone
+#   expected_objects  optional, informational only -- not read by any code today
+#   apriltag_id / apriltag_size_m / charge_threshold_a  only for type=charging
+#   region_polygon    OPTIONAL, independent of parking_pose. A room-shaped AREA
+#                      (not a point): list of [x, y] map-frame vertices, >= 3,
+#                      open (don't repeat the first point). Only used by
+#                      zone_server's get_zone_at service ("which zone contains
+#                      this x,y?") -- e.g. a whole "kitchen" region distinct
+#                      from the kitchen_counter/kitchen_sink parking spots
+#                      below. Has no effect on navigation/costmaps. Capture
+#                      vertices the same way as parking_pose: drive to each
+#                      corner of the room and record the pose there.
+
+zones:
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ENTRY — front door; default idle/return pose, general navigation only.
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: entry
+    type: navigation_only
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CHARGING DOCK — near entry. apriltag fields assume vision-guided docking;
+  # drop them (and switch type to navigation_only) if using a different dock.
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: charging_station
+    type: charging
+    parking_pose:
+      x: 0.0    # TODO: ~30 cm in front of the dock, facing it
+      y: 0.0
+      yaw: 0.0
+    docking_pose:
+      x: 0.0    # TODO: final aligned position once docked
+      y: 0.0
+      yaw: 0.0
+    apriltag_id: 0
+    apriltag_size_m: 0.10
+    charge_threshold_a: 0.3
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # KITCHEN COUNTER — prep/counter surface (dishes, cups, food items).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: kitchen_counter
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.3, 0.85]
+      max: [0.7,  0.3, 1.10]
+    lift_height_mm: 350        # counter height — tune after test episodes
+    policies:
+      {}  # TODO: no policy trained yet for this zone
+    expected_objects:
+      - mug
+      - plate
+      - bowl
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # KITCHEN SINK — separate zone from the counter (flat schema, no sub-spots).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: kitchen_sink
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.3, 0.80]
+      max: [0.6,  0.3, 1.05]
+    lift_height_mm: 320
+    policies:
+      {}  # TODO
+    expected_objects:
+      - dish
+      - cup
+      - utensil
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # KITCHEN (room region) — the whole kitchen floor area, distinct from the
+  # counter/sink parking spots above. Answers "is the robot in the kitchen"
+  # via get_zone_at; not used for navigation or manipulation itself, so no
+  # parking_pose/policies here. type stays navigation_only since a
+  # region-only zone isn't a distinct type today (nothing branches on type
+  # currently, see zone_server.py).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: kitchen
+    type: navigation_only
+    region_polygon:   # TODO: walk the kitchen's corners, capture a pose at each
+      - [0.0, 0.0]
+      - [0.0, 0.0]
+      - [0.0, 0.0]
+      - [0.0, 0.0]
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # LIVING ROOM TABLE — coffee table or dining table, general pickup/tidy tasks.
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: living_room_table
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.4, 0.30]   # coffee-table height is much lower than a counter
+      max: [0.8,  0.4, 0.55]
+    lift_height_mm: 150        # low table — verify against your actual table height
+    policies:
+      {}  # TODO
+    expected_objects:
+      - remote
+      - cup
+      - book
+      - trash
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # LIVING ROOM FLOOR — open area, patrol/pass-through, no manipulation.
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: living_room_floor
+    type: navigation_only
+    parking_pose:
+      x: 0.0    # TODO: roughly center of the main open floor area
+      y: 0.0
+      yaw: 0.0
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # HALLWAY — narrow passage connecting living area to bedroom/bathroom. Mark as
+  # `passage` so any future costmap/BT logic can treat it as a no-linger corridor.
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: hallway
+    type: passage
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # BEDROOM NIGHTSTAND — small items (phone, glasses, book, charger).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: bedroom_nightstand
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.25, 0.55]
+      max: [0.5,  0.25, 0.75]
+    lift_height_mm: 220
+    policies:
+      {}  # TODO
+    expected_objects:
+      - phone
+      - glasses
+      - book
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # BEDROOM DRESSER — separate from nightstand: different height, different
+  # object class (folded clothes vs. small items).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: bedroom_dresser
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.35, 0.75]
+      max: [0.7,  0.35, 1.00]
+    lift_height_mm: 300
+    policies:
+      {}  # TODO
+    expected_objects:
+      - folded clothes
+      - basket
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # BATHROOM COUNTER — sink counter (toiletries).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: bathroom_counter
+    type: manipulation
+    parking_pose:
+      x: 0.0    # TODO
+      y: 0.0
+      yaw: 0.0
+    workspace_volume:
+      min: [0.0, -0.25, 0.80]
+      max: [0.5,  0.25, 1.00]
+    lift_height_mm: 330
+    policies:
+      {}  # TODO
+    expected_objects:
+      - toothbrush
+      - soap
+      - towel
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Template for adding new zones:
+  # ───────────────────────────────────────────────────────────────────────────
+  # - name: my_zone
+  #   type: manipulation
+  #   parking_pose: { x: 0.0, y: 0.0, yaw: 0.0 }
+  #   workspace_volume:
+  #     min: [0.0, -0.3, 0.7]
+  #     max: [0.7,  0.3, 1.1]
+  #   lift_height_mm: 300
+  #   policies:
+  #     pick: "YourUser/policy_my_zone_pick_v1"

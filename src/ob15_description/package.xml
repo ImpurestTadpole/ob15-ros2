@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd"
+            schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ob15_description</name>
+  <version>3.6.1</version>
+  <description>
+    URDF/xacro description for the OB15 mobile bimanual robot (v3.6.1).
+    Includes fixed SolidWorks URDF bugs, ros2_control interfaces, and
+    PincOpen gripper integration via pinc_open_driver macros.
+  </description>
+  <maintainer email="TODO@email.com">TODO</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>urdf</depend>
+  <depend>xacro</depend>
+  <depend>robot_state_publisher</depend>
+  <depend>joint_state_publisher</depend>
+  <depend>joint_state_publisher_gui</depend>
+
+  <depend>ros2_control</depend>
+  <depend>ros2_controllers</depend>
+  <depend>controller_manager</depend>
+  <depend>control_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_geometry_msgs</depend>
+
+  <depend>pinc_open_driver</depend>
+
+  <depend>rviz2</depend>
+
+  <!-- Nav/hardware deps (bob_1, bno055, Nav2, etc.) are Jetson workspace packages only.
+       Not listed here so PC1 can colcon build ob15_description without them. -->
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
