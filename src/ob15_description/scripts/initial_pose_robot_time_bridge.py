@@ -40,9 +40,13 @@ def main() -> None:
     node = Bridge()
     try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        # The launch's SIGINT handler may already have shut the context down.
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

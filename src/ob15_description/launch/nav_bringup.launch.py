@@ -1,35 +1,39 @@
 """
 nav_bringup.launch.py — OB15 autonomous navigation
 
-Starts: ob15.xacro TF, sts3215 wheels, kiwi drive, LD06, BNO055+EKF (default),
-RealSense, optional Nav2 (SLAM or AMCL), robot_safety limiter.
-
-Supersedes the archived bob_1's bringup.launch.py.
+Starts: ob15.xacro TF, sts3215 wheels, kiwi drive, LD06, RealSense, Nav2, robot_safety.
+Supersedes the archived bob_1's bringup.launch.py. See launch/README.md for every launch file.
 Arm/gantry ros2_control is NOT started here (see bringup.launch.py for that).
 Run both together for the full robot.
 
 Usage:
-  # Full stack: SLAM + Nav2 + sensors (default)
+  # Working default: AMCL on the robot_zones apartment map + full-height planning
+  # map + keepout/speed masks, imu_type:=none (BNO055 faulty -> RealSense IMU for safety)
   ros2 launch ob15_description nav_bringup.launch.py
+  ros2 run ob15_description check_stack.py     # verify everything is publishing
 
-  # Jetson wiring + saved map
+  # Build a new map (slam_toolbox) instead
+  ros2 launch ob15_description nav_bringup.launch.py map_mode:=slam
+
+  # Different saved map (full path; costmap masks only line up with the apartment map)
   ros2 launch ob15_description nav_bringup.launch.py \\
-    lidar_port:=/dev/ttyTHS1 map_mode:=localize map:=$HOME/maps/room_2d.yaml
+    map:=$HOME/maps/room_2d.yaml static_map:= use_costmap_filters:=false
 
   # Sensors only (no Nav2)
   ros2 launch ob15_description nav_bringup.launch.py launch_navigation:=false
 
-  # Wheel odom only (no IMU)
-  ros2 launch ob15_description nav_bringup.launch.py imu_type:=none
+  # BNO055 + EKF (once the BNO055 is back on the I2C bus)
+  ros2 launch ob15_description nav_bringup.launch.py imu_type:=bno055
 
   # UART BNO055 on CP2104 (when /dev/ttyUSB* appears)
   ros2 launch ob15_description nav_bringup.launch.py \\
     bno055_params_file:=$(ros2 pkg prefix ob15_description)/share/ob15_description/config/bno055_uart.yaml
 
 PC1 (RViz only):
-  ros2 launch ob15_description display.launch.py
-  # (bob_1's rviz_slam.launch.py is archived; use display.launch.py, or restore it
-  # from archive/bob_1 if you need its remote-RViz preset specifically.)
+  ros2 launch ob15_description rviz_only.launch.py
+  # NOT display.launch.py -- that starts its own robot_state_publisher +
+  # joint_state_publisher_gui, which collide with this launch file's real ones over
+  # the network (two robot_state_publishers, two clocks, one /tf).
 """
 
 import os
@@ -57,6 +61,10 @@ def generate_launch_description():
     default_motors = os.path.join(ob15_share, "config", "ob15_motors.yaml")
     default_kin = os.path.join(ob15_share, "config", "ob15_kinematics.yaml")
     default_home_pose = os.path.join(ob15_share, "config", "home_pose.yaml")
+    # Apartment map the zones (robot_zones/config/apartment_zones.yaml) are defined on.
+    zones_maps = os.path.join(get_package_share_directory("robot_zones"), "maps")
+    default_map = os.path.join(zones_maps, "apartment_lidar.yaml")
+    default_static_map = os.path.join(zones_maps, "apartment.yaml")
 
     def launch_setup(context, *args, **kwargs):
         imu_type = LaunchConfiguration("imu_type").perform(context).strip().lower()
@@ -95,6 +103,12 @@ def generate_launch_description():
                     "use_mock_arm_hardware": LaunchConfiguration("use_mock_arm_hardware"),
                     "use_mock_gripper_hardware": LaunchConfiguration("use_mock_gripper_hardware"),
                     "finger_mesh_variant": LaunchConfiguration("finger_mesh_variant"),
+                    "publish_default_joint_states": LaunchConfiguration(
+                        "publish_default_joint_states"
+                    ),
+                    "publish_real_head_joint_states": LaunchConfiguration(
+                        "publish_real_head_joint_states"
+                    ),
                     "motors_config": LaunchConfiguration("motors_config"),
                     "kinematics_config": LaunchConfiguration("kinematics_config"),
                     "publish_kiwi_tf": LaunchConfiguration("publish_kiwi_tf"),
@@ -111,9 +125,14 @@ def generate_launch_description():
                     "use_lidar": LaunchConfiguration("use_lidar"),
                     "lidar_port": LaunchConfiguration("lidar_port"),
                     "laser_scan_dir": LaunchConfiguration("laser_scan_dir"),
+                    "lidar_enable_angle_crop": LaunchConfiguration("lidar_enable_angle_crop"),
+                    "lidar_angle_crop_min": LaunchConfiguration("lidar_angle_crop_min"),
+                    "lidar_angle_crop_max": LaunchConfiguration("lidar_angle_crop_max"),
                     "use_realsense": LaunchConfiguration("use_realsense"),
                     "realsense_serial": LaunchConfiguration("realsense_serial"),
                     "realsense_pointcloud": realsense_pc,
+                    # RTAB-Map needs aligned depth; plain Nav2 (STVL, depth_scan) doesn't.
+                    "realsense_align_depth": "true" if use_rtabmap else "false",
                 }.items(),
             ),
         )
@@ -164,6 +183,54 @@ def generate_launch_description():
             "yes",
         )
         if use_safety:
+            # safety_monitor's IMU must be one that's actually publishing, or its stale-IMU
+            # fail-safe latches E-stop ~startup_grace_s after launch and the wheels never move.
+            #   bno055 -> /bno055/imu; icm20948 -> /imu (madgwick output)
+            #   no body IMU (imu_type:=none / wheel_odom_only) -> the head RealSense's IMU,
+            #     rotated into base_link via TF (optical frame, and the head tilts), with a
+            #     longer grace period since the camera can take a while to come up
+            #   no IMU at all -> require_imu:=false (impact detection off; limiter and
+            #     manual E-stop still work)
+            # safety_imu_topic:=<topic> overrides the automatic choice.
+            wheel_only = LaunchConfiguration("wheel_odom_only").perform(context).strip().lower() in (
+                "true",
+                "1",
+                "yes",
+            )
+            use_rs = LaunchConfiguration("use_realsense").perform(context).strip().lower() in (
+                "true",
+                "1",
+                "yes",
+            )
+            rs_imu_topic = "/camera/camera/imu"
+            safety_imu_topic = LaunchConfiguration("safety_imu_topic").perform(context).strip()
+            if safety_imu_topic in ("", "auto"):
+                if imu_type == "bno055" and not wheel_only:
+                    safety_imu_topic = "/bno055/imu"
+                elif imu_type == "icm20948" and not wheel_only:
+                    safety_imu_topic = "/imu"
+                elif use_rs:
+                    safety_imu_topic = rs_imu_topic
+                else:
+                    safety_imu_topic = "none"
+            safety_imu_args = {
+                "imu_topic": safety_imu_topic,
+                "imu_target_frame": "",
+                "require_imu": "true",
+                "startup_grace_s": "10.0",
+            }
+            if safety_imu_topic == rs_imu_topic:
+                safety_imu_args.update(imu_target_frame="base_link", startup_grace_s="30.0")
+            elif safety_imu_topic == "none":
+                safety_imu_args.update(imu_topic="/imu", require_imu="false")
+            actions.append(
+                LogInfo(
+                    msg=f"[ob15] safety_monitor IMU: {safety_imu_topic}"
+                    + (" (rotated into base_link)" if safety_imu_args["imu_target_frame"] else "")
+                    + (" -- IMU impact detection and stale-IMU fail-safe OFF"
+                       if safety_imu_topic == "none" else ""),
+                )
+            )
             actions.append(
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(safety_launch),
@@ -172,6 +239,7 @@ def generate_launch_description():
                         "use_safety_monitor": LaunchConfiguration("use_safety_monitor"),
                         "max_linear_vel": LaunchConfiguration("safety_max_linear_vel"),
                         "max_angular_vel": LaunchConfiguration("safety_max_angular_vel"),
+                        **safety_imu_args,
                     }.items(),
                 )
             )
@@ -179,6 +247,21 @@ def generate_launch_description():
         launch_nav = LaunchConfiguration("launch_navigation").perform(context).strip().lower() == "true"
         map_mode = LaunchConfiguration("map_mode").perform(context).strip()
         map_file = LaunchConfiguration("map").perform(context).strip()
+        static_map = LaunchConfiguration("static_map").perform(context).strip()
+        use_filters = LaunchConfiguration("use_costmap_filters").perform(context).strip()
+        if map_mode == "slam":
+            # The map/static_map/filter defaults point at the apartment map; they mean
+            # nothing while building a new map, and navigation.launch.py would otherwise
+            # switch back to localize because a map path is set.
+            map_file, static_map, use_filters = "", "", "false"
+        elif launch_nav:
+            for label, path in (("map", map_file), ("static_map", static_map)):
+                if path and not os.path.isfile(path):
+                    raise RuntimeError(
+                        f"[ob15] nav_bringup: {label}:={path} does not exist. If you used "
+                        f"$Z/..., $Z is unset in this shell -- leave {label} at its default "
+                        f"(robot_zones apartment map) or pass a full path."
+                    )
         skip_nav_slam_conflict = use_rtabmap and launch_nav and map_mode == "slam" and not map_file
         if skip_nav_slam_conflict:
             print(
@@ -191,8 +274,8 @@ def generate_launch_description():
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(navigation_launch),
                     launch_arguments={
-                        "map_mode": LaunchConfiguration("map_mode"),
-                        "map": LaunchConfiguration("map"),
+                        "map_mode": map_mode,
+                        "map": map_file,
                         "nav2_params_file": LaunchConfiguration("nav2_params_file"),
                         "use_sim_time": LaunchConfiguration("use_sim_time"),
                         "amcl_set_initial_pose": LaunchConfiguration("amcl_set_initial_pose"),
@@ -203,6 +286,9 @@ def generate_launch_description():
                             "initial_pose_robot_time_bridge"
                         ),
                         "use_realsense": LaunchConfiguration("use_realsense"),
+                        "local_costmap_3d": LaunchConfiguration("local_costmap_3d"),
+                        "use_costmap_filters": use_filters,
+                        "static_map": static_map,
                     }.items(),
                 )
             )
@@ -220,6 +306,28 @@ def generate_launch_description():
                         name="go_home_node",
                         output="log",
                         parameters=[{"home_pose_file": LaunchConfiguration("home_pose_file")}],
+                    )
+                )
+
+            use_go_to_zone = LaunchConfiguration("use_go_to_zone").perform(context).strip().lower() in (
+                "true",
+                "1",
+                "yes",
+            )
+            if use_go_to_zone:
+                # Named-place navigation ("go to kitchen") from robot_zones' zones file, for
+                # the go_to CLI and the web UI. Its map check compares the live /map with the
+                # map passed here, so in slam mode (map_file empty) every goal is refused --
+                # zone poses only mean something on the map they were drawn on.
+                actions.append(
+                    Node(
+                        package="ob15_description",
+                        executable="go_to_zone_node.py",
+                        name="go_to_zone",
+                        output="log",
+                        parameters=[{
+                            "expected_map_yaml": map_file or "/nonexistent-slam-mode-map.yaml",
+                        }],
                     )
                 )
         return actions
@@ -244,11 +352,30 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("motors_config", default_value=default_motors),
             DeclareLaunchArgument("kinematics_config", default_value=default_kin),
+            DeclareLaunchArgument(
+                "publish_default_joint_states",
+                default_value="true",
+                description="See robot_nav.launch.py -- set false if bringup.launch.py "
+                "(arms/head ros2_control) is ALSO running, to avoid double-publishing "
+                "/joint_states. full_bringup.launch.py sets this automatically from "
+                "start_arms; only override directly when launching nav_bringup.launch.py "
+                "and bringup.launch.py separately yourself.",
+            ),
+            DeclareLaunchArgument(
+                "publish_real_head_joint_states",
+                default_value="true",
+                description="See robot_nav.launch.py -- real head_pan/head_tilt servo "
+                "feedback instead of a static 0.0. Same false-when-bringup.launch.py-is-"
+                "running rule as publish_default_joint_states; also false whenever "
+                "LeRobot's ob15_host might be holding the same serial port.",
+            ),
             DeclareLaunchArgument("publish_kiwi_tf", default_value="true"),
             DeclareLaunchArgument(
                 "imu_type",
-                default_value="bno055",
-                description="bno055 (OB15 default) | icm20948 | none",
+                # none while the BNO055 is off the I2C bus (hardware fault, 2026-11-02);
+                # safety_monitor then uses the RealSense IMU. Back to bno055 once fixed.
+                default_value="none",
+                description="none (current default: BNO055 faulty) | bno055 | icm20948",
             ),
             DeclareLaunchArgument(
                 "wheel_odom_only",
@@ -270,6 +397,18 @@ def generate_launch_description():
             DeclareLaunchArgument("use_lidar", default_value="true"),
             DeclareLaunchArgument("lidar_port", default_value="/dev/ttyTHS1"),
             DeclareLaunchArgument("laser_scan_dir", default_value="true"),
+            DeclareLaunchArgument(
+                "lidar_enable_angle_crop",
+                default_value="true",
+                description="Mask the LD06's rear arc (false = raw 360-degree scan)",
+            ),
+            DeclareLaunchArgument(
+                "lidar_angle_crop_min",
+                default_value="90.0",
+                description="Masked arc start (deg, 0 = LD06 forward arrow). 90/270 keeps "
+                "the front 180 degrees -- see robot_nav.launch.py",
+            ),
+            DeclareLaunchArgument("lidar_angle_crop_max", default_value="270.0"),
             DeclareLaunchArgument("use_realsense", default_value="true"),
             DeclareLaunchArgument("realsense_serial", default_value=""),
             DeclareLaunchArgument("realsense_pointcloud", default_value="true"),
@@ -283,9 +422,34 @@ def generate_launch_description():
             DeclareLaunchArgument("rtabmap_start_delay", default_value="2.0"),
             DeclareLaunchArgument("rtabmap_wait_for_transform", default_value="1.0"),
             DeclareLaunchArgument("launch_navigation", default_value="true"),
-            DeclareLaunchArgument("map_mode", default_value="slam"),
-            DeclareLaunchArgument("map", default_value=""),
+            DeclareLaunchArgument(
+                "map_mode",
+                default_value="localize",
+                description="localize (AMCL on the apartment map, default) | slam (build a new map)",
+            ),
+            DeclareLaunchArgument(
+                "map",
+                default_value=default_map,
+                description="AMCL map .yaml (localize mode). Default: robot_zones apartment_lidar.yaml",
+            ),
             DeclareLaunchArgument("nav2_params_file", default_value=default_nav2),
+            DeclareLaunchArgument(
+                "use_costmap_filters",
+                default_value="true",
+                description="Keepout + speed masks from robot_zones (localize mode on "
+                "robot_zones' map only) -- see navigation.launch.py",
+            ),
+            DeclareLaunchArgument(
+                "static_map",
+                default_value=default_static_map,
+                description="Optional full-height map for the global static layer "
+                "(localize mode) -- see navigation.launch.py",
+            ),
+            DeclareLaunchArgument(
+                "local_costmap_3d",
+                default_value="stvl",
+                description="stvl | voxel -- see navigation.launch.py",
+            ),
             DeclareLaunchArgument("use_sim_time", default_value="false"),
             DeclareLaunchArgument("amcl_set_initial_pose", default_value="true"),
             DeclareLaunchArgument("amcl_initial_x", default_value="0.0"),
@@ -300,9 +464,21 @@ def generate_launch_description():
                 "launch_navigation:=true.",
             ),
             DeclareLaunchArgument("home_pose_file", default_value=default_home_pose),
+            DeclareLaunchArgument(
+                "use_go_to_zone",
+                default_value="true",
+                description="Start go_to_zone (drive to named places from robot_zones; "
+                "go_to CLI + web UI 'Go to'). Only started when launch_navigation:=true.",
+            ),
             DeclareLaunchArgument("use_safety", default_value="true"),
             DeclareLaunchArgument("use_estop", default_value="true"),
-            DeclareLaunchArgument("use_safety_monitor", default_value="false"),
+            DeclareLaunchArgument("use_safety_monitor", default_value="true"),
+            DeclareLaunchArgument(
+                "safety_imu_topic",
+                default_value="auto",
+                description="safety_monitor IMU: auto (BNO055/ICM if running, else the "
+                "RealSense IMU, else none) | none | an explicit sensor_msgs/Imu topic",
+            ),
             DeclareLaunchArgument("safety_max_linear_vel", default_value="0.3"),
             DeclareLaunchArgument("safety_max_angular_vel", default_value="1.0"),
             OpaqueFunction(function=launch_setup),

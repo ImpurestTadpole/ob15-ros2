@@ -43,7 +43,7 @@ Clone / place dependencies as siblings under `~/ros2_ws/src/` (adjust names to y
 | `SCServo_Linux` | Feetech SDK (dependency of sts3215) |
 | `ldlidar_stl_ros2` | LD06 LiDAR driver |
 | `realsense-ros` | Intel RealSense (optional) |
-| `ros2_icm20948` | Onboard IMU (optional, Jetson) |
+| `bno055` | Onboard IMU (optional, Jetson) — confirmed hardware is a BNO055 (I2C bus 7, addr 0x28), not the previously-assumed ICM-20948 |
 
 ---
 

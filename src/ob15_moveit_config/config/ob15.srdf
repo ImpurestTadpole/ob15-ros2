@@ -84,9 +84,14 @@
   </group_state>
 
   <!-- ═══════════════════ VIRTUAL JOINT ═══════════════════ -->
-  <!-- base_link is fixed to "world" for arm planning purposes — the base
-       itself is driven by Nav2/sts3215_control, not MoveIt. -->
-  <virtual_joint name="virtual_joint" type="fixed" parent_frame="world" child_link="base_link"/>
+  <!-- The base itself is driven by Nav2/sts3215_control, never by MoveIt.
+       Floating from odom (not fixed to "world"): MoveIt's CurrentStateMonitor fills this
+       joint from the live odom->base_link TF, so the robot model sits where the base
+       really is, in the same frame as the octomap (sensors_3d.yaml, octomap_frame=odom).
+       A fixed world->base_link would draw the robot at the origin while TF-transformed
+       obstacles land at the robot's real pose -- offset by however far it had driven.
+       odom rather than map: it's continuous (no SLAM correction jumps mid-plan). -->
+  <virtual_joint name="virtual_joint" type="floating" parent_frame="odom" child_link="base_link"/>
 
   <!-- ═══════════════ PASSIVE JOINTS ═══════════════ -->
   <!-- Wheels have no ros2_control interface in this workspace (driven by

@@ -1,8 +1,8 @@
 lerobot_bridge_node:
   ros__parameters:
     # Path to the Python binary in the lerobot conda environment.
-    # Update if your conda root is not ~/miniconda3.
-    lerobot_python: "/home/jetson/miniconda3/envs/lerobot/bin/python"
+    # Update if your conda root is not ~/miniforge3.
+    lerobot_python: "/home/jetson/miniforge3/envs/lerobot/bin/python"
 
     # ob15_host module — the ZMQ hardware interface daemon
     ob15_host_module: "lerobot.robots.ob15.ob15_host"
@@ -11,9 +11,10 @@ lerobot_bridge_node:
     zmq_cmd_port: 5555
     zmq_obs_port: 5556
 
-    # ROS2 lifecycle node name for the Feetech wheel driver
-    # Used to deactivate it before giving bus1 to ob15_host.
-    sts3215_node_name: "/sts3215_node"
+    # Nav-side nodes holding a Feetech serial port. Each is told to release it via
+    # <node>/enable_bus (std_srvs/SetBool) before ob15_host opens the buses, and to
+    # reacquire it afterwards. wheels = ttyACM0, head feedback = ttyACM1.
+    bus_owner_nodes: ["/sts3215_node", "/head_feedback_node"]
 
     # Robot type passed to the inference client (lerobot-rollout --robot.type).
     # Must be "ob15_client" (ZMQ), not "ob15" (direct hardware) -- ob15_host

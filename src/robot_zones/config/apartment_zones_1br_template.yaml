@@ -33,7 +33,19 @@
 # Schema fields (see robot_zones/robot_zones/zone_server.py, skill_executor_node.py):
 #   name              unique identifier used in BT InvokePolicy + voice commands
 #   type              manipulation | navigation_only | passage | charging
-#   parking_pose      where Nav2 stops before manipulation begins (map frame)
+#   parking_pose      the EXACT pose the robot stood at in the training demos for this
+#                     zone's policies (arm reach depends on it), map frame. If
+#                     approach_pose is absent, skill_executor uses parking_pose as the
+#                     Nav2 goal directly (original behaviour).
+#   approach_pose     OPTIONAL {x, y, yaw}, map frame. Where Nav2's NavigateToPose
+#                     stops: in normal free space, ~0.30 m BEHIND parking_pose along
+#                     the same heading, facing the work surface. skill_executor then
+#                     does a slow, straight, forward-only move approach -> parking
+#                     with a reduced-inflation check before handing off to the policy.
+#                     CONSTRAINTS: yaw MUST equal parking_pose.yaw; the segment
+#                     approach -> parking must be straight (a sideways/strafe offset is
+#                     fine, reversing is not -- Nav2 never backs up). Default:
+#                       x = park.x - 0.30*cos(yaw), y = park.y - 0.30*sin(yaw)
 #   workspace_volume  3D box (map frame) for workspace-clear collision checks
 #   lift_height_mm    pre-position lift to this height before invoking policy
 #   policies          dict[skill_key -> HF repo id or absolute local path];
@@ -49,6 +61,17 @@
 #                      below. Has no effect on navigation/costmaps. Capture
 #                      vertices the same way as parking_pose: drive to each
 #                      corner of the room and record the pose there.
+
+# transport_pose (top-level, NOT per zone): joint dict the robot stows to after every
+# policy run, before Nav2 drives again (arms tucked in, head forward, lift low). Same key
+# format as ready_pose (<joint>_deg, <gripper>_pct; LeRobot calibrated degrees). Read by
+# skill_executor; zone_server ignores it.
+# TODO: fill in from a measured stowed pose (read /joint_states in RViz, rad->deg).
+# transport_pose:
+#   head_pan_deg: 0.0
+#   head_tilt_deg: 0.0
+#   left_arm_gripper_pct: 0.0
+#   right_arm_gripper_pct: 0.0
 
 zones:
 

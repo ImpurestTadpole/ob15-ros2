@@ -7,10 +7,12 @@
 #
 # Costmaps + obstacle avoidance:
 #   • global_costmap: static map + /scan (LiDAR only — stable global plan)
-#   • local_costmap: VoxelLayer in odom — /scan + RealSense PointCloud2 (/camera/camera/depth/color/points)
-#     plus /depth_scan (2D slice) for fast clearing; DWB samples trajectories on the result
+#   • local_costmap (odom): ObstacleLayer on /scan + STVL on the RealSense PointCloud2
+#     (/camera/camera/depth/color/points); falls back to a single VoxelLayer (/scan + cloud +
+#     /depth_scan) when STVL isn't installed. DWB samples trajectories on the result
 #   • inflation_layer: clearance buffer; tune inflation_radius vs doorway width
-#   • Recovery (spin / backup / wait) uses local_costmap via behavior_server
+#   • Recovery (spin / wait) uses local_costmap via behavior_server. No backup and no
+#     reverse driving: the LD06 is cropped to the front 180° and nothing sees behind.
 #
 # slam_toolbox builds the map from lasers; Nav2 costmaps drive avoidance while navigating.
 #
@@ -133,8 +135,9 @@ bt_navigator:
 controller_server:
   ros__parameters:
     use_sim_time: false
-    # Jetson + SLAM: 18 Hz often misses → DWB stutters; 12 Hz is more reliable.
-    controller_frequency: 12.0
+    # Jetson + SLAM: 18 Hz often misses → DWB stutters. 12 Hz still missed its rate under
+    # the full stack (STVL + RealSense + filters, 2026-11-02 run), so 10 Hz.
+    controller_frequency: 10.0
     min_x_velocity_threshold:   0.001
     min_y_velocity_threshold:   0.001   # enable Y-axis threshold
     min_theta_velocity_threshold: 0.001
@@ -160,23 +163,26 @@ controller_server:
 
       # ── Velocity limits (holonomic; tune down if the robot moves too fast) ──
       # Lower max_vel_theta reduces wheel slip during mapping — lidar SLAM tracks better.
-      # 0.25 m/s felt like “hardly moving” with DWB + costmaps; 0.40 is still safe indoors.
-      min_vel_x:    -0.40
-      max_vel_x:     0.40
-      min_vel_y:    -0.40    # holonomic strafe
-      max_vel_y:     0.40    # holonomic strafe
-      max_vel_theta: 0.80
+      # Slowed from 0.40/0.80 while costmap/TF/localization are still being shaken out --
+      # raise back once autonomous nav has proven reliable over several real runs.
+      # 0.0 = never plan reverse motion: the lidar only covers the front 180° and the
+      # RealSense faces forward, so nothing sees behind the robot. Strafing (vy) is kept.
+      min_vel_x:     0.0
+      max_vel_x:     0.20
+      min_vel_y:    -0.20    # holonomic strafe
+      max_vel_y:     0.20    # holonomic strafe
+      max_vel_theta: 0.40
       min_speed_xy:  0.0
-      max_speed_xy:  0.40
+      max_speed_xy:  0.20
       min_speed_theta: 0.0
 
       # ── Acceleration limits ──────────────────────────────────────────────
-      acc_lim_x:     1.0
-      acc_lim_y:     1.0    # holonomic
-      acc_lim_theta: 2.0
-      decel_lim_x:  -1.0
-      decel_lim_y:  -1.0
-      decel_lim_theta: -2.5
+      acc_lim_x:     0.6
+      acc_lim_y:     0.6    # holonomic
+      acc_lim_theta: 1.2
+      decel_lim_x:  -0.6
+      decel_lim_y:  -0.6
+      decel_lim_theta: -1.5
 
       # ── Trajectory sampling ──────────────────────────────────────────────
       vx_samples:     10
@@ -217,7 +223,7 @@ controller_server:
       RotateToGoal.slowing_factor: 2.0
       RotateToGoal.lookahead_time: -1.0
 
-# ── Planner server (NavFn) ────────────────────────────────────────────────────
+# ── Planner server (SmacPlanner2D) ─────────────────────────────────────────────
 planner_server:
   ros__parameters:
     use_sim_time: false
@@ -226,7 +232,8 @@ planner_server:
       plugin: "nav2_smac_planner/SmacPlanner2D"
       tolerance: 0.5
       allow_unknown: true
-      max_iterations: 1000000
+      # Bounds worst-case search time on Jetson; a small indoor map never needs 1M.
+      max_iterations: 100000
       smooth_path: true
 
 # ── Recovery behaviors (Nav2 Humble: nav2_behaviors / behavior_server) ────────
@@ -236,11 +243,11 @@ behavior_server:
     costmap_topic: local_costmap/costmap_raw
     footprint_topic: local_costmap/published_footprint
     cycle_frequency: 10.0
-    behavior_plugins: ["spin", "backup", "wait"]
+    # No "backup": it drives blind into the unsensed rear. Nav2's stock BTs call BackUp,
+    # so navigation.launch.py points bt_navigator at behavior_trees/ copies without it.
+    behavior_plugins: ["spin", "wait"]
     spin:
       plugin: "nav2_behaviors/Spin"
-    backup:
-      plugin: "nav2_behaviors/BackUp"
     wait:
       plugin: "nav2_behaviors/Wait"
     max_rotational_vel: 0.65
@@ -255,26 +262,48 @@ local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time:    false
-      # DWB ~12 Hz with controller_frequency — keep costmap usable on Jetson CPU.
-      update_frequency: 10.0
-      publish_frequency: 8.0
+      # 5 Hz: at 10 Hz the costmap + controller starved the Jetson CPU (BT tick overruns,
+      # clear-costmap service timeouts, missed control rate in the 2026-11-02 run). The
+      # inputs arrive at ~10 Hz (lidar) / ~15 Hz (depth) anyway, and 0.2 s at <=0.2 m/s is 4 cm.
+      update_frequency: 5.0
+      publish_frequency: 4.0
       global_frame:   odom
       robot_base_frame: base_link
       rolling_window: true
-      width:          5
-      height:         5
+      # 5x5 clipped the RealSense's sensor origin (mounted forward of base_link on the head,
+      # e.g. x=0.30 vs window edge 0.13) -- "Sensor origin ... out of map bounds" on every
+      # cycle. 7x7 leaves real margin for the camera's mounting offset.
+      width:          7
+      height:         7
       resolution:     0.05
       # Costmap TF tolerance — raise slightly if RViz on another host shows TF extrapolation.
       transform_tolerance: 0.65
       robot_radius:   0.15
       always_send_full_costmap: true
-      plugins: ["voxel_layer", "inflation_layer"]
+      # Costmap filters (robot_zones/maps/*_mask.yaml, see navigation.launch.py
+      # use_costmap_filters). Stripped at launch unless enabled -- the masks are only
+      # valid in the apartment scan map's frame (localize mode on robot_zones' map).
+      filters: ["keepout_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: "/costmap_filter_info"
+      # Default: obstacle_layer (LD06 2D scan, raytrace clearing) + stvl_layer (RealSense
+      # 3D cloud, time-decayed voxels). navigation.launch.py swaps this to
+      # ["voxel_layer", "inflation_layer"] when local_costmap_3d:=voxel or when the
+      # spatio_temporal_voxel_layer package isn't installed, and drops stvl_layer when
+      # use_realsense:=false. voxel_layer below is that fallback.
+      plugins: ["obstacle_layer", "stvl_layer", "inflation_layer"]
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
         publish_voxel_map: false
         origin_z: 0.0
-        z_resolution: 0.05
+        # nav2_costmap_2d::VoxelLayer hard-caps z_voxels at 16 (silently truncates/ignores
+        # anything higher -- confirmed via "Error, this implementation can only support up
+        # to 16 z values" at init). Widen z_resolution instead of z_voxels to still cover
+        # the RealSense's mounting height (head-mounted at z~1.04m): 16*0.10=1.6m ceiling.
+        z_resolution: 0.10
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
@@ -316,6 +345,77 @@ local_costmap:
           obstacle_max_range: 3.5
           obstacle_min_range: 0.2
           inf_is_valid: false
+      # LD06 360° scan as a plain 2D layer -- STVL's frustum clearing models depth
+      # cameras/3D lidars, not a planar 2D scan, so the lidar keeps raytrace clearing here.
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        observation_sources: scan
+        scan:
+          topic:      /scan
+          sensor_frame: lidar
+          data_type:  LaserScan
+          raytrace_max_range: 5.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 4.5
+          obstacle_min_range: 0.0
+          marking:    true
+          clearing:   true
+          inf_is_valid: false
+      # Spatio-Temporal Voxel Layer (ros-humble-spatio-temporal-voxel-layer) for the
+      # head RealSense cloud. Voxels decay over voxel_decay seconds instead of needing a
+      # raytrace to clear them, so obstacles that leave the D435i's narrow FOV (e.g. while
+      # strafing) persist briefly instead of vanishing or sticking forever. No 16-layer
+      # height cap like nav2's VoxelLayer. /depth_scan isn't used in this mode -- it's
+      # the same camera data, and its marks would never decay.
+      # The frustum is built in the cloud's header frame, which must be the optical frame
+      # (z forward) -- realsense2_camera's /depth/color/points already is.
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 15.0            # seconds (linear decay model)
+        decay_model: 0               # 0 = linear, 1 = exponential, -1 = persistent
+        # 0.10 m (was 0.05): 8x fewer voxels to mark/decay/raytrace in the 3D grid. Still
+        # finer than the robot's clearance needs; the 2D costmap stays at 0.05 m.
+        voxel_size: 0.10
+        track_unknown_space: true
+        unknown_threshold: 15
+        mark_threshold: 0
+        update_footprint_enabled: true
+        combination_method: 1        # 1 = max (merge with obstacle_layer), 0 = overwrite
+        origin_z: 0.0
+        publish_voxel_map: false     # true = /local_costmap/voxel_grid for RViz (costs Jetson CPU)
+        transform_tolerance: 0.65
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: depth_mark depth_clear
+        depth_mark:
+          data_type: PointCloud2
+          topic: /camera/camera/depth/color/points
+          marking: true
+          clearing: false
+          obstacle_range: 3.5        # m from the sensor
+          min_obstacle_height: 0.05  # drop floor returns (odom-frame z)
+          max_obstacle_height: 2.0
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "voxel"            # downsample the cloud before marking -- Jetson CPU
+          voxel_min_points: 0
+          clear_after_reading: true
+        depth_clear:
+          data_type: PointCloud2
+          topic: /camera/camera/depth/color/points
+          marking: false
+          clearing: true
+          min_z: 0.2                 # frustum near plane (m) -- D435i min depth
+          max_z: 3.5                 # frustum far plane (m)
+          # D435i depth FOV is 87° x 58° (1.52 x 1.01 rad); slightly narrower so the
+          # noisy frame edges don't clear real obstacles.
+          horizontal_fov_angle: 1.45
+          vertical_fov_angle: 0.95
+          decay_acceleration: 5.0    # faster decay for voxels seen-empty inside the frustum
+          model_type: 0              # 0 = depth camera, 1 = 3D lidar
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         # Lower cost_scaling_factor = cost stays high farther from the obstacle → earlier avoidance.
@@ -345,6 +445,20 @@ global_costmap:
       transform_tolerance: 0.65
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      # Keepout (lethal no-go areas, e.g. the closet dead end) + speed limits by area
+      # (doorways 40%, bathroom 50%, kitchen/dining 70%), from robot_zones' masks. The
+      # speed filter publishes /speed_limit, which controller_server reads by default.
+      # Stripped at launch unless use_costmap_filters:=true (see navigation.launch.py).
+      filters: ["keepout_filter", "speed_filter"]
+      keepout_filter:
+        plugin: "nav2_costmap_2d::KeepoutFilter"
+        enabled: true
+        filter_info_topic: "/costmap_filter_info"
+      speed_filter:
+        plugin: "nav2_costmap_2d::SpeedFilter"
+        enabled: true
+        filter_info_topic: "/speed_filter_info"
+        speed_limit_topic: "/speed_limit"
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
@@ -367,6 +481,34 @@ global_costmap:
         # spaces.  The local costmap (below) uses a larger radius for safety.
         cost_scaling_factor: 5.0
         inflation_radius:    0.35
+
+# ── Velocity smoother ──────────────────────────────────────────────────────────
+# Sits between controller_server's raw DWB output and the shared /cmd_vel_raw topic
+# (see navigation.launch.py: controller_server -> /cmd_vel_nav_unsmoothed ->
+# velocity_smoother -> /cmd_vel_raw -> robot_safety/cmd_vel_limiter -> /cmd_vel).
+# /cmd_vel_raw stays the shared topic xbox_teleop_node also publishes to -- this only
+# smooths Nav2's own contribution before it lands there, it doesn't add arbitration.
+#
+# Limits mirror controller_server's FollowPath/DWB limits above EXACTLY (holonomic: vy is
+# non-zero, unlike a diff-drive robot) -- these must stay in sync if the DWB limits above
+# are ever retuned, or the smoother will clip corners DWB itself already considered valid.
+velocity_smoother:
+  ros__parameters:
+    use_sim_time: false
+    smoothing_frequency: 20.0
+    scale_velocities: false
+    # OPEN_LOOP avoids picking between /odom (raw wheel) and /odometry/filtered (EKF-fused)
+    # for feedback -- this workspace has both, and OPEN_LOOP just needs the smoother's own
+    # last commanded velocity, not a real feedback topic at all.
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.20, 0.20, 0.40]     # matches FollowPath max_vel_x/max_vel_y/max_vel_theta
+    min_velocity: [0.0, -0.20, -0.40]    # matches FollowPath min_vel_x/min_vel_y/-max_vel_theta
+    max_accel: [0.6, 0.6, 1.2]           # matches FollowPath acc_lim_x/acc_lim_y/acc_lim_theta
+    max_decel: [-0.6, -0.6, -1.5]        # matches FollowPath decel_lim_x/decel_lim_y/decel_lim_theta
+    odom_topic: "odometry/filtered"      # unused in OPEN_LOOP; set for correctness if ever switched to CLOSED_LOOP
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
 
 # ── Map server ────────────────────────────────────────────────────────────────
 map_server:

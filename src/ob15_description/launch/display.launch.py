@@ -6,6 +6,15 @@ Starts:
   • joint_state_publisher_gui — slider GUI for all joints
   • rviz2 — pre-configured for RobotModel + TF + Grid
 
+For desktop URDF/mesh preview ONLY -- do not run this alongside nav_bringup.launch.py
+(locally or from another machine on the same ROS_DOMAIN_ID). Its robot_state_publisher
++ joint_state_publisher_gui both publish to the same unnamespaced /tf,
+/robot_description, and /joint_states as the real robot's own nodes, and two
+robot_state_publisher instances racing each other (especially across two machines'
+clocks) is what produces symptoms like RViz's "Message Filter dropping message ...
+queue is full" and "Lookup would require extrapolation into the future". For viewing
+the real running robot from another machine, use rviz_only.launch.py instead.
+
 Usage:
   ros2 launch ob15_description display.launch.py
   ros2 launch ob15_description display.launch.py use_mock_hardware:=false

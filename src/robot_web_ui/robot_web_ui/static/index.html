@@ -42,6 +42,29 @@
   this panel's running processes; it does not touch <code>/e_stop</code>.
 </p>
 
+<!-- Named-place navigation (go_to_zone node). Always visible, like the safety bar:
+     sending the robot somewhere is the main thing done from another device. -->
+<section class="card goto-card" id="goto-card">
+  <div class="card-head">
+    <span class="card-num">&#10140;</span>
+    <span class="card-label">GO TO</span>
+    <span class="led" id="goto-led" title="idle"></span>
+  </div>
+  <div class="goto-row">
+    <div class="field goto-field">
+      <label for="goto-zone">PLACE</label>
+      <select id="goto-zone" disabled><option>loading…</option></select>
+    </div>
+    <div class="goto-actions">
+      <button id="goto-go" class="btn btn-start" disabled>GO</button>
+      <button id="goto-cancel" class="btn btn-stop" disabled>CANCEL</button>
+    </div>
+  </div>
+  <p class="goto-status" id="goto-status" role="status">Connecting to the robot…</p>
+  <p class="goto-hint">Needs the nav stack on the apartment map with the starting pose set
+    (2D Pose Estimate in RViz) — the robot can't use named places until it knows where it is.</p>
+</section>
+
 <nav class="tabs" id="tabs">
   <button class="tab active" data-tab="run"><span class="tab-icon">&#9632;</span>RUN</button>
   <button class="tab" data-tab="scan"><span class="tab-icon">&#9678;</span>SCAN</button>

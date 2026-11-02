@@ -40,16 +40,17 @@
 # ============================================================================
 
 # ── Feetech bus1: left arm (IDs 1-6) + kiwi base wheels (IDs 7-9) ──────────
-# CH340-based Feetech adapter serial — fill in from setup_udev.sh output
+# Feetech bus adapters (QinHeng 1a86:55d3). Serials verified 2026-11-02 by read-only ping:
+#   5AE6086368 = bus1 (left arm + base wheels), 5AE6080648 = bus2 (right arm + head + lift)
 SUBSYSTEM=="tty", \
-  ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", \
-  ATTRS{serial}=="REPLACE_WITH_BUS1_SERIAL", \
+  ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", \
+  ATTRS{serial}=="5AE6086368", \
   SYMLINK+="ob15_bus1", MODE="0666", TAG+="uaccess"
 
 # ── Feetech bus2: right arm (IDs 1-6) + head (IDs 7-8) + lift (ID 9) ───────
 SUBSYSTEM=="tty", \
-  ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", \
-  ATTRS{serial}=="REPLACE_WITH_BUS2_SERIAL", \
+  ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", \
+  ATTRS{serial}=="5AE6080648", \
   SYMLINK+="ob15_bus2", MODE="0666", TAG+="uaccess"
 
 # ============================================================================

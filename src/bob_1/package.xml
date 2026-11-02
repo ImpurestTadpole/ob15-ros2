@@ -52,11 +52,13 @@
   <exec_depend>nav2_simple_commander</exec_depend>
 
   <!-- IMU fusion (optional, needed when imu.launch.py is used on the Jetson) -->
-  <exec_depend>imu_tools</exec_depend>
-  <exec_depend>imu_filter_madgwick</exec_depend>
+  <exec_depend>bno055</exec_depend>
   <exec_depend>robot_localization</exec_depend>
-  <!-- ros2_icm20948 is NOT listed here: PC/laptop only needs bob_1 for teleop/RViz.
-       Build https://github.com/norlab-ulaval/ros2_icm20948 on the Jetson alongside bob_1 for imu.launch.py -->
+  <!-- bno055 is NOT listed as required elsewhere: PC/laptop only needs bob_1 for teleop/RViz.
+       Build https://github.com/flynneva/bno055 (already checked out in this workspace at
+       ~/ros2_ws/src/bno055) on the Jetson alongside bob_1 for imu.launch.py. Fuses orientation
+       on-chip (NDOF mode) so, unlike the previous ICM-20948 setup, no separate Madgwick node
+       is needed. -->
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -1,7 +1,18 @@
 # apartment_zones.yaml
 #
+# Read by: zone_server (robot_zones), skill_executor, and go_to_zone_node
+# (ob15_description; `ros2 run ob15_description go_to <zone>` + web UI dropdown).
+# Keep field names stable. go_to_zone treats a pose of exactly 0,0,0 as
+# "unmeasured" and refuses it. After editing:
+#   ros2 service call /go_to_zone/reload std_srvs/srv/Trigger
+#
 # Named zones in the robot's apartment map.
-# All poses are in the `map` frame (from the saved RTAB-Map map).
+# All poses are in the `map` frame of the apartment scan map
+# (robot_zones/maps/apartment_lidar.yaml for AMCL, apartment.yaml for planning;
+# both share origin [-6.2906, -3.5421]). Room polygons, surface poses and
+# workspace boxes were generated from the 2026-10-11 RoomPlan scan
+# (~/ros2_ws/apartment_scan_reference/). They are only valid while the robot
+# localizes against that map, NOT the old RTAB-Map map in ~/ros_maps.
 #
 # HOW TO FILL IN POSES after mapping:
 #   1. Launch nav stack:  ros2 launch bob_1 bringup.launch.py
@@ -13,9 +24,42 @@
 # Schema fields:
 #   name            unique identifier used in BT InvokePolicy + voice commands
 #   type            manipulation | navigation_only | passage | charging
-#   parking_pose    where Nav2 stops before manipulation begins (map frame)
+#   parking_pose    the EXACT pose the robot stood at in the training demos for this
+#                   zone's policies (arm reach depends on it), map frame. If
+#                   approach_pose is absent, skill_executor uses parking_pose as the
+#                   Nav2 goal directly (original behaviour).
+#   approach_pose   OPTIONAL {x, y, yaw}, map frame. Where Nav2's NavigateToPose
+#                   stops: in normal free space, ~0.30 m BEHIND parking_pose along
+#                   the same heading, facing the work surface. skill_executor then
+#                   does a slow, straight, forward-only move approach -> parking
+#                   with a reduced-inflation check before handing off to the policy.
+#                   CONSTRAINTS: yaw MUST equal parking_pose.yaw; the segment
+#                   approach -> parking must be straight (a sideways/strafe offset is
+#                   fine, reversing is not -- Nav2 never backs up). Default:
+#                     x = park.x - 0.30*cos(yaw), y = park.y - 0.30*sin(yaw)
 #   workspace_volume  3D box (map frame) for workspace-clear collision checks
 #   lift_height_mm  pre-position lift to this height before invoking policy
+#   ready_pose      OPTIONAL. Joint degrees to pre-position head/arms to before invoking the
+#                   policy (matches the robot's send_action() keys minus the ".pos" suffix --
+#                   see lerobot/robots/ob15/ob15.py's action_features). All keys optional;
+#                   omitted joints are left wherever they currently are. Most policies expect
+#                   a consistent start pose, so this is usually the SAME dict across zones
+#                   (copy from one zone to another) unless a particular skill needs a
+#                   different starting reach. Example:
+#                     ready_pose:
+#                       head_pan_deg: 0.0
+#                       head_tilt_deg: -15.0
+#                       left_arm_shoulder_pan_deg: 0.0
+#                       left_arm_shoulder_lift_deg: -30.0
+#                       left_arm_gripper_pct: 50.0     # grippers: 0-100, NOT degrees
+#                       ... (any subset of the 10 arm joints, 2 grippers, 2 head joints)
+#                   Degrees are LeRobot's calibrated degrees (0 = middle of the range
+#                   recorded at calibration), which are also exactly the /joint_states
+#                   radians in RViz/MoveIt (joint_offsets = calibration mid-point) -- so
+#                   a pose read off RViz can be copied here via rad->deg.
+#                   Runs AFTER the bridge releases the nav servo buses, closed-loop
+#                   (lift driven until on target), and homes the lift on connect.
+#   room            OPTIONAL, informational: name of the room zone the surface is in
 #   policies        HuggingFace IDs or absolute local paths to policy checkpoints
 #   apriltag_id     only for type=charging (precision docking)
 #   region_polygon  OPTIONAL, independent of parking_pose/type. A room-shaped
@@ -34,6 +78,17 @@
 #                   /amcl_pose (or map->base_link TF) at each, same as
 #                   parking_pose -- then list them in order (clockwise or
 #                   counterclockwise, doesn't matter, just don't cross edges).
+
+# transport_pose (top-level, NOT per zone): joint dict the robot stows to after every
+# policy run, before Nav2 drives again (arms tucked in, head forward, lift low). Same key
+# format as ready_pose (<joint>_deg, <gripper>_pct; LeRobot calibrated degrees). Read by
+# skill_executor; zone_server ignores it.
+# TODO: fill in from a measured stowed pose (read /joint_states in RViz, rad->deg).
+# transport_pose:
+#   head_pan_deg: 0.0
+#   head_tilt_deg: 0.0
+#   left_arm_gripper_pct: 0.0
+#   right_arm_gripper_pct: 0.0
 
 zones:
 
@@ -58,39 +113,180 @@ zones:
       - items to pack
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # KITCHEN COUNTER
+  # ROOMS (from apartment scan 2026-10-11) — region_polygon answers get_zone_at;
+  # parking_pose is a free-space spot near the room centre, usable as a Nav2 goal.
+  # The right-hand closet (x 1.2..1.9) is a narrow dead-end; it is a keepout area
+  # in maps/keepout_mask (see config/costmap_filters.yaml).
+  # ═══════════════════════════════════════════════════════════════════════════
+  - name: bathroom
+    type: navigation_only
+    parking_pose: { x: -0.216, y: -1.967, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [1.209, -1.117]
+      - [-1.341, -1.117]
+      - [-1.366, -2.942]
+      - [0.009, -2.967]
+      - [0.059, -2.667]
+      - [1.209, -2.667]
+  - name: bedroom
+    type: navigation_only
+    parking_pose: { x: 2.884, y: -0.917, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [5.709, -0.017]
+      - [1.259, -0.017]
+      - [1.234, -1.092]
+      - [1.934, -1.142]
+      - [1.934, -2.992]
+      - [5.709, -3.017]
+  - name: closet
+    type: navigation_only
+    # No parking_pose on purpose: the closet is a keepout area (config/costmap_filters.yaml),
+    # so it is not a Nav2 goal. A zone with no pose = "not a goal" for go_to_zone; the
+    # region_polygon still answers get_zone_at.
+    region_polygon:
+      - [1.909, -1.117]
+      - [1.234, -1.142]
+      - [1.259, -3.017]
+      - [1.934, -2.992]
+  - name: dining_area
+    type: navigation_only
+    parking_pose: { x: 1.534, y: 1.933, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [3.309, 2.933]
+      - [1.259, 2.933]
+      - [1.234, 1.658]
+      - [3.309, 1.633]
+  - name: hallway
+    type: passage
+    parking_pose: { x: -1.566, y: -0.567, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [1.209, -0.017]
+      - [-2.091, -0.017]
+      - [-2.116, -1.092]
+      - [1.209, -1.117]
+  - name: kitchen
+    type: navigation_only
+    parking_pose: { x: 5.084, y: 1.433, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [5.709, 2.933]
+      - [3.359, 2.933]
+      - [3.309, 1.633]
+      - [1.259, 1.633]
+      - [1.234, 0.008]
+      - [5.709, -0.017]
+  - name: living_room
+    type: navigation_only
+    parking_pose: { x: -1.166, y: 1.683, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [1.209, 2.933]
+      - [-5.741, 2.933]
+      - [-5.766, 0.008]
+      - [1.209, -0.017]
+  - name: office
+    type: navigation_only
+    parking_pose: { x: -2.966, y: -2.017, yaw: 0.000 }   # room centre goal from scan
+    region_polygon:
+      - [-2.141, -0.017]
+      - [-5.741, -0.017]
+      - [-5.766, -2.942]
+      - [-2.141, -2.967]
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # MANIPULATION SURFACES (from apartment scan 2026-10-11)
+  # parking_pose = scan-generated goal facing the surface (~0.25-0.45 m off its
+  #   edge); it is NOT yet the measured demo pose -- re-measure once a policy for
+  #   that surface is recorded. approach_pose = parking - 0.30 m along yaw.
+  # workspace_volume = the object's scan bounding box from (top - 0.05) to
+  #   (top + 0.35) m.
   # ═══════════════════════════════════════════════════════════════════════════
   - name: kitchen_counter
     type: manipulation
-    parking_pose:
-      x: 0.0    # TODO
-      y: 0.0
-      yaw: 0.0
-    workspace_volume:
-      min: [0.0, -0.3, 0.85]
-      max: [0.7,  0.3, 1.10]
-    lift_height_mm: 350        # counter height — adjust after test episodes
-    policies:
-      {}  # TODO: fill in once a kitchen policy is trained
-    expected_objects:
-      - mug
-      - plate
-      - bowl
+    room: kitchen
+    parking_pose: { x: 3.855, y: 1.248, yaw: -1.571 }   # TODO: replace with measured demo pose
+    approach_pose: { x: 3.855, y: 1.548, yaw: -1.571 }
+    workspace_volume:   # scan bbox of the counter (top at 1.01 m) + 0.35 m above
+      min: [3.563, 0.101, 0.96]
+      max: [5.723, 0.811, 1.36]
+    lift_height_mm: 350   # TODO: placeholder, tune per surface height
+    policies: {}
+    expected_objects: [mug, plate, bowl]
 
-  # ═══════════════════════════════════════════════════════════════════════════
-  # KITCHEN (room region) — no parking_pose/policies of its own; exists only
-  # so get_zone_at can answer "is the robot in the kitchen" as a whole room,
-  # distinct from the kitchen_counter manipulation spot above. type left as
-  # navigation_only since region-only zones aren't a real type of their own
-  # (nothing branches on type today anyway -- see zone_server.py).
-  # ═══════════════════════════════════════════════════════════════════════════
-  # - name: kitchen
-  #   type: navigation_only
-  #   region_polygon:   # TODO: walk the room's corners, capture pose at each
-  #     - [0.0, 0.0]
-  #     - [0.0, 0.0]
-  #     - [0.0, 0.0]
-  #     - [0.0, 0.0]
+  - name: kitchen_sink
+    type: manipulation
+    room: kitchen
+    parking_pose: { x: 5.346, y: 1.828, yaw: 1.571 }   # TODO: replace with measured demo pose
+    approach_pose: { x: 5.346, y: 1.528, yaw: 1.571 }
+    workspace_volume:   # scan bbox of the sink (top at 1.00 m) + 0.35 m above
+      min: [5.111, 2.293, 0.95]
+      max: [5.581, 2.733, 1.35]
+    lift_height_mm: 350   # TODO: placeholder, tune per surface height
+    policies: {}
+
+  - name: kitchen_table
+    type: manipulation
+    room: kitchen
+    parking_pose: { x: 4.534, y: 1.646, yaw: 1.571 }   # TODO: replace with measured demo pose
+    approach_pose: { x: 4.534, y: 1.346, yaw: 1.571 }
+    workspace_volume:   # scan bbox of the table (top at 1.05 m) + 0.35 m above
+      min: [3.469, 2.098, 1.00]
+      max: [5.599, 2.938, 1.40]
+    lift_height_mm: 350   # TODO: placeholder, tune per surface height
+    policies: {}
+
+  - name: dining_table
+    type: manipulation
+    room: dining_area
+    parking_pose: { x: 2.339, y: 1.421, yaw: 1.571 }   # TODO: replace with measured demo pose
+    approach_pose: { x: 2.339, y: 1.121, yaw: 1.571 }   # NOTE: only 0.20 m from nearest obstacle in scan map -- check vs footprint
+    workspace_volume:   # scan bbox of the dining_table (top at 0.83 m) + 0.35 m above
+      min: [1.809, 1.905, 0.78]
+      max: [2.869, 2.895, 1.18]
+    lift_height_mm: 300   # TODO: placeholder, tune per surface height
+    policies: {}
+
+  - name: living_room_dining_table
+    type: manipulation
+    room: living_room
+    parking_pose: { x: -4.260, y: 1.695, yaw: 0.000 }   # TODO: replace with measured demo pose
+    approach_pose: { x: -4.560, y: 1.695, yaw: 0.000 }
+    workspace_volume:   # scan bbox of the dining_table (top at 0.43 m) + 0.35 m above
+      min: [-3.811, 1.370, 0.38]
+      max: [-2.771, 2.020, 0.78]
+    lift_height_mm: 150   # TODO: placeholder, tune per surface height
+    policies: {}
+
+  - name: office_table_2
+    type: manipulation
+    room: office
+    parking_pose: { x: -2.728, y: -0.399, yaw: 3.142 }   # TODO: replace with measured demo pose
+    approach_pose: { x: -2.428, y: -0.399, yaw: 3.142 }
+    workspace_volume:   # scan bbox of the table (top at 0.80 m) + 0.35 m above
+      min: [-4.530, -0.749, 0.75]
+      max: [-3.180, -0.049, 1.15]
+    lift_height_mm: 300   # TODO: placeholder, tune per surface height
+    policies: {}
+
+  - name: bedroom_table
+    type: manipulation
+    room: bedroom
+    parking_pose: { x: 5.483, y: -0.587, yaw: -1.571 }   # TODO: replace with measured demo pose
+    approach_pose: { x: 5.483, y: -0.287, yaw: -1.571 }   # NOTE: only 0.25 m from nearest obstacle in scan map -- check vs footprint
+    workspace_volume:   # scan bbox of the table (top at 0.73 m) + 0.35 m above
+      min: [5.258, -1.492, 0.68]
+      max: [5.708, -1.032, 1.08]
+    lift_height_mm: 300   # TODO: placeholder, tune per surface height
+    policies: {}
+
+  - name: bathroom_sink
+    type: manipulation
+    room: bathroom
+    parking_pose: { x: -0.257, y: -1.620, yaw: 3.142 }   # TODO: replace with measured demo pose
+    approach_pose: { x: 0.043, y: -1.620, yaw: 3.142 }   # NOTE: only 0.25 m from nearest obstacle in scan map -- check vs footprint
+    workspace_volume:   # scan bbox of the sink (top at 0.88 m) + 0.35 m above
+      min: [-1.112, -1.805, 0.83]
+      max: [-0.672, -1.435, 1.23]
+    lift_height_mm: 350   # TODO: placeholder, tune per surface height
+    policies: {}
 
   # ═══════════════════════════════════════════════════════════════════════════
   # CHARGER — optional, uncomment when apriltag_dock is set up

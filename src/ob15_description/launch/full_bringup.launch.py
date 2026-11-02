@@ -42,7 +42,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -51,12 +51,28 @@ def generate_launch_description():
     nav_bringup_launch = os.path.join(ob15_share, "launch", "nav_bringup.launch.py")
     arms_bringup_launch = os.path.join(ob15_share, "launch", "bringup.launch.py")
 
+    # When start_arms:=true, bringup.launch.py's joint_state_broadcaster already
+    # publishes real /joint_states for head_pan/head_tilt/arms/grippers -- nav_bringup's
+    # fallback joint_state_publisher (see robot_nav.launch.py) must stay off then, or the
+    # two would double-publish /joint_states. When start_arms:=false, nothing else
+    # provides those joint states, so the fallback is required to keep the TF chain from
+    # base_link out to head_camera/RealSense connected (see robot_nav.launch.py's
+    # publish_default_joint_states docstring for the full "unconnected TF trees" story).
+    publish_default_joint_states = PythonExpression(
+        ["'false' if '", LaunchConfiguration("start_arms"), "' == 'true' else 'true'"]
+    )
+
     nav_bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(nav_bringup_launch),
         launch_arguments={
             "use_mock_arm_hardware": LaunchConfiguration("use_mock_arm_hardware"),
             "use_mock_gripper_hardware": LaunchConfiguration("use_mock_gripper_hardware"),
             "finger_mesh_variant": LaunchConfiguration("finger_mesh_variant"),
+            "publish_default_joint_states": publish_default_joint_states,
+            # Real head feedback conflicts with bringup.launch.py's ros2_control the same way
+            # the default-joint-states fallback does (double /joint_states publishers) --
+            # same start_arms-derived condition applies.
+            "publish_real_head_joint_states": publish_default_joint_states,
             "imu_type": LaunchConfiguration("imu_type"),
             "lidar_port": LaunchConfiguration("lidar_port"),
             "use_realsense": LaunchConfiguration("use_realsense"),

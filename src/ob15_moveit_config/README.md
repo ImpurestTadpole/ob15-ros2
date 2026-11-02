@@ -15,6 +15,30 @@ edit these files further — nothing here is locked to being hand-edited.
 
 ## What's verified vs. what isn't
 
+**Verified on the Jetson 2026-09-28** (`moveit_live.launch.py use_rviz:=false`, isolated
+`ROS_DOMAIN_ID`): `move_group` loads the SRDF, KDL, OMPL and all three controllers;
+plan-only joint goals succeed for `head` and both arms in free space. Two fixes were needed:
+`ompl_planning.yaml` must use `planning_plugin:` (singular) on Humble — the plural
+`planning_plugins:` list is ignored and Humble silently fell back to CHOMP.
+
+**Real joint mapping (2026-09-28).** URDF zero = LeRobot's calibration mid-point, so
+`/joint_states` radians equal LeRobot degrees (offsets in `ob15_motors.yaml` /
+`ob15_head_feedback_motors.yaml`, read-only arm feedback via `readonly_ids`). The URDF
+mirrors the `joint_2`/`joint_4` axes between arms, LeRobot doesn't — so a "same" pose
+has opposite `joint_2`/`joint_4` signs on the two arms. Verified: arms physically rest
+folded at shoulder_lift ≈ −97° (LeRobot); only left `joint_2` direction −1 / right +1
+makes that real pose collision-free in MoveIt. Other joints' directions are still
+unverified (the rest pose is collision-free either way) — check visually in RViz.
+Joint limits in `ob15.xacro` now come from the calibrated range of motion (old ±90° on
+j2 was narrower than the hardware, so the real rest pose was out of bounds). With both
+fixes, both arms plan real-rest ↔ ready and back.
+
+Random-state sampling still shows many arm↔gantry contacts; those are likely real
+(folding an arm back into the column), so the collision matrix is left as is.
+
+**Blocked: `demo.launch.py` (mock execution)** — `ros-humble-controller-manager` is not
+installed on the Jetson (`sudo apt install ros-humble-ros2-control`).
+
 - **URDF validity**: confirmed via `check_urdf` and by loading in
   `robot_state_publisher` + RViz (`ob15_description/launch/display.launch.py`)
   — all 36 links, all meshes, and the full TF tree came up clean.
@@ -69,7 +93,34 @@ requests, but the arm physically cannot reach every orientation at every
 reachable position — expect IK failures near workspace edges. This mirrors
 `ob15.xacro`'s hardware reality, not a config bug.
 
-## Usage
+## Real robot: planning and execution
+
+```bash
+ros2 launch ob15_description nav_bringup.launch.py          # owns the servo buses
+ros2 launch ob15_moveit_config moveit_live.launch.py use_rviz:=false execute:=true
+```
+
+- `execute:=false` (default): plan-only; Execute fails without moving anything.
+- `execute:=true` starts `scripts/ob15_trajectory_controller.py`, which serves
+  `/left_arm_controller`, `/right_arm_controller`, `/head_controller`
+  (`FollowJointTrajectory`) by streaming 50 Hz targets to the `sts3215_node`
+  instances that already own each bus (`~/readonly_position_cmd` for arms,
+  `~/position_cmd` for the head). No second process opens a serial port.
+- Arm torque is enabled on the first trajectory via `<driver>/readonly_torque`, which
+  first sets Goal_Position to the present position (no snap). Arms stay torqued
+  (holding) afterwards; release with
+  `ros2 service call /sts3215_node/readonly_torque std_srvs/srv/SetBool "{data: false}"`
+  (left) or `/head_feedback_node/readonly_torque` (right).
+- Refuses trajectories whose start isn't within 0.08 rad of the real joints; holds on
+  cancel; succeeds only once the measured joints are within 0.05 rad of the goal.
+- Only while nav owns the buses: after the LeRobot bridge's `~/lerobot_mode true`
+  the drivers ignore commands.
+- Octomap: `use_octomap:=true` (default) needs `ros-humble-moveit-ros-perception`.
+
+Verified 2026-09-28: head plan+execute 5° and back succeeded (~1° steady-state error
+from the head servo's low P gain). Real arm motion not yet exercised.
+
+## Usage (sandbox)
 
 ```bash
 ros2 launch ob15_moveit_config demo.launch.py

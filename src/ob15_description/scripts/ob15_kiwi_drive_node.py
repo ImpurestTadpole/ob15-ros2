@@ -127,7 +127,6 @@ class OB15KiwiDriveNode(Node):
         # Joint names as reported by JointGroupVelocityController / joint_state_broadcaster
         # Joint names from sts3215_node / ob15.urdf (nav stack, not ros2_control).
         self._joint_names = ["wheel_1", "wheel_2", "wheel_3"]
-        self._joint_indices: dict[str, int] = {}
 
         # ── publishers ────────────────────────────────────────────────────────
         self._vel_pub  = self.create_publisher(
@@ -198,18 +197,19 @@ class OB15KiwiDriveNode(Node):
     def _joint_state_cb(self, msg: JointState) -> None:
         stamp = msg.header.stamp
 
-        if not self._joint_indices:
-            for i, name in enumerate(msg.name):
-                if name in self._joint_names:
-                    self._joint_indices[name] = i
-            if len(self._joint_indices) < 3:
-                return
-
+        # Look indices up per message: /joint_states has several publishers (wheel
+        # node, head feedback, joint_state_publisher, ...). Caching the first
+        # message's indices and applying them to every later message would read
+        # another publisher's joints as wheel speeds whenever it carries >=3
+        # velocities. Messages without all three wheels are simply not ours.
+        idx = {name: i for i, name in enumerate(msg.name) if name in self._joint_names}
+        if len(idx) < 3:
+            return
         try:
             omega = np.array([
-                msg.velocity[self._joint_indices["wheel_1"]],
-                msg.velocity[self._joint_indices["wheel_2"]],
-                msg.velocity[self._joint_indices["wheel_3"]],
+                msg.velocity[idx["wheel_1"]],
+                msg.velocity[idx["wheel_2"]],
+                msg.velocity[idx["wheel_3"]],
             ]) * self._dir
         except (IndexError, KeyError):
             return

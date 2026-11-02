@@ -33,8 +33,11 @@
  *   joint_offsets     double[]  []                per-joint zero offsets (rad)
  *   joint_directions  int[]     []                per-joint direction: 1 or -1
  *   operating_mode    string    "servo"           "servo" (position) or "wheel" (velocity / WriteSpe)
+ *   allow_mode_switch bool      false             let position/velocity_cmd rewrite EEPROM mode
+ *   cmd_timeout_sec   double    0.0               wheel mode: zero speeds if velocity_cmd stops (0 = off)
  */
 
+#include <algorithm>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -104,8 +107,31 @@ public:
     declare_parameter("joint_speeds",     std::vector<int64_t>{});
     declare_parameter("joint_accs",       std::vector<int64_t>{});
     declare_parameter("joint_offsets",    std::vector<double>{});
+    // Read-only motors: other servos sharing this bus (e.g. an arm driven by LeRobot)
+    // whose positions we only report. Never InitMotor'd, torqued, commanded, or
+    // de-torqued on shutdown -- only ReadPos. Published on ~/readonly_joint_states.
+    declare_parameter("readonly_ids",         std::vector<int64_t>{});
+    declare_parameter("readonly_joint_names", std::vector<std::string>{});
+    declare_parameter("readonly_directions",  std::vector<int64_t>{});
+    declare_parameter("readonly_offsets",     std::vector<double>{});
+    declare_parameter("readonly_hz",          10.0);
+    // Opt-in commanding of the read-only group (MoveIt trajectory execution). Stays
+    // read-only until ~/readonly_torque true: that first sets Goal_Position to the
+    // present position (so the arm can't snap to a stale goal register) and only then
+    // enables torque. Speed-capped: raw steps/s (4096 steps = 1 rev), 1500 ~ 130 deg/s.
+    declare_parameter("readonly_max_speed",   1500);
+    declare_parameter("readonly_acc",         50);
     declare_parameter("joint_directions", std::vector<int64_t>{});
     declare_parameter("operating_mode",   "servo");
+    // A velocity_cmd to a servo-mode node (or position_cmd to a wheel-mode node) used
+    // to silently rewrite every motor's EEPROM Operating_Mode -- e.g. a stray message
+    // to head_feedback_node would turn the head into a continuous-rotation wheel.
+    // Now such commands are rejected unless this is true.
+    declare_parameter("allow_mode_switch", false);
+    // Wheel-mode watchdog: if no velocity_cmd arrives for this long, command zero speed
+    // (covers the kinematics node crashing mid-motion). 0 = off (keyboard teleop sends
+    // one message per keypress and relies on the speed latching).
+    declare_parameter("cmd_timeout_sec",  0.0);
 
     port_          = get_parameter("port").as_string();
     baud_rate_     = static_cast<int>(get_parameter("baud_rate").as_int());
@@ -149,10 +175,36 @@ public:
     for (size_t i = 0; i < n_motors_ && i < dir_p.size(); ++i)
       joint_directions_[i] = (dir_p[i] >= 0) ? 1 : -1;
 
+    auto ro_ids = get_parameter("readonly_ids").as_integer_array();
+    ro_names_   = get_parameter("readonly_joint_names").as_string_array();
+    auto ro_dir = get_parameter("readonly_directions").as_integer_array();
+    auto ro_ofs = get_parameter("readonly_offsets").as_double_array();
+    if (ro_names_.size() != ro_ids.size()) {
+      throw std::runtime_error("readonly_joint_names must match readonly_ids in length");
+    }
+    for (size_t i = 0; i < ro_ids.size(); ++i) {
+      auto id = static_cast<uint8_t>(ro_ids[i]);
+      if (std::find(motor_ids_.begin(), motor_ids_.end(), id) != motor_ids_.end()) {
+        throw std::runtime_error("readonly id " + std::to_string(id) + " is also in motor_ids");
+      }
+      ro_ids_.push_back(id);
+      ro_dirs_.push_back(i < ro_dir.size() && ro_dir[i] < 0 ? -1 : 1);
+      ro_offs_.push_back(i < ro_ofs.size() ? ro_ofs[i] : 0.0);
+    }
+    ro_pos_.assign(ro_ids_.size(), 0.0);
+    ro_max_speed_ = clampSpeedRaw(static_cast<int>(get_parameter("readonly_max_speed").as_int()));
+    if (ro_max_speed_ == 0) {  // STS reads speed 0 as "maximum speed" -- never for an arm
+      RCLCPP_WARN(get_logger(), "readonly_max_speed 0 means full speed on STS; using 1500");
+      ro_max_speed_ = 1500;
+    }
+    ro_acc_       = clampAccRaw(static_cast<int>(get_parameter("readonly_acc").as_int()));
+
     // ── open bus ─────────────────────────────────────────────────────────────
     if (!servo_.begin(baud_rate_, port_.c_str())) {
-      RCLCPP_FATAL(get_logger(), "Cannot open %s at %d baud",
-                   port_.c_str(), baud_rate_);
+      RCLCPP_FATAL(get_logger(), "Cannot open %s at %d baud -- if the error above is "
+                   "\"Device or resource busy\" or \"already locked\", another process "
+                   "owns this bus (a second nav_bringup, or LeRobot). Find it with: fuser -v %s",
+                   port_.c_str(), baud_rate_, port_.c_str());
       throw std::runtime_error("Cannot open servo port");
     }
     RCLCPP_INFO(get_logger(), "Opened %s @ %d baud, %zu motor(s)",
@@ -166,15 +218,16 @@ public:
     RCLCPP_INFO(get_logger(), "operating_mode=%s → InitMotor mode %u",
                 op_mode.c_str(), boot_mode);
 
+    boot_mode_ = boot_mode;  // initMotorLocked's WriteSpe uses default_acc_, already set
     for (auto id : motor_ids_) {
-      int ret = servo_.InitMotor(id, boot_mode, 1);
-      if (ret == 0) RCLCPP_WARN(get_logger(), "InitMotor failed for ID %d", id);
-      else          RCLCPP_INFO(get_logger(), "Motor ID %d OK", id);
+      if (initMotorLocked(id, boot_mode)) RCLCPP_INFO(get_logger(), "Motor ID %d OK", id);
+      else RCLCPP_ERROR(get_logger(), "InitMotor failed for ID %d after retries", id);
     }
-    if (boot_mode == SMS_STS_MODE_WHEEL_CLOSED) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    }
-    hw_wheel_mode_                 = (boot_mode == SMS_STS_MODE_WHEEL_CLOSED);
+    hw_wheel_mode_ = (boot_mode == SMS_STS_MODE_WHEEL_CLOSED);
+
+    allow_mode_switch_ = get_parameter("allow_mode_switch").as_bool();
+    cmd_timeout_sec_   = get_parameter("cmd_timeout_sec").as_double();
+    feedback_fail_.assign(n_motors_, 0);
 
     // ── publishers ───────────────────────────────────────────────────────────
     js_pub_ = create_publisher<sensor_msgs::msg::JointState>("~/joint_states", 10);
@@ -215,6 +268,18 @@ public:
         res->message = req->data ? "Torque enabled" : "Torque disabled";
       });
 
+    // Hands the serial port to another process (LeRobot's ob15_host / pre-position
+    // runner) and takes it back. false: zero wheel speeds, close the port (torque is
+    // left as-is so the head/arms keep holding), keep publishing last-known joint
+    // states so TF stays connected. true: reopen + InitMotor. Two processes on one
+    // Feetech bus corrupt each other's packets, so nothing else may open this port
+    // until this returns success for false.
+    enable_bus_srv_ = create_service<std_srvs::srv::SetBool>(
+      "~/enable_bus",
+      [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
+                   std_srvs::srv::SetBool::Response::SharedPtr res)
+      { enableBusCb(req->data, res); });
+
     // ── diagnostics ──────────────────────────────────────────────────────────
     diag_updater_.setHardwareID("STS3215-bus@" + port_);
     for (size_t i = 0; i < n_motors_; ++i) {
@@ -229,6 +294,22 @@ public:
     auto fb_ms   = std::chrono::milliseconds(static_cast<int>(1000.0 / feedback_hz_));
     auto diag_ms = std::chrono::milliseconds(static_cast<int>(1000.0 / diag_hz_));
     feedback_timer_ = create_wall_timer(fb_ms,   [this](){ publishFeedback(); });
+    if (!ro_ids_.empty()) {
+      ro_pub_ = create_publisher<sensor_msgs::msg::JointState>("~/readonly_joint_states", 10);
+      auto ro_ms = std::chrono::milliseconds(
+        static_cast<int>(1000.0 / get_parameter("readonly_hz").as_double()));
+      ro_timer_ = create_wall_timer(ro_ms, [this](){ publishReadonly(); });
+      ro_torque_srv_ = create_service<std_srvs::srv::SetBool>(
+        "~/readonly_torque",
+        [this](const std_srvs::srv::SetBool::Request::SharedPtr req,
+                     std_srvs::srv::SetBool::Response::SharedPtr res)
+        { readonlyTorqueCb(req->data, res); });
+      ro_cmd_sub_ = create_subscription<std_msgs::msg::Float32MultiArray>(
+        "~/readonly_position_cmd", 10,
+        [this](std_msgs::msg::Float32MultiArray::SharedPtr m){ readonlyPositionCb(m); });
+      RCLCPP_INFO(get_logger(), "%zu read-only motor(s) reported on ~/readonly_joint_states",
+                  ro_ids_.size());
+    }
     diag_timer_     = create_wall_timer(diag_ms, [this](){ diag_updater_.force_update(); });
 
     RCLCPP_INFO(get_logger(),
@@ -238,6 +319,8 @@ public:
 
   ~Sts3215Node()
   {
+    std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (!bus_enabled_) return;  // released to another process -- not ours to touch
     for (auto id : motor_ids_) servo_.EnableTorque(id, 0);
     servo_.end();
     RCLCPP_INFO(get_logger(), "Servo bus closed.");
@@ -258,47 +341,97 @@ private:
     return joint_directions_[i] * (raw * RAW_TO_RAD - joint_offsets_[i]);
   }
 
+  /**
+   * Call with servo_mutex_ held (or before any timer/callback exists).
+   * Puts one motor in `mode` with torque on. Retries, because a single dropped
+   * packet at boot used to leave a wheel dead until the next mode switch.
+   * Operating_Mode lives in EEPROM: only rewrite it when it actually differs, so a
+   * restart doesn't burn an EEPROM write cycle per motor. In wheel mode the goal
+   * speed is zeroed BEFORE torque-on -- a stale GOAL_SPEED left by LeRobot (or a
+   * crash) would otherwise start the wheel spinning the moment torque engages.
+   */
+  bool initMotorLocked(uint8_t id, uint8_t mode, int attempts = 3)
+  {
+    for (int a = 1; a <= attempts; ++a) {
+      int cur = servo_.readByte(id, SMS_STS_MODE);
+      bool ok;
+      if (cur == mode) {
+        if (mode != SMS_STS_MODE_SERVO) servo_.WriteSpe(id, 0, clampAccRaw(default_acc_));
+        ok = servo_.EnableTorque(id, 1) != 0;
+      } else {
+        ok = servo_.InitMotor(id, mode, 0) != 0;
+        if (ok && mode != SMS_STS_MODE_SERVO) {
+          // STS/SMS needs a short settle time after a mode switch before GOAL_SPEED
+          // works (see SCServo_Linux/examples/SMS_STS/WriteSpe/WriteSpe.cpp).
+          std::this_thread::sleep_for(std::chrono::milliseconds(120));
+          servo_.WriteSpe(id, 0, clampAccRaw(default_acc_));
+        }
+        ok = ok && servo_.EnableTorque(id, 1) != 0;
+      }
+      if (ok) return true;
+      RCLCPP_WARN(get_logger(), "init ID %u (mode %u) attempt %d/%d failed",
+                  id, mode, a, attempts);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+  }
+
   void setTorque(bool enable)
   {
+    std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (!bus_enabled_) {
+      RCLCPP_WARN(get_logger(), "torque_enable ignored: bus released");
+      return;
+    }
     uint8_t en = enable ? 1 : 0;
     for (auto id : motor_ids_) servo_.EnableTorque(id, en);
     RCLCPP_INFO(get_logger(), "Torque %s", enable ? "ENABLED" : "DISABLED");
   }
 
-  /** Call with servo_mutex_ held. STS ignores WriteSpe while in servo mode. */
-  void ensureWheelModeLocked()
+  /** Call with servo_mutex_ held. STS ignores WriteSpe while in servo mode.
+   *  Returns false (command must be dropped) if a switch is needed but not allowed. */
+  bool ensureWheelModeLocked()
   {
     if (hw_wheel_mode_) {
-      return;
+      return true;
     }
-    RCLCPP_WARN(get_logger(),
-      "velocity_cmd: switching all motors to wheel mode (InitMotor). "
-      "Set operating_mode:=wheel in YAML to boot in wheel mode and skip this.");
+    if (!allow_mode_switch_) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "velocity_cmd ignored: motors are in servo mode (operating_mode:=wheel, "
+        "or allow_mode_switch:=true to let this rewrite their EEPROM mode)");
+      return false;
+    }
+    RCLCPP_WARN(get_logger(), "velocity_cmd: switching all motors to wheel mode (InitMotor)");
     for (auto id : motor_ids_) {
-      if (servo_.InitMotor(id, SMS_STS_MODE_WHEEL_CLOSED, 1) == 0) {
+      if (!initMotorLocked(id, SMS_STS_MODE_WHEEL_CLOSED)) {
         RCLCPP_WARN(get_logger(), "InitMotor(wheel) failed for ID %u", id);
       }
     }
-    // STS/SMS needs a short settle time after mode switch before GOAL_SPEED works
-    // (see SCServo_Linux/examples/SMS_STS/WriteSpe/WriteSpe.cpp).
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
     hw_wheel_mode_ = true;
+    return true;
   }
 
   /** Call with servo_mutex_ held. Position commands need servo mode. */
-  void ensureServoModeLocked()
+  bool ensureServoModeLocked()
   {
     if (!hw_wheel_mode_) {
-      return;
+      return true;
+    }
+    if (!allow_mode_switch_) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "position_cmd ignored: motors are in wheel mode (operating_mode:=servo, "
+        "or allow_mode_switch:=true to let this rewrite their EEPROM mode)");
+      return false;
     }
     RCLCPP_INFO(get_logger(),
       "position_cmd: switching all motors to servo mode (InitMotor)");
     for (auto id : motor_ids_) {
-      if (servo_.InitMotor(id, SMS_STS_MODE_SERVO, 1) == 0) {
+      if (!initMotorLocked(id, SMS_STS_MODE_SERVO)) {
         RCLCPP_WARN(get_logger(), "InitMotor(servo) failed for ID %u", id);
       }
     }
     hw_wheel_mode_ = false;
+    return true;
   }
 
   // ── Feedback ─────────────────────────────────────────────────────────────
@@ -312,8 +445,21 @@ private:
     msg.effort.resize(n_motors_, 0.0);
 
     std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (!bus_enabled_) {
+      // Last-known positions, so robot_state_publisher keeps the TF subtree connected
+      // while another process owns the bus.
+      msg.position = joint_pos_;
+      js_pub_->publish(msg);
+      return;
+    }
+    checkCmdTimeoutLocked();
     for (size_t i = 0; i < n_motors_; ++i) {
-      if (servo_.FeedBack(motor_ids_[i]) != -1) {
+      // SMS_STS::FeedBack returns 1 on success and 0 on failure (NOT -1). The old
+      // `!= -1` test was always true, so a dropped read decoded the PREVIOUS motor's
+      // cached Mem[] as this motor -- e.g. wheel_2 reporting wheel_1's speed, which
+      // kiwi odometry then integrated as real motion.
+      if (servo_.FeedBack(motor_ids_[i]) == 1) {
+        feedback_fail_[i] = 0;
         int rp = servo_.ReadPos(-1);
         int rv = servo_.ReadSpeed(-1);
         int rl = servo_.ReadLoad(-1);
@@ -329,11 +475,122 @@ private:
         if (vo != -1) motor_voltage_[i] = vo * 0.1;
         if (te != -1) motor_temp_[i]    = static_cast<double>(te);
       } else {
+        // Hold last-known values instead of publishing 0.0: a zero position jerks the
+        // TF, a zero velocity is a false "stopped" to odometry. After a few misses in
+        // a row the motor is treated as gone and its velocity/effort drop to 0 so a
+        // stale speed isn't integrated forever.
+        ++feedback_fail_[i];
+        if (feedback_fail_[i] > FEEDBACK_STALE_MISSES) {
+          joint_vel_[i] = 0.0;
+          joint_eff_[i] = 0.0;
+        }
+        msg.position[i] = joint_pos_[i];
+        msg.velocity[i] = joint_vel_[i];
+        msg.effort[i]   = joint_eff_[i];
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-          "FeedBack failed for ID %d", motor_ids_[i]);
+          "FeedBack failed for ID %d (%d in a row)", motor_ids_[i], feedback_fail_[i]);
       }
     }
     js_pub_->publish(msg);
+  }
+
+  /** Call with servo_mutex_ held and bus enabled. */
+  void checkCmdTimeoutLocked()
+  {
+    if (cmd_timeout_sec_ <= 0.0 || !hw_wheel_mode_ || !vel_nonzero_) return;
+    double age = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - last_vel_cmd_).count();
+    if (age < cmd_timeout_sec_) return;
+    std::vector<uint8_t> ids(motor_ids_);
+    std::vector<int16_t> spd(n_motors_, 0);
+    std::vector<uint8_t> acc(n_motors_, clampAccRaw(default_acc_));
+    servo_.SyncWriteSpe(ids.data(), static_cast<uint8_t>(n_motors_), spd.data(), acc.data());
+    vel_nonzero_ = false;
+    RCLCPP_WARN(get_logger(), "velocity_cmd timeout (%.2f s > %.2f s): wheels stopped",
+                age, cmd_timeout_sec_);
+  }
+
+  void publishReadonly()
+  {
+    auto msg = sensor_msgs::msg::JointState();
+    msg.header.stamp = now();
+    msg.name = ro_names_;
+    std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (bus_enabled_) {
+      for (size_t i = 0; i < ro_ids_.size(); ++i) {
+        int raw = servo_.ReadPos(ro_ids_[i]);
+        if (raw != -1) ro_pos_[i] = ro_dirs_[i] * (raw * RAW_TO_RAD - ro_offs_[i]);
+      }
+    }  // released: republish last-known positions so TF stays connected
+    msg.position = ro_pos_;
+    ro_pub_->publish(msg);
+  }
+
+  int roToRaw(size_t i, double rad) const
+  {
+    // inverse of publishReadonly: rad = dir*(raw*RAW_TO_RAD - off), dir is +/-1
+    return clampRaw(static_cast<int>(std::lround((ro_dirs_[i] * rad + ro_offs_[i]) * RAD_TO_RAW)));
+  }
+
+  void readonlyTorqueCb(bool enable, std_srvs::srv::SetBool::Response::SharedPtr res)
+  {
+    std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (!bus_enabled_) {
+      res->success = false;
+      res->message = "Bus released -- call ~/enable_bus true first";
+      return;
+    }
+    if (!enable) {
+      for (auto id : ro_ids_) servo_.EnableTorque(id, 0);
+      ro_torque_ = false;
+      res->success = true;
+      res->message = "read-only group torque OFF";
+      RCLCPP_INFO(get_logger(), "%s", res->message.c_str());
+      return;
+    }
+    // Hold where it is before powering: Goal_Position := Present_Position.
+    std::vector<uint8_t> ids(ro_ids_);
+    std::vector<int16_t> pos(ro_ids_.size());
+    std::vector<uint16_t> spd(ro_ids_.size(), ro_max_speed_);
+    std::vector<uint8_t> acc(ro_ids_.size(), ro_acc_);
+    for (size_t i = 0; i < ro_ids_.size(); ++i) {
+      int raw = servo_.ReadPos(ro_ids_[i]);
+      if (raw == -1) {
+        res->success = false;
+        res->message = "Could not read ID " + std::to_string(ro_ids_[i]) + " -- torque left off";
+        return;
+      }
+      pos[i] = static_cast<int16_t>(raw);
+    }
+    servo_.SyncWritePosEx(ids.data(), static_cast<uint8_t>(ids.size()),
+                          pos.data(), spd.data(), acc.data());
+    for (auto id : ro_ids_) servo_.EnableTorque(id, 1);
+    ro_torque_ = true;
+    res->success = true;
+    res->message = "read-only group torque ON, holding present position";
+    RCLCPP_INFO(get_logger(), "%s", res->message.c_str());
+  }
+
+  void readonlyPositionCb(const std_msgs::msg::Float32MultiArray::SharedPtr msg)
+  {
+    if (msg->data.size() != ro_ids_.size()) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "readonly_position_cmd needs %zu values, got %zu", ro_ids_.size(), msg->data.size());
+      return;
+    }
+    std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (!bus_enabled_ || !ro_torque_) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "readonly_position_cmd ignored: %s", bus_enabled_ ? "torque off (~/readonly_torque true first)" : "bus released");
+      return;
+    }
+    size_t n = ro_ids_.size();
+    std::vector<uint8_t> ids(ro_ids_);
+    std::vector<int16_t> pos(n);
+    std::vector<uint16_t> spd(n, ro_max_speed_);
+    std::vector<uint8_t> acc(n, ro_acc_);
+    for (size_t i = 0; i < n; ++i) pos[i] = static_cast<int16_t>(roToRaw(i, msg->data[i]));
+    servo_.SyncWritePosEx(ids.data(), static_cast<uint8_t>(n), pos.data(), spd.data(), acc.data());
   }
 
   // ── Diagnostics ──────────────────────────────────────────────────────────
@@ -347,7 +604,11 @@ private:
     stat.add("Load (norm)",     l);
     stat.add("Position (rad)",  joint_pos_[i]);
 
-    if (v < VOLTAGE_ERROR || t > TEMP_ERROR || l > LOAD_ERROR) {
+    stat.add("Consecutive read failures", feedback_fail_[i]);
+
+    if (feedback_fail_[i] > FEEDBACK_STALE_MISSES) {
+      stat.summary(diagnostic_msgs::msg::DiagnosticStatus::ERROR, "NO RESPONSE");
+    } else if (v < VOLTAGE_ERROR || t > TEMP_ERROR || l > LOAD_ERROR) {
       stat.summary(diagnostic_msgs::msg::DiagnosticStatus::ERROR,
         t > TEMP_ERROR    ? "OVERTEMP"     :
         v < VOLTAGE_ERROR ? "UNDERVOLTAGE" : "OVERLOAD");
@@ -379,7 +640,7 @@ private:
     }
 
     std::lock_guard<std::mutex> lock(servo_mutex_);
-    ensureServoModeLocked();
+    if (!bus_enabled_ || !ensureServoModeLocked()) return;
     if (n == 1)
       servo_.WritePosEx(ids[0], pos[0], spd[0], acc[0]);
     else
@@ -409,7 +670,9 @@ private:
     }
 
     std::lock_guard<std::mutex> lock(servo_mutex_);
-    ensureWheelModeLocked();
+    if (!bus_enabled_ || !ensureWheelModeLocked()) return;
+    last_vel_cmd_ = std::chrono::steady_clock::now();
+    vel_nonzero_  = std::any_of(spd.begin(), spd.end(), [](int16_t s){ return s != 0; });
     if (n == 1) {
       if (servo_.WriteSpe(ids[0], spd[0], acc[0]) == 0) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 500,
@@ -434,6 +697,11 @@ private:
       found = true;
 
       std::lock_guard<std::mutex> lock(servo_mutex_);
+      if (!bus_enabled_) {
+        res->success = false;
+        res->message = "Bus released -- call ~/enable_bus true first";
+        return;
+      }
       int raw = servo_.ReadPos(motor_ids_[i]);
       if (raw == -1) {
         res->success = false;
@@ -461,8 +729,13 @@ private:
     const sts3215_control::srv::ScanBus::Request::SharedPtr,
           sts3215_control::srv::ScanBus::Response::SharedPtr res)
   {
-    RCLCPP_INFO(get_logger(), "Bus scan started (IDs 1-253)…");
     std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (!bus_enabled_) {
+      res->success = false;
+      res->message = "Bus released -- call ~/enable_bus true first";
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "Bus scan started (IDs 1-253)…");
 
     for (int id = 1; id <= 253; ++id) {
       if (servo_.Ping(static_cast<uint8_t>(id)) != -1) {
@@ -483,6 +756,56 @@ private:
       : "No motors found – check wiring and power";
   }
 
+  // ── Service: EnableBus ───────────────────────────────────────────────────
+  void enableBusCb(bool enable, std_srvs::srv::SetBool::Response::SharedPtr res)
+  {
+    std::lock_guard<std::mutex> lock(servo_mutex_);
+    if (enable == bus_enabled_) {
+      res->success = true;
+      res->message = enable ? "Bus already held" : "Bus already released";
+      return;
+    }
+
+    if (!enable) {
+      if (hw_wheel_mode_) {
+        for (auto id : motor_ids_) servo_.WriteSpe(id, 0, clampAccRaw(default_acc_));
+      }
+      servo_.end();
+      bus_enabled_ = false;
+      RCLCPP_INFO(get_logger(), "Bus %s released to another process", port_.c_str());
+      res->success = true;
+      res->message = "Released " + port_;
+      return;
+    }
+
+    if (!servo_.begin(baud_rate_, port_.c_str())) {
+      res->success = false;
+      res->message = "Cannot reopen " + port_ + " (still held by another process? fuser -v " + port_ + ")";
+      RCLCPP_ERROR(get_logger(), "%s", res->message.c_str());
+      return;
+    }
+    int failed = 0;
+    for (auto id : motor_ids_) {
+      if (!initMotorLocked(id, boot_mode_)) {
+        RCLCPP_WARN(get_logger(), "InitMotor failed for ID %d on reacquire", id);
+        ++failed;
+      }
+    }
+    hw_wheel_mode_ = (boot_mode_ == SMS_STS_MODE_WHEEL_CLOSED);
+    vel_nonzero_ = false;  // initMotorLocked zeroed the wheels
+    std::fill(feedback_fail_.begin(), feedback_fail_.end(), 0);
+    bus_enabled_ = true;
+    // Whatever held the bus (LeRobot) may have changed torque/goals on the read-only
+    // group -- require an explicit ~/readonly_torque true before commanding it again.
+    ro_torque_ = false;
+    RCLCPP_INFO(get_logger(), "Bus %s reacquired", port_.c_str());
+    // Still success on InitMotor failures: the port is ours again, and velocityCb /
+    // positionCb re-run InitMotor on the next command (same fallback as boot).
+    res->success = true;
+    res->message = "Reacquired " + port_ +
+      (failed ? " (" + std::to_string(failed) + " InitMotor failure(s), will retry on first command)" : "");
+  }
+
   // ── Members ──────────────────────────────────────────────────────────────
   SMS_STS    servo_;
   std::mutex servo_mutex_;
@@ -498,6 +821,28 @@ private:
   std::vector<double>      joint_offsets_;
 
   bool hw_wheel_mode_{false};
+  bool bus_enabled_{true};  // guarded by servo_mutex_
+  bool allow_mode_switch_{false};
+
+  static constexpr int FEEDBACK_STALE_MISSES = 5;  // 100 ms at 50 Hz
+  std::vector<int> feedback_fail_;                 // consecutive FeedBack misses per motor
+
+  double cmd_timeout_sec_{0.0};
+  std::chrono::steady_clock::time_point last_vel_cmd_{};  // guarded by servo_mutex_
+  bool vel_nonzero_{false};                               // guarded by servo_mutex_
+
+  std::vector<uint8_t>     ro_ids_;
+  std::vector<std::string> ro_names_;
+  std::vector<int>         ro_dirs_;
+  std::vector<double>      ro_offs_, ro_pos_;
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr ro_pub_;
+  rclcpp::TimerBase::SharedPtr                               ro_timer_;
+  bool     ro_torque_{false};  // guarded by servo_mutex_
+  uint16_t ro_max_speed_{1500};
+  uint8_t  ro_acc_{50};
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr                ro_torque_srv_;
+  rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr ro_cmd_sub_;
+  uint8_t boot_mode_{SMS_STS_MODE_SERVO};
 
   std::vector<double> joint_pos_, joint_vel_, joint_eff_;
   std::vector<double> motor_voltage_, motor_temp_;
@@ -507,7 +852,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr                  torque_sub_;
   rclcpp::Service<sts3215_control::srv::SetZeroOffset>::SharedPtr       zero_srv_;
   rclcpp::Service<sts3215_control::srv::ScanBus>::SharedPtr             scan_srv_;
-  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr                    torque_srv_;
+  rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr                    torque_srv_, enable_bus_srv_;
   rclcpp::TimerBase::SharedPtr                                          feedback_timer_, diag_timer_;
   diagnostic_updater::Updater                                           diag_updater_;
 };

@@ -107,6 +107,60 @@ def _build_robot_nodes(context, *args, **kwargs):
             ),
         )
 
+    publish_default_js = (
+        LaunchConfiguration("publish_default_joint_states").perform(context).strip().lower()
+        in ("true", "1", "yes")
+    )
+    publish_real_head_js = (
+        LaunchConfiguration("publish_real_head_joint_states").perform(context).strip().lower()
+        in ("true", "1", "yes")
+    )
+    # Real-feedback nodes publish on their own topic and joint_state_publisher merges
+    # them (source_list) into the single /joint_states stream. If both published
+    # head_pan/head_tilt on /joint_states directly, robot_state_publisher would take
+    # whichever arrived last and the head TF would flicker between the real angle
+    # and the fallback's 0.0.
+    head_js_topic = "/head_feedback/joint_states"
+    # Read-only arm positions (readonly_ids in the motors yamls): the wheel node reports
+    # the left arm (shares ttyACM0), head_feedback_node the right arm (ttyACM1).
+    left_arm_js_topic = "/arm_feedback/left/joint_states"
+    right_arm_js_topic = "/arm_feedback/right/joint_states"
+    if publish_default_js:
+        sources = [left_arm_js_topic]
+        if publish_real_head_js:
+            sources += [head_js_topic, right_arm_js_topic]
+        nodes.append(
+            Node(
+                package="joint_state_publisher",
+                executable="joint_state_publisher",
+                name="joint_state_publisher",
+                output="screen",
+                parameters=[{
+                    "robot_description": ParameterValue(robot_description, value_type=str),
+                    "source_list": sources,
+                    "rate": 20,  # match head_feedback_node's feedback_hz
+                }],
+            )
+        )
+
+    if publish_real_head_js:
+        head_feedback_config = os.path.join(
+            ob15_share, "config", "ob15_head_feedback_motors.yaml"
+        )
+        nodes.append(
+            Node(
+                package="sts3215_control",
+                executable="sts3215_node",
+                name="head_feedback_node",
+                output="screen",
+                parameters=[head_feedback_config],
+                remappings=[
+                    ("~/joint_states", head_js_topic if publish_default_js else "/joint_states"),
+                    ("~/readonly_joint_states", right_arm_js_topic),
+                ],
+            )
+        )
+
     nodes.extend(
         [
             Node(
@@ -124,7 +178,10 @@ def _build_robot_nodes(context, *args, **kwargs):
                 name="sts3215_node",
                 output="screen",
                 parameters=[motors_config],
-                remappings=[("~/joint_states", "/joint_states")],
+                remappings=[
+                    ("~/joint_states", "/joint_states"),
+                    ("~/readonly_joint_states", left_arm_js_topic),
+                ],
             ),
             Node(
                 package="ob15_description",
@@ -150,14 +207,15 @@ def _build_robot_nodes(context, *args, **kwargs):
                         ),
                         "port_baudrate": 230400,
                         "laser_scan_dir": laser_scan_dir_bool,
-                        # Dead zone: the robot's own chassis blocks roughly
-                        # the rear 170 degrees of the LD06's view (measured
-                        # on hardware -- forward/0deg is the direction arrow,
-                        # blocked arc is centered on the rear at 180deg,
-                        # including the narrow gaps beside the rear bracing
-                        # since those aren't reliably clear either). Masked
-                        # returns read as "no obstacle" there rather than
-                        # phantom hits off the robot's own body.
+                        # Front-180-degree field of view: mask the rear half
+                        # [90, 270] deg (driver's raw angle, 0deg = the LD06's
+                        # forward arrow, symmetric so scan direction doesn't
+                        # matter). The chassis blocks roughly the rear 170deg
+                        # anyway (centered on 180deg, plus the unreliable gaps
+                        # beside the rear bracing), so only the front half is
+                        # trusted. Masked beams are NaN: they neither mark nor
+                        # clear costmap cells, so obstacles behind the robot are
+                        # only known from when it last faced them.
                         "enable_angle_crop_func": LaunchConfiguration("lidar_enable_angle_crop"),
                         "angle_crop_min": ParameterValue(
                             LaunchConfiguration("lidar_angle_crop_min"), value_type=float
@@ -222,6 +280,12 @@ def _build_realsense_nodes(context, *args, **kwargs):
 
     ob15_share = get_package_share_directory("ob15_description")
     serial = LaunchConfiguration("realsense_serial").perform(context).strip()
+    # Colour-to-depth alignment only matters for RTAB-Map (aligned_depth_to_color). It's a
+    # per-frame reprojection on the Jetson CPU, so it's off unless asked for --
+    # nav_bringup.launch.py turns it on with use_rtabmap:=true.
+    align = LaunchConfiguration("realsense_align_depth").perform(context).strip().lower() in (
+        "true", "1", "yes",
+    )
     pc_raw = LaunchConfiguration("realsense_pointcloud").perform(context).strip().lower()
     pc_en = "false" if pc_raw in ("false", "0", "no") else "true"
     cfg_name = "realsense_pc_on.yaml" if pc_en == "true" else "realsense_pc_off.yaml"
@@ -244,6 +308,11 @@ def _build_realsense_nodes(context, *args, **kwargs):
         "unite_imu_method:=1",
         "depth_module.depth_profile:=424x240x15",
         "rgb_camera.color_profile:=424x240x15",
+        # Set explicitly (not via config_file) -- config_file alone wasn't producing
+        # /camera/camera/aligned_depth_to_color/image_raw when RTAB-Map needed it.
+        # pointcloud.enable works reliably as an explicit CLI arg (rs_launch.py's
+        # whitelist), so align_depth.enable gets the same treatment.
+        f"align_depth.enable:={'true' if align else 'false'}",
         f"pointcloud.enable:={pc_en}",
         f"config_file:={config_path}",
         "publish_tf:=true",
@@ -262,9 +331,20 @@ def _build_realsense_nodes(context, *args, **kwargs):
             package="tf2_ros",
             executable="static_transform_publisher",
             name="realsense_link_to_camera_link",
+            # FIXED: --frame-id was "realsense_Link", a name that appears nowhere in
+            # ob15.xacro -- it had no parent of its own, so this transform's whole
+            # subtree (camera_link and everything realsense2_camera_node publishes
+            # under it, including camera_color_optical_frame) was a second, disconnected
+            # TF root. RTAB-Map's "getTransform base_link -> camera_color_optical_frame
+            # ... two or more unconnected trees" error was this exact break (confirmed by
+            # bisecting with tf2_echo: base_link->head_camera worked, head_camera->
+            # realsense_Link did not). head_camera is the real URDF link (child of
+            # head_tilt, see head_camera_joint) that "realsense_Link" was presumably
+            # meant to alias -- using it directly connects the RealSense's tree to the
+            # robot's actual kinematic chain instead of a free-floating placeholder name.
             arguments=[
                 "--frame-id",
-                "realsense_Link",
+                "head_camera",
                 "--child-frame-id",
                 "camera_link",
                 "--x",
@@ -331,6 +411,39 @@ def generate_launch_description():
             DeclareLaunchArgument("motors_config", default_value=default_motors),
             DeclareLaunchArgument("kinematics_config", default_value=default_kin),
             DeclareLaunchArgument(
+                "publish_default_joint_states",
+                default_value="true",
+                description="Start a plain joint_state_publisher (default/zero values, no "
+                "hardware feedback) for the non-fixed head_pan/head_tilt/arm/gripper joints "
+                "-- required for robot_state_publisher to complete the TF chain from "
+                "base_link out to head_camera/RealSense when arms/head ros2_control "
+                "(bringup.launch.py) is NOT also running, otherwise those joints have no "
+                "/joint_states source and robot_state_publisher silently stops publishing "
+                "TF past head_pan, leaving the camera's TF tree disconnected from base_link "
+                "(RTAB-Map's 'two or more unconnected trees' error is this exact symptom). "
+                "Set false when bringup.launch.py IS running (full_bringup.launch.py does "
+                "this automatically) -- its real joint_state_broadcaster would otherwise "
+                "double-publish /joint_states alongside this one.",
+            ),
+            DeclareLaunchArgument(
+                "publish_real_head_joint_states",
+                default_value="true",
+                description="Start a second sts3215_node instance (config/"
+                "ob15_head_feedback_motors.yaml) reading the REAL head_pan/head_tilt servo "
+                "positions on /dev/ttyACM1 (IDs 7-8) and publishing them to /joint_states, "
+                "instead of relying on publish_default_joint_states' static 0.0 for those two "
+                "joints. Fixes TF assuming the head is centered when it might physically be "
+                "pointed somewhere else -- Nav2/RTAB-Map would otherwise register the camera's "
+                "obstacles at the wrong position/orientation. Also engages torque on the head "
+                "(InitMotor's default), holding it at its current position rather than letting "
+                "it drift while driving. Same false-when-bringup.launch.py-is-running rule as "
+                "publish_default_joint_states applies (full_bringup.launch.py handles this "
+                "automatically); additionally MUST be false if LeRobot's ob15_host is also "
+                "holding this same port -- two processes on one Feetech bus will corrupt each "
+                "other's reads/writes (see ARCHITECTURE.md section 1 on this workspace's "
+                "existing Nav2/LeRobot mutual-exclusion convention).",
+            ),
+            DeclareLaunchArgument(
                 "publish_kiwi_tf",
                 default_value="true",
                 description="Forced false when imu_type is not none (EKF owns odom→base_link).",
@@ -373,9 +486,31 @@ def generate_launch_description():
                 description="LD06 serial (ttyTHS1=Jetson UART; ttyUSB0=USB adapter)",
             ),
             DeclareLaunchArgument("laser_scan_dir", default_value="true"),
+            DeclareLaunchArgument(
+                "lidar_enable_angle_crop",
+                default_value="true",
+                description="Mask the LD06 arc blocked by the robot's own chassis (see "
+                "comment above the ldlidar node). Set false to see raw 360-degree scan.",
+            ),
+            DeclareLaunchArgument(
+                "lidar_angle_crop_min",
+                default_value="90.0",
+                description="Start of the masked arc (deg). 90/270 keeps exactly the "
+                "front 180deg -- verify against a live /scan in RViz.",
+            ),
+            DeclareLaunchArgument(
+                "lidar_angle_crop_max",
+                default_value="270.0",
+                description="See lidar_angle_crop_min -- verify/adjust against real hardware.",
+            ),
             DeclareLaunchArgument("use_realsense", default_value="true"),
             DeclareLaunchArgument("realsense_serial", default_value=""),
             DeclareLaunchArgument("realsense_pointcloud", default_value="true"),
+            DeclareLaunchArgument(
+                "realsense_align_depth",
+                default_value="false",
+                description="Publish aligned_depth_to_color (RTAB-Map only; costs Jetson CPU)",
+            ),
             OpaqueFunction(function=_build_robot_nodes),
             OpaqueFunction(function=_build_realsense_nodes),
         ]

@@ -84,39 +84,44 @@
   <xacro:property name="gantry_effort"   value="50.0"/>
   <xacro:property name="gantry_velocity" value="0.10"/>
 
-  <!-- Arm joints — 5-DOF, shoulder→wrist (radians) -->
-  <xacro:property name="j1_lower" value="${-pi}"/>
-  <xacro:property name="j1_upper" value="${pi}"/>
+  <!-- Arm joints — 5-DOF, shoulder→wrist (radians).
+       Limits = LeRobot calibration range of motion (~/.cache/huggingface/lerobot/
+       calibration/robots/ob15/None.json), symmetric about the calibration mid-point,
+       tighter of left/right arm. The old +/-pi/2 on j2/j4 was narrower than the
+       hardware: the arms physically rest folded at ~97 deg on j2, so MoveIt rejected
+       the real start state. Recompute if the robot is recalibrated. -->
+  <xacro:property name="j1_lower" value="-2.1031"/>
+  <xacro:property name="j1_upper" value="2.1031"/>
   <xacro:property name="j1_eff"   value="20.0"/>
   <xacro:property name="j1_vel"   value="2.0"/>
 
-  <xacro:property name="j2_lower" value="${-pi/2}"/>
-  <xacro:property name="j2_upper" value="${pi/2}"/>
+  <xacro:property name="j2_lower" value="-1.7768"/>
+  <xacro:property name="j2_upper" value="1.7768"/>
   <xacro:property name="j2_eff"   value="20.0"/>
   <xacro:property name="j2_vel"   value="2.0"/>
 
-  <xacro:property name="j3_lower" value="${-pi}"/>
-  <xacro:property name="j3_upper" value="${pi}"/>
+  <xacro:property name="j3_lower" value="-1.6982"/>
+  <xacro:property name="j3_upper" value="1.6982"/>
   <xacro:property name="j3_eff"   value="15.0"/>
   <xacro:property name="j3_vel"   value="2.0"/>
 
-  <xacro:property name="j4_lower" value="${-pi/2}"/>
-  <xacro:property name="j4_upper" value="${pi/2}"/>
+  <xacro:property name="j4_lower" value="-1.8116"/>
+  <xacro:property name="j4_upper" value="1.8116"/>
   <xacro:property name="j4_eff"   value="10.0"/>
   <xacro:property name="j4_vel"   value="3.0"/>
 
-  <xacro:property name="j5_lower" value="${-pi}"/>
-  <xacro:property name="j5_upper" value="${pi}"/>
+  <xacro:property name="j5_lower" value="-2.7035"/>
+  <xacro:property name="j5_upper" value="2.7035"/>
   <xacro:property name="j5_eff"   value="8.0"/>
   <xacro:property name="j5_vel"   value="3.0"/>
 
-  <!-- Head -->
-  <xacro:property name="head_pan_lower"   value="${-pi/2}"/>
-  <xacro:property name="head_pan_upper"   value="${pi/2}"/>
+  <!-- Head (limits from the same calibration file) -->
+  <xacro:property name="head_pan_lower"   value="-1.3648"/>
+  <xacro:property name="head_pan_upper"   value="1.3648"/>
   <xacro:property name="head_pan_eff"     value="5.0"/>
   <xacro:property name="head_pan_vel"     value="2.0"/>
-  <xacro:property name="head_tilt_lower"  value="${-pi/4}"/>
-  <xacro:property name="head_tilt_upper"  value="${pi/4}"/>
+  <xacro:property name="head_tilt_lower"  value="-0.8657"/>
+  <xacro:property name="head_tilt_upper"  value="0.8657"/>
   <xacro:property name="head_tilt_eff"    value="5.0"/>
   <xacro:property name="head_tilt_vel"    value="2.0"/>
 

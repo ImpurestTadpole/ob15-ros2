@@ -1,0 +1,71 @@
+# OB15 navigation — REAL head servo feedback (sts3215_control), so robot_state_publisher's
+# TF for head_pan/head_tilt/head_camera/RealSense reflects wherever the head actually is,
+# instead of the plain joint_state_publisher's static 0.0 fallback (see
+# publish_default_joint_states in robot_nav.launch.py -- that fallback still covers the
+# arm/gripper joints, which have no read hardware available in a nav-only session).
+#
+# Bus: /dev/ttyACM1 (right_arm IDs 1-6 + head IDs 7-8 + lift ID 9), per LeRobot's
+# config_ob15.py and ob15_motors.yaml's own comment -- confirmed live, NOT what
+# ARCHITECTURE.md's wiring table says (that table has bus1/bus2 backwards; ob15_motors.yaml
+# already documents the same correction). Re-verify with `ros2 run sts3215_control
+# scan_motors /dev/ttyACM1` if this ever silently stops responding -- USB enumeration order
+# isn't guaranteed stable across reboots/replugs without a udev rule (see
+# scripts/setup_udev.sh).
+#
+# SAFETY: InitMotor's 3rd arg enables torque -- this node will actively HOLD the head at
+# whatever position it's in when it starts (intentional: keeps the camera's real-world pose
+# matching what TF says while navigating, instead of letting it drift). It does NOT
+# subscribe/write any position or velocity commands itself (nothing in nav_bringup.launch.py
+# publishes to its ~/position_cmd or ~/velocity_cmd), so it's read-only in effect even though
+# torque is engaged.
+#
+# MUST NOT run at the same time as LeRobot's ob15_host if ob15_host is also configured to
+# hold this same port (right_arm_port) -- two processes opening the same Feetech serial bus
+# will corrupt each other's reads/writes. This is already true by convention in this
+# workspace (Nav2 and LeRobot policy execution never run together today, see
+# ARCHITECTURE.md section 1) -- this file doesn't introduce a new constraint, just don't
+# break that existing rule.
+#
+# joint_offsets = LeRobot calibration mid-range tick * 2*pi/4095, so the published radians
+# equal LeRobot's degree reading exactly (lerobot deg = (raw - mid) * 360/4095, and this
+# driver's RAW_MAX is also 4095). Source: ~/.cache/huggingface/lerobot/calibration/robots/
+# ob15/None.json -- head_pan mid 2043.5, head_tilt mid 2111.5. Recompute if the robot is
+# recalibrated. joint_directions are still UNVERIFIED (+1): check visually that turning the
+# head left/tilting it down moves the RViz model the same way; flip to -1 if mirrored.
+# "/**" (not "sts3215_node"): robot_nav.launch.py names this node head_feedback_node, and
+# rclcpp silently ignores a params block whose key doesn't match the node name. With the old
+# "sts3215_node:" key every value below was dropped and the driver fell back to its defaults
+# (port /dev/sts_servos -> ttyACM0, motor_ids [1], torque on) -- i.e. it torque-locked the
+# LEFT ARM shoulder_pan on the wheel bus and fought the wheel node for ttyACM0, while never
+# reading the head at all. Bus/IDs below re-verified by read-only ping 2026-09-28:
+# ttyACM1 IDs 1-6 servo (right arm), 7-8 servo (head), 9 wheel-mode (lift).
+/**:
+  ros__parameters:
+    # bus2 = right arm + head + lift, named by the CH343 adapter's USB serial (5AE6080648).
+    # ttyACM0/ttyACM1 swap between boots -- read-only ping 2026-11-02 found this adapter
+    # with IDs 1-6, head 7/8, wheel-mode lift 9. Must match OB15Config.right_arm_port.
+    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AE6080648-if00
+    baud_rate: 1000000
+
+    motor_ids:   [7,             8             ]
+    joint_names: ["head_pan_joint", "head_tilt_joint"]
+
+    operating_mode: servo  # NOT wheel -- these are position servos, not continuous-rotation wheels
+
+    feedback_hz: 20.0
+    diag_hz: 1.0
+
+    joint_directions: [1, 1]
+    joint_offsets: [3.1355, 3.2398]
+
+    # RIGHT ARM, read-only -- same scheme as the left arm in ob15_motors.yaml.
+    # joint_2 = +1 VERIFIED by the same rest-pose collision test (left arm needs -1);
+    # joints 1,3,4,5 still UNVERIFIED (+1).
+    # Lift (ID 9, wheel mode) deliberately NOT listed: its height is multi-turn and
+    # only LiftAxis's homed tracking knows it; a single-turn ReadPos would lie.
+    readonly_ids:         [1, 2, 3, 4, 5]
+    readonly_joint_names: ["right_arm_joint_1", "right_arm_joint_2", "right_arm_joint_3",
+                           "right_arm_joint_4", "right_arm_joint_5"]
+    readonly_directions:  [1, 1, 1, 1, 1]
+    readonly_offsets:     [3.2927, 3.1309, 3.0649, 3.0173, 3.0127]
+    readonly_hz: 10.0

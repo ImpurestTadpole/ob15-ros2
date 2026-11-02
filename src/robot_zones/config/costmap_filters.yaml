@@ -1,0 +1,43 @@
+# costmap_filters.yaml
+#
+# Source for the Nav2 costmap filter masks in robot_zones/maps/. Edit here, then
+# regenerate:
+#   python3 scripts/make_filter_masks.py      (from the robot_zones package dir)
+#
+# Masks share the nav map's grid (maps/apartment.yaml: 0.05 m, origin
+# [-6.2906, -3.5421]), so they line up with apartment_zones.yaml poses.
+#
+# Areas are given either as `room: <zone name>` (reuses that zone's
+# region_polygon from apartment_zones.yaml) or as an explicit `polygon:`
+# ([[x, y], ...], map frame). Doorways are segments a->b, widened by
+# `half_width_m` on each side.
+#
+# Wiring (nav2_params.yaml, ROS side):
+#   keepout -> KeepoutFilter, filter_info type 0, base 0.0,   multiplier 1.0
+#   speed   -> SpeedFilter,   filter_info type 1, base 100.0, multiplier -1.0
+#              (mask value = 100 - speed_percent; 0 = no limit)
+
+nav_map: maps/apartment.yaml
+zones_file: config/apartment_zones.yaml
+
+keepout:
+  # Right-hand closet off the bedroom (x 1.2..1.9): 0.7 m wide dead-end with
+  # nothing the robot works on, and Nav2 never reverses. Delete to allow entry.
+  - room: closet
+
+speed_limits:
+  # Lowest percentage wins where areas overlap.
+  - {room: bathroom,    percent: 50}   # tight, wet floor
+  - {room: kitchen,     percent: 70}
+  - {room: dining_area, percent: 70}
+
+doorway_speed_percent: 40
+doorway_half_width_m: 0.35
+doorways:   # from the 2026-10-11 scan (apartment_scan_reference/zones.yaml)
+  - {name: door_0_closet_office,  a: [-2.091, -1.968], b: [-2.091, -1.307]}
+  - {name: door_1_living_room,    a: [-1.190,  2.971], b: [-0.354,  2.971]}
+  - {name: door_2_bedroom_closet, a: [ 1.936, -2.745], b: [ 1.936, -1.347]}
+  - {name: door_3_bedroom,        a: [ 1.260, -0.906], b: [ 1.260, -0.235]}
+  - {name: door_4_bathroom,       a: [-0.699, -1.105], b: [ 0.029, -1.105]}
+  - {name: office_doorway,        a: [-2.090, -1.110], b: [-2.090,  0.000]}
+  - {name: living_room_opening,   a: [-0.500,  0.010], b: [ 0.300,  0.010]}

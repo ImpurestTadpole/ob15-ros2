@@ -1,24 +1,34 @@
-# OB15 navigation — wheel motors only, on a DEDICATED base-only bus.
+# OB15 navigation — wheel motors only, on the bus shared with the left arm.
 #
-# Use this instead of bob_1/config/motors.yaml once the base wheels have been
-# physically rewired off the shared left_arm+base adapter and onto their own
-# serial adapter (see bob_1/config/99-ob15.rules "FUTURE WIRING" /dev/ob15_base
-# symlink). This is the highest-value single split: it lets Nav2/sts3215_node
-# own the base bus permanently, with no lifecycle handoff needed to release the
-# left arm during policy mode (only the arm buses get released for policy runs).
+# CORRECTED AGAIN (this session): a live motion test with motor_ids [1,2,3]
+# moved the LEFT ARM, not the base -- IDs 1-6 on this bus are the left arm's
+# joints, and the base wheels are actually IDs 7, 8, 9, matching lerobot's
+# OB15Config convention (arms 1-6 + base 7-9 sharing bus1) after all. The
+# previous revision of this file's "confirmed via sts3215_node: Motor ID 1/2/3
+# OK" reasoning was wrong: those log lines only prove *some* servo answered at
+# that ID, not that it's a wheel -- IDs 1,2,3 answered because they're real,
+# present left-arm joints on the same bus, not because they're absent. Do not
+# trust "Motor ID N OK" logs alone as proof of which physical joint N is.
 #
-# On the LeRobot side, set OB15Config.base_port to match (e.g. "/dev/ob15_base"),
-# distinct from left_arm_port.
+# port stays /dev/ttyACM0 (confirmed to be the live bus this session) --
+# only motor_ids changed back. /dev/ttyACM0 is not guaranteed stable across
+# reboots/replugs -- install the proper /dev/ob15_base (or /dev/ob15_bus1)
+# udev rule (99-ob15.rules) with a real ATTRS{serial} once known.
 #
-# Wheel ↔ motor mapping is unchanged from the shared-bus config -- only the
-# port changes (bench-verify wheel spin direction after rewiring):
-#   wheel_1 (URDF, y-)   → ID 9  (LeRobot base_right_wheel)
-#   wheel_2 (URDF, y+)   → ID 7  (LeRobot base_left_wheel)
-#   wheel_3 (URDF, rear) → ID 8  (LeRobot base_back_wheel)
+# Wheel ↔ motor mapping (matches ob15_motors.yaml's shared-bus remap):
+#   wheel_1 → ID 9
+#   wheel_2 → ID 7
+#   wheel_3 → ID 8
+# Bench-verify each wheel's spin direction/identity individually (one motor ID
+# at a time, wheels off the ground) before trusting any odometry or Nav2
+# motion derived from this mapping.
 
 sts3215_node:
   ros__parameters:
-    port: /dev/ob15_base
+    # bus1 = left arm + base wheels, named by the CH343 adapter's USB serial (5AE6086368).
+    # ttyACM0/ttyACM1 swap between boots -- read-only ping 2026-11-02 found this adapter
+    # with IDs 1-6 + wheel-mode 7/8/9. Must match LeRobot OB15Config.left_arm_port.
+    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AE6086368-if00
     baud_rate: 1000000
 
     motor_ids:   [9,         7,         8        ]

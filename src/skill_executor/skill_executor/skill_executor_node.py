@@ -21,7 +21,9 @@ Topic / service interface:
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import subprocess
 from typing import Optional
 
@@ -33,7 +35,7 @@ from rclpy.node import Node
 
 from geometry_msgs.msg import PoseStamped, Quaternion
 from nav2_msgs.action import NavigateToPose
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 from robot_zones_msgs.srv import GetZone
 from skill_msgs.action import RunPolicy
 
@@ -59,11 +61,11 @@ class SkillExecutorNode(Node):
         super().__init__("skill_executor")
 
         self.declare_parameter("zones_file", "")     # empty = use zone_server
-        self.declare_parameter("lift_settle_s", 3.0)  # seconds to wait after SetLiftHeight
+        self.declare_parameter("ready_pose_timeout_s", 45.0)  # closed-loop pre-position budget
         self.declare_parameter("nav_timeout_s", 60.0)
         self.declare_parameter("policy_timeout_s", 60.0)
         self.declare_parameter("lerobot_python",
-                               "/home/jetson/miniconda3/envs/lerobot/bin/python")
+                               "/home/jetson/miniforge3/envs/lerobot/bin/python")
 
         self._zones: dict[str, dict] = {}
         self._load_zones_local()
@@ -78,6 +80,11 @@ class SkillExecutorNode(Node):
         # Bridge action client
         self._bridge_client = ActionClient(
             self, RunPolicy, "/lerobot_bridge_node/run_policy", callback_group=cb
+        )
+
+        # Bus handoff: true = nav nodes release ttyACM0/ttyACM1 so LeRobot can open them
+        self._lerobot_mode_cli = self.create_client(
+            SetBool, "/lerobot_bridge_node/lerobot_mode", callback_group=cb
         )
 
         # Zone server clients
@@ -205,12 +212,27 @@ class SkillExecutorNode(Node):
             goal_handle.canceled()
             return result
 
-        # ── 3. Pre-position lift ─────────────────────────────────────────────
+        # ── 3. Pre-position lift + head + arms ────────────────────────────────
+        # Buses go to LeRobot first: the runner opens ttyACM0/ttyACM1, which the nav
+        # nodes hold. RunPolicy's own release is then a no-op, and the bridge hands
+        # the buses back to nav when the policy finishes.
         lift_mm = zone.get("lift_height_mm", 0)
-        if lift_mm:
-            feedback.status = f"setting_lift_{lift_mm}mm"
+        ready_pose = zone.get("ready_pose") or {}
+        if lift_mm or ready_pose:
+            feedback.status = "pre_positioning"
             goal_handle.publish_feedback(feedback)
-            self._set_lift_height(lift_mm)
+            if not await self._set_lerobot_mode(True):
+                result.success = False
+                result.failure_reason = "could not release nav servo buses"
+                goal_handle.abort()
+                return result
+            ok, why = self._set_ready_pose(lift_mm, ready_pose)
+            if not ok:
+                await self._set_lerobot_mode(False)
+                result.success = False
+                result.failure_reason = f"ready pose failed: {why}"
+                goal_handle.abort()
+                return result
 
         # ── 4. Invoke policy via bridge ──────────────────────────────────────
         policies = zone.get("policies") or {}
@@ -282,33 +304,56 @@ class SkillExecutorNode(Node):
         # GoalStatus.STATUS_SUCCEEDED = 4
         return result.status == 4
 
-    def _set_lift_height(self, target_mm: float) -> None:
-        """Pre-position lift via a one-shot ob15 CLI call before policy runs."""
-        python = self.get_parameter("lerobot_python").value
-        settle_s = self.get_parameter("lift_settle_s").value
-        script = (
-            f"from lerobot.robots.utils import make_robot_from_config; "
-            f"from lerobot.robots.ob15.config_ob15 import OB15Config; "
-            f"import time; "
-            f"cfg = OB15Config(); "
-            f"cfg.lift_axis.home_on_connect = True; "
-            f"r = make_robot_from_config(cfg); "
-            f"r.connect(); "
-            f"r.lift_axis.apply_action({{\"gantry.height_mm\": {target_mm}}}); "
-            f"time.sleep({settle_s}); "
-            f"r.disconnect()"
+    async def _set_lerobot_mode(self, enable: bool) -> bool:
+        """Ask the bridge to hand the servo buses to LeRobot (True) or back to nav (False)."""
+        if not self._lerobot_mode_cli.wait_for_service(timeout_sec=5.0):
+            self.get_logger().error("/lerobot_bridge_node/lerobot_mode unavailable")
+            return False
+        res = await self._await_with_timeout(
+            self._lerobot_mode_cli.call_async(SetBool.Request(data=enable)), 20.0
         )
-        self.get_logger().info(f"Pre-positioning lift to {target_mm} mm ...")
+        if res is None or not res.success:
+            self.get_logger().error(f"lerobot_mode({enable}) failed: {getattr(res, 'message', 'timeout')}")
+            return False
+        return True
+
+    def _set_ready_pose(self, lift_mm: float, ready_pose: dict) -> tuple[bool, str]:
+        """Drive lift + head + arms to the zone's ready pose (closed loop, see
+        ready_pose_runner.py). Caller must have released the nav buses first.
+
+        ready_pose keys: "<joint>_deg" for body joints (degrees, matching the ROS
+        joint_states radians via the calibration mid-point offsets), "<gripper>_pct"
+        for grippers (0-100, LeRobot's fixed RANGE_0_100 gripper convention).
+        """
+        action: dict[str, float] = {}
+        for key, val in ready_pose.items():
+            if key.endswith("_deg") and "gripper" not in key:
+                action[f"{key[:-4]}.pos"] = float(val)
+            elif key.endswith("_pct") and "gripper" in key:
+                action[f"{key[:-4]}.pos"] = float(val)
+            else:
+                return False, (f"bad ready_pose key {key!r}: use <joint>_deg for body "
+                               "joints, <gripper>_pct for grippers")
+
+        python = self.get_parameter("lerobot_python").value
+        timeout_s = float(self.get_parameter("ready_pose_timeout_s").value)
+        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ready_pose_runner.py")
+        self.get_logger().info(f"Pre-positioning: lift={lift_mm}mm ready_pose={ready_pose}")
         try:
-            subprocess.run(
-                [python, "-c", script],
-                timeout=30.0,
-                check=False,
+            proc = subprocess.run(
+                [python, runner, json.dumps(action), str(float(lift_mm or 0)), str(timeout_s)],
+                stdin=subprocess.DEVNULL,  # LeRobot's connect() prompts if stdin is a tty
+                capture_output=True, text=True,
+                timeout=timeout_s + 60.0,   # + connect and lift homing
             )
         except subprocess.TimeoutExpired:
-            self.get_logger().warn("Lift pre-position timed out — continuing")
-        except Exception as exc:
-            self.get_logger().warn(f"Lift pre-position error: {exc} — continuing")
+            return False, "runner timed out"
+        tail = (proc.stdout.strip().splitlines() or [""])[-1]
+        if proc.returncode != 0:
+            self.get_logger().error(f"ready_pose_runner rc={proc.returncode}: {tail}\n{proc.stderr[-800:]}")
+            return False, tail or f"rc={proc.returncode}"
+        self.get_logger().info(tail)
+        return True, tail
 
     async def _run_policy(
         self, policy_path: str, task_desc: str, timeout_s: float

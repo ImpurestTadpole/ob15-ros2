@@ -434,10 +434,119 @@ function wireTabs() {
   });
 }
 
+// ── GO TO card (go_to_zone node via /api/nav/*) ───────────────────────
+
+const GOTO_STATUS_POLL_MS = 1000;
+const GOTO_ZONES_POLL_MS = 5000;
+let gotoZonesKey = "";
+let gotoState = "idle";
+
+function prettyZone(name) { return name.replace(/_/g, " "); }
+
+async function refreshGotoZones() {
+  const sel = $("#goto-zone");
+  let data;
+  try { data = await api("/api/nav/zones"); }
+  catch (err) { return setGotoStatus(`web UI error: ${err.message}`, "err"); }
+  if (!data.available || !data.connected) {
+    sel.disabled = true;
+    $("#goto-go").disabled = true;
+    sel.innerHTML = "<option>unavailable</option>";
+    gotoZonesKey = "";
+    return setGotoStatus(data.error || "go_to_zone not reachable", "err");
+  }
+  const key = JSON.stringify(data.zones.map(z => [z.name, z.unmeasured]));
+  if (key === gotoZonesKey) return;  // unchanged: keep the user's selection
+  gotoZonesKey = key;
+  const previous = sel.value;
+  const rooms = data.zones.filter(z => z.type === "navigation_only" || z.type === "passage");
+  const spots = data.zones.filter(z => !rooms.includes(z));
+  const opt = (z) => {
+    const label = prettyZone(z.name) + (z.room ? ` (${prettyZone(z.room)})` : "")
+      + (z.unmeasured ? " — not measured yet" : "");
+    return `<option value="${z.name}"${z.unmeasured ? " disabled" : ""}>${label}</option>`;
+  };
+  sel.innerHTML =
+    (rooms.length ? `<optgroup label="ROOMS">${rooms.map(opt).join("")}</optgroup>` : "") +
+    (spots.length ? `<optgroup label="WORK SURFACES">${spots.map(opt).join("")}</optgroup>` : "");
+  if ([...sel.options].some(o => o.value === previous && !o.disabled)) sel.value = previous;
+  sel.disabled = false;
+  $("#goto-go").disabled = false;
+}
+
+function setGotoStatus(text, kind = "") {
+  const el = $("#goto-status");
+  el.textContent = text;
+  el.className = "goto-status" + (kind ? ` ${kind}` : "");
+}
+
+async function pollGoto() {
+  let data;
+  try { data = await api("/api/nav/status"); }
+  catch (_) { return; }
+  const led = $("#goto-led");
+  led.className = "led";
+  if (!data.available || !data.connected || !data.status) {
+    $("#goto-cancel").disabled = true;
+    return;
+  }
+  const s = data.status;
+  gotoState = s.state;
+  const navigating = s.state === "navigating";
+  $("#goto-cancel").disabled = !navigating;
+  if (navigating) {
+    led.classList.add("on");
+    let txt = `Driving to ${prettyZone(s.zone)}`;
+    if (s.distance_remaining != null) txt += ` — ${s.distance_remaining.toFixed(1)} m left`;
+    if (s.eta_s) txt += `, ~${Math.round(s.eta_s)} s`;
+    setGotoStatus(txt);
+  } else if (s.state === "succeeded") {
+    led.classList.add("ok");
+    setGotoStatus(`Arrived at ${prettyZone(s.zone)}`, "ok");
+  } else if (s.state === "idle") {
+    setGotoStatus(s.map_ok ? "Ready — pick a place" : (s.message || "Waiting for the map"),
+                  s.map_ok ? "" : "err");
+  } else {
+    led.classList.add("err");
+    setGotoStatus(`${s.state.toUpperCase()}: ${s.message}`, "err");
+  }
+}
+
+function wireGoto() {
+  $("#goto-go").addEventListener("click", async () => {
+    const zone = $("#goto-zone").value;
+    if (!zone) return;
+    if (gotoState === "navigating" &&
+        !(await confirmModal(`Already driving. Go to ${prettyZone(zone)} instead?`, "GO THERE"))) return;
+    try {
+      await api("/api/nav/go", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zone }),
+      });
+      setGotoStatus(`Sending robot to ${prettyZone(zone)}…`);
+    } catch (err) {
+      toast(`Go to failed: ${err.message}`, true);
+    }
+  });
+  $("#goto-cancel").addEventListener("click", async () => {
+    try {
+      const r = await api("/api/nav/cancel", { method: "POST" });
+      if (!r.ok) toast(r.detail, true);
+    } catch (err) {
+      toast(`Cancel failed: ${err.message}`, true);
+    }
+  });
+  refreshGotoZones();
+  pollGoto();
+  setInterval(refreshGotoZones, GOTO_ZONES_POLL_MS);
+  setInterval(pollGoto, GOTO_STATUS_POLL_MS);
+}
+
 async function init() {
   $("#footer-host").textContent = location.host;
   wireEstop();
   wireTabs();
+  wireGoto();  // before the modes fetch, so Go to works even if mode loading fails
   try {
     ({ modes: MODES } = await api("/api/modes"));
     MODES_BY_ID = Object.fromEntries(MODES.map(m => [m.id, m]));

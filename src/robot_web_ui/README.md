@@ -23,6 +23,26 @@ http://<robot-hostname-or-ip>:8080
 Find the robot's address with `hostname -I` on the robot, or its mDNS name
 (`<hostname>.local`) if avahi is running.
 
+## GO TO card (named places)
+
+Under the E-STOP bar, on every tab: pick a room or work surface and press **GO**. The
+robot drives there via `ob15_description`'s `go_to_zone` node, which `nav_bringup` starts.
+The card shows live distance and ETA; **CANCEL** stops the trip. Same API from anything
+on the LAN:
+
+```
+GET  /api/nav/zones            list of places
+GET  /api/nav/status           {"state": "idle|navigating|succeeded|failed|canceled|rejected", ...}
+POST /api/nav/go  {"zone": "kitchen"}
+POST /api/nav/cancel
+```
+
+The card needs the panel started from a sourced ROS 2 shell, because it talks ROS through
+`robot_web_ui/nav_bridge.py` (rclpy, imported lazily). Without that, only the card is
+disabled, with a message saying why. The HTTP server itself is still stdlib-only. A
+missing `~/ros2_ws/scripts` (mode scripts) no longer stops the panel; only the run-mode
+START buttons fail.
+
 ## Why stdlib-only
 
 The server (`robot_web_ui/server.py`) uses only `http.server` and

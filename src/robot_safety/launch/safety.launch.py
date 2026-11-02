@@ -27,6 +27,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -47,6 +48,25 @@ def generate_launch_description():
             'max_angular_vel', default_value='1.0',
             description='rad/s — base angular velocity limit',
         ),
+        DeclareLaunchArgument(
+            'imu_topic', default_value='/imu',
+            description='safety_monitor IMU source -- must match the actual IMU driver '
+                         'topic (e.g. /bno055/imu), not the plain /imu default, or the '
+                         'stale-IMU fail-safe will permanently E-stop the robot.',
+        ),
+        DeclareLaunchArgument(
+            'imu_target_frame', default_value='',
+            description="Rotate IMU accel into this frame before impact detection "
+                        "(e.g. base_link for the head RealSense); empty = IMU's own axes",
+        ),
+        DeclareLaunchArgument(
+            'require_imu', default_value='true',
+            description='false = no IMU available: disable the stale-IMU fail-safe',
+        ),
+        DeclareLaunchArgument(
+            'startup_grace_s', default_value='10.0',
+            description='Seconds before a never-seen IMU counts as stale',
+        ),
 
         Node(
             package='robot_safety',
@@ -65,6 +85,18 @@ def generate_launch_description():
             executable='safety_monitor',
             name='safety_monitor',
             output='screen',
+            parameters=[{
+                'imu_topic': LaunchConfiguration('imu_topic'),
+                'imu_target_frame': ParameterValue(
+                    LaunchConfiguration('imu_target_frame'), value_type=str
+                ),
+                'require_imu': ParameterValue(
+                    LaunchConfiguration('require_imu'), value_type=bool
+                ),
+                'startup_grace_s': ParameterValue(
+                    LaunchConfiguration('startup_grace_s'), value_type=float
+                ),
+            }],
             condition=IfCondition(LaunchConfiguration('use_safety_monitor')),
         ),
     ])

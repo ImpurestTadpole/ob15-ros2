@@ -5,14 +5,14 @@
   <description>
     ZMQ shim bridge between the ROS2 skill executor and the LeRobot ob15_host.
     Accepts RunPolicy action goals, automates nav ↔ policy mode switching via
-    sts3215_node lifecycle transitions, and manages ob15_host + inference
+    nav-side serial bus handoff (enable_bus), and manages ob15_host + inference
     subprocess lifecycle.
   </description>
   <maintainer email="robot@ob15.local">ob15</maintainer>
   <license>Apache-2.0</license>
 
   <depend>rclpy</depend>
-  <depend>lifecycle_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>action_msgs</depend>
   <depend>skill_msgs</depend>
 

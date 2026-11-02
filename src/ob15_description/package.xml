@@ -30,6 +30,7 @@
   <depend>pinc_open_driver</depend>
 
   <depend>rviz2</depend>
+  <exec_depend>robot_zones</exec_depend>  <!-- default apartment map + costmap filter masks -->
 
   <!-- Nav/hardware deps (bob_1, bno055, Nav2, etc.) are Jetson workspace packages only.
        Not listed here so PC1 can colcon build ob15_description without them. -->

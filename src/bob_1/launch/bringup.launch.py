@@ -8,8 +8,8 @@ sensors used for state estimation and mapping:
 
   • LD06 → /scan
   • RealSense D435i → depth + RGB + optional PointCloud2 + /depth_scan; see config/realsense_pc_*.yaml
-  • ICM-20948 + Madgwick + EKF are started by **robot.launch.py** when **use_imu:=true** (default).
-    They fuse wheel /odom + IMU into odom→base_link. Requires ros2_icm20948 on the robot (Jetson).
+  • BNO055 (on-chip NDOF fusion) + EKF are started by **robot.launch.py** when **use_imu:=true** (default).
+    They fuse wheel /odom + IMU into odom→base_link. Requires the bno055 driver package on the robot (Jetson).
     Only use **use_imu:=false** on a dev PC without the driver, or special bench setups.
 
 By default `launch_navigation:=true` also starts Nav2 (map_mode:=slam) so you
@@ -233,12 +233,12 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "imu_i2c_bus",
                 default_value="7",
-                description="I2C bus index for ICM-20948 (Orin header often 7)",
+                description="I2C bus index for the BNO055 (confirmed 7 on this robot via i2cdetect)",
             ),
             DeclareLaunchArgument(
                 "imu_i2c_address",
-                default_value="104",
-                description="Decimal I2C address: 104=0x68, 105=0x69",
+                default_value="40",
+                description="Decimal I2C address: 40=0x28 (confirmed live via CHIP_ID readback)",
             ),
             DeclareLaunchArgument(
                 "imu_frame_id",
@@ -253,7 +253,8 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "imu_use_mag",
                 default_value="false",
-                description="Madgwick uses magnetometer (usually worsens drift on metal). Forwarded to imu.launch as use_mag.",
+                description="No-op: the BNO055 always fuses its magnetometer on-chip in NDOF mode. "
+                "Kept declared only for backward compatibility with existing CLI invocations.",
             ),
             DeclareLaunchArgument(
                 "use_lidar",

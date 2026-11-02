@@ -1,0 +1,38 @@
+# OB15 Xbox controller configuration for teleop_twist_joy.
+#
+# Holonomic mapping (kiwi-drive base, all 3 DOF):
+#   Left  stick  Y  (axis 1) -> linear.x   (forward / backward)
+#   Left  stick  X  (axis 0) -> linear.y   (strafe left / right)
+#   Right stick  X  (axis 3) -> angular.z  (rotate CCW / CW)
+#
+# Xbox One / Series controller, wired via USB (xpad kernel driver, no pairing
+# needed -- verify with `ros2 run joy joy_enumerate_devices` and confirm axis/
+# button indices against `ros2 topic echo /joy` before trusting this file,
+# since some kernel/firmware combos number bumpers/triggers differently):
+#   Button 4  LB (dead-man)     Button 5  RB (turbo)
+#   Axis 2    LT (-1=released)  Axis 5    RT (-1=released)
+
+teleop_twist_joy_node:
+  ros__parameters:
+    enable_button: 4          # LB -- must be held to publish anything
+    enable_turbo_button: 5    # RB -- hold with LB for turbo speed
+
+    axis_linear:
+      x: 1
+      y: 0
+    axis_angular:
+      yaw: 3
+
+    scale_linear:
+      x: 0.3
+      y: 0.3
+    scale_angular:
+      yaw: 1.0
+
+    scale_linear_turbo:
+      x: 0.5
+      y: 0.5
+    scale_angular_turbo:
+      yaw: 2.0
+
+    inverted_reverse: false

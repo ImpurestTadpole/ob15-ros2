@@ -50,6 +50,8 @@ from urllib.parse import urlparse, parse_qs
 
 from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 
+from .nav_bridge import NavBridge
+
 
 def _static_dir() -> Path:
     # setup.py installs static/* under share/robot_web_ui/static/ (ament_python
@@ -325,7 +327,7 @@ def publish_estop(state: bool) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def make_handler(manager: ProcessManager, maps_dir: Path):
+def make_handler(manager: ProcessManager, maps_dir: Path, nav: NavBridge):
     class Handler(BaseHTTPRequestHandler):
         server_version = "robot_web_ui/0.1"
 
@@ -378,6 +380,10 @@ def make_handler(manager: ProcessManager, maps_dir: Path):
                 self._json(200, {"processes": manager.status()})
             elif path == "/api/maps":
                 self._json(200, {"maps": list_maps(maps_dir)})
+            elif path == "/api/nav/zones":
+                self._json(200, nav.zones())
+            elif path == "/api/nav/status":
+                self._json(200, nav.status())
             elif path.startswith("/api/logs/"):
                 mode_id = path[len("/api/logs/"):]
                 if mode_id not in MODES_BY_ID:
@@ -431,6 +437,16 @@ def make_handler(manager: ProcessManager, maps_dir: Path):
                 state = bool(payload.get("state", True))
                 ok, detail = publish_estop(state)
                 self._json(200 if ok else 502, {"ok": ok, "detail": detail})
+            elif path == "/api/nav/go":
+                zone = str(payload.get("zone", "")).strip()
+                if not zone:
+                    self._json(400, {"error": "missing zone"})
+                    return
+                ok, detail = nav.go(zone)
+                self._json(200 if ok else 503, {"ok": ok, "detail": detail} if ok else {"error": detail})
+            elif path == "/api/nav/cancel":
+                ok, detail = nav.cancel()
+                self._json(200, {"ok": ok, "detail": detail})
             else:
                 self.send_error(404)
 
@@ -468,10 +484,15 @@ def main(args=None) -> None:
     scripts_dir = Path(ns.scripts_dir).expanduser()
     maps_dir = Path(ns.maps_dir).expanduser()
     if not scripts_dir.is_dir():
-        raise SystemExit(f"scripts dir not found: {scripts_dir}")
+        # Not fatal: the "Go to" card and E-STOP don't need the mode scripts. Starting a
+        # run mode from the panel will fail with a clear error instead.
+        print(f"[web_ui] WARNING: scripts dir not found: {scripts_dir} -- run-mode START buttons "
+              "won't work; Go to / E-STOP still do")
 
     manager = ProcessManager(scripts_dir)
-    handler = make_handler(manager, maps_dir)
+    nav = NavBridge()
+    print("[web_ui] Go to: " + ("ROS bridge up" if nav.available else nav.error))
+    handler = make_handler(manager, maps_dir, nav)
     httpd = ThreadingHTTPServer((ns.host, ns.port), handler)
 
     def _shutdown(*_a):
@@ -481,6 +502,7 @@ def main(args=None) -> None:
         # a separate thread instead so serve_forever can actually unblock.
         print("\n[web_ui] shutting down, stopping all running modes...")
         manager.stop_all()
+        nav.shutdown()
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)

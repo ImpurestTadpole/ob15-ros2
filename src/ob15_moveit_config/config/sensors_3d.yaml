@@ -1,0 +1,22 @@
+# sensors_3d.yaml — feeds the head RealSense point cloud into MoveIt's octomap, so
+# arm planning avoids real obstacles (tables, boxes at a station), not just the robot.
+#
+# Humble format: "sensors" lists sensor names; each name is its own parameter block.
+# The cloud is the same topic the Nav2 local costmap's voxel layer uses
+# (realsense_pc_on.yaml, NEON pointcloud, ~7 Hz at 424x240).
+#
+# octomap_frame / octomap_resolution are set in the launch file (moveit_live.launch.py
+# octomap_frame arg): the map must live in a frame that stays fixed in the world
+# (odom/map), not base_link, or it smears as the base drives.
+sensors:
+  - head_depth
+
+head_depth:
+  sensor_plugin: occupancy_map_monitor/PointCloudOctomapUpdater
+  point_cloud_topic: /camera/camera/depth/color/points
+  max_range: 2.0            # arm workspace is < 1 m; far points just cost CPU
+  point_subsample: 4        # Jetson: every 4th point is plenty at 424x240
+  padding_offset: 0.03      # m -- self-filter margin around the robot's own links
+  padding_scale: 1.0
+  max_update_rate: 2.0      # Hz; planning doesn't need more, CPU is shared with Nav2
+  filtered_cloud_topic: /move_group/filtered_cloud  # cloud minus robot self-points, for debugging in RViz

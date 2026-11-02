@@ -1,25 +1,28 @@
 """
-imu.launch.py  –  ICM20948 (norlab driver) + Madgwick + robot_localization EKF
+imu.launch.py  –  BNO055 (I2C, NDOF fusion) + robot_localization EKF
 
 Data path:
-  ros2_icm20948 → /imu/data_raw, /imu/mag_raw
-  imu_filter_madgwick → /imu  (orientation + gravity-filtered angular rates)
+  bno055 node → /imu  (fused orientation + gyro + accel, computed on-chip)
   ekf_filter_node → TF odom→base_link (fuses /odom + /imu)
 
 Prerequisites:
-  • Clone/build https://github.com/norlab-ulaval/ros2_icm20948 in the same workspace.
-  • pip3 install sparkfun-qwiic-icm20948
-  • sudo apt install ros-humble-imu-filter-madgwick ros-humble-robot-localization
-  • User in group i2c; IMU visible as 0x68 or 0x69 on i2cdetect.
+  • ros-humble-bno055 (or the flynneva/bno055 source checkout already in this
+    workspace at ~/ros2_ws/src/bno055).
+  • sudo apt install ros-humble-robot-localization
+  • IMU visible at the configured i2c_bus/i2c_addr via `i2cdetect -y -r <bus>`.
 
-SparkFun Qwiic defaults to Linux I2C bus 1 (/dev/i2c-1). If your wiring uses
-another bus, fix permissions / device node or check sparkfun_qwiic_i2c docs — the
-norlab node does not expose bus number; only i2c_address + frame_id + pub_rate.
+CHANGED from the original ICM-20948 config: the sensor actually wired to this
+robot is a Bosch BNO055, not an ICM-20948 — confirmed live by reading register
+0x00 (CHIP_ID) on i2c bus 7 addr 0x28 and getting 0xA0, the BNO055's signature
+(ICM-20948 would answer at 0x68/0x69 and was not present on any bus). The
+BNO055 fuses orientation on-chip (operation_mode 0x0C = NDOF), so there is no
+separate Madgwick step here — its /imu output already carries a valid
+angular_velocity.z, which is the only field robot_localization.yaml's imu0
+config actually uses (see that file's comments).
 
 ── ONE-LAUNCH OPTION ───────────────────────────────────────────────────────────
-  ros2 launch bob_1 bringup.launch.py use_lidar:=true lidar_port:=/dev/ttyTHS1 imu_i2c_bus:=7 imu_i2c_address:=104
+  ros2 launch bob_1 bringup.launch.py use_lidar:=true lidar_port:=/dev/ttyTHS1 imu_i2c_bus:=7 imu_i2c_address:=0x28
   # IMU+EKF are included by robot.launch by default (use_imu:=true).
-  # Optional: imu_use_mag:=true only if magnetometer is calibrated (metal chassis → leave false)
 
 ── TWO-TERMINAL OPTION ────────────────────────────────────────────────────────
   ros2 launch bob_1 bringup.launch.py use_lidar:=true lidar_port:=/dev/ttyTHS1 publish_kiwi_tf:=false
@@ -27,8 +30,9 @@ norlab node does not expose bus number; only i2c_address + frame_id + pub_rate.
   ros2 launch bob_1 slam.launch.py
 
 ── I2C address ────────────────────────────────────────────────────────────────
-  AD0 → GND : 0x68  →  i2c_address:=104
-  AD0 → 3V3 : 0x69  →  i2c_address:=105   (norlab upstream default)
+  Confirmed live on this robot: bus 7, address 0x28 (40 decimal).
+  If the sensor is ever re-wired, re-verify with `i2cdetect -y -r 7` and reading
+  register 0x00 (CHIP_ID) — 0xA0 confirms a BNO055 at that address.
 """
 
 import os
@@ -53,76 +57,57 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "i2c_bus",
                 default_value="7",
-                description="Linux I2C bus index (Orin Nano header SDA/SCL → often 7; verify with i2cdetect)",
+                description="Linux I2C bus index — confirmed 7 on this robot via i2cdetect",
             ),
             DeclareLaunchArgument(
                 "i2c_address",
-                default_value="104",
-                description="Decimal I2C addr: 104=0x68 (AD0→GND), 105=0x69 (AD0→3V3)",
+                default_value="40",
+                description="Decimal I2C addr: 40=0x28 — confirmed live via CHIP_ID readback",
             ),
             DeclareLaunchArgument(
                 "frame_id",
                 default_value="IMU_Link",
-                description="Must match URDF link name for sensor_msgs/Imu header",
+                description="Must match URDF link name (bob_1.urdf) for sensor_msgs/Imu header",
             ),
             DeclareLaunchArgument(
-                "pub_rate",
+                "data_query_frequency",
                 default_value="50",
-                description="IMU publish rate (Hz)",
+                description="IMU publish rate (Hz), matches the old pub_rate default",
             ),
-            DeclareLaunchArgument(
-                "use_mag",
-                default_value="false",
-                description="Madgwick magnetometer fusion — false recommended on metal robot (reduces map drift); true for outdoor / calibrated mag",
-            ),
-            # ── norlab ICM20948 → /imu/data_raw  +  /imu/mag_raw ─────────────
+            # ── flynneva/bno055 → /imu, /mag, /temp, /calib_status ───────────
+            # operation_mode 0x0C = NDOF: on-chip sensor fusion, absolute orientation.
             Node(
-                package="ros2_icm20948",
-                executable="icm20948_node",
-                name="icm20948_node",
+                package="bno055",
+                executable="bno055",
+                name="bno055",
                 output="screen",
                 parameters=[
                     {
+                        "connection_type": "i2c",
                         "i2c_bus": ParameterValue(
                             LaunchConfiguration("i2c_bus"),
                             value_type=int,
                         ),
-                        "i2c_address": ParameterValue(
+                        "i2c_addr": ParameterValue(
                             LaunchConfiguration("i2c_address"),
                             value_type=int,
                         ),
                         "frame_id": LaunchConfiguration("frame_id"),
-                        "pub_rate": ParameterValue(
-                            LaunchConfiguration("pub_rate"),
+                        "data_query_frequency": ParameterValue(
+                            LaunchConfiguration("data_query_frequency"),
                             value_type=int,
                         ),
-                    },
-                ],
-            ),
-            # ── Madgwick: fuse raw IMU + mag → /imu (EKF input) ────────────────
-            # Default subscriptions: imu/data_raw, imu/mag — norlab uses …/mag_raw.
-            Node(
-                package="imu_filter_madgwick",
-                executable="imu_filter_madgwick_node",
-                name="imu_filter",
-                output="screen",
-                parameters=[
-                    {
-                        "use_mag": ParameterValue(
-                            LaunchConfiguration("use_mag"),
-                            value_type=bool,
-                        ),
-                        "publish_tf": False,
-                        "world_frame": "enu",
-                        "gain": 0.1,
+                        "calib_status_frequency": 0.1,
+                        "operation_mode": 0x0C,
+                        "placement_axis_remap": "P2",
+                        "set_offsets": False,
                     },
                 ],
                 remappings=[
-                    ("imu/data", "imu"),
-                    ("imu/mag", "imu/mag_raw"),
+                    ("bno055/imu", "imu"),
                 ],
             ),
-            # ── EKF: wheel odom + filtered IMU → odom→base_link TF ─────────────
+            # ── EKF: wheel odom + IMU gyro → odom→base_link TF ─────────────────
             Node(
                 package="robot_localization",
                 executable="ekf_node",

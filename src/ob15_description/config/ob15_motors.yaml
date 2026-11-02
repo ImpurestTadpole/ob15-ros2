@@ -1,11 +1,18 @@
 # OB15 navigation — wheel motors only (sts3215_control)
 #
-# Bus layout (LeRobot / config_xlerobot.py):
-#   ttyACM1 (bus1): left arm IDs 1-6 + base wheels 7-9
-#   ttyACM0 (bus2): right arm IDs 1-6 + gantry 9
+# Bus layout (LeRobot / config_ob15.py, confirmed live this session):
+#   ttyACM0 (bus1): left arm IDs 1-6 + base wheels 7-9
+#   ttyACM1 (bus2): right arm IDs 1-6 + head 7-8 + lift 9
+# This file previously had ttyACM0/ttyACM1 swapped in this comment AND in the
+# `port` field below -- confirmed backwards by a live test that moved the left
+# arm while addressing IDs 1-3 on ttyACM0, which only makes sense if ttyACM0 is
+# the left-arm+base bus, not bus2 as this file used to claim.
 #
-# Nav must use bus1 wheels ONLY. Do NOT use bob_1/config/motors.yaml — that
-# targets ttyACM0 IDs 1-3 and will drive arm servos instead of the base.
+# Nav must use bus1 (ttyACM0) wheels ONLY, and specifically IDs 7,8,9 -- IDs
+# 1-6 on that same bus are the left arm's own joints. Do NOT reuse
+# bob_1/config/motors.yaml's old IDs [1,2,3]: that was the exact bug that
+# caused a live test to move the left arm instead of the base (now fixed
+# there too, see that file's comment for the incident writeup).
 #
 # Wheel ↔ motor mapping (verify on bench if any wheel spins wrong):
 #   wheel_1 (URDF, y-)  → ID 9  (LeRobot base_right_wheel)
@@ -14,13 +21,20 @@
 
 sts3215_node:
   ros__parameters:
-    port: /dev/ttyACM1
+    # bus1 = left arm + base wheels, named by the CH343 adapter's USB serial (5AE6086368).
+    # ttyACM0/ttyACM1 swap between boots -- read-only ping 2026-11-02 found this adapter
+    # with IDs 1-6 + wheel-mode 7/8/9. Must match LeRobot OB15Config.left_arm_port.
+    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AE6086368-if00
     baud_rate: 1000000
 
     motor_ids:   [9,         7,         8        ]
     joint_names: ["wheel_1", "wheel_2", "wheel_3"]
 
     operating_mode: wheel
+    # Driver-side stop if velocity_cmd goes quiet (e.g. ob15_kiwi_drive_node crashes
+    # mid-motion). kiwi's own cmd_vel timeout is 0.35 s, so this only fires when kiwi
+    # itself is gone.
+    cmd_timeout_sec: 0.5
 
     feedback_hz: 50.0
     diag_hz: 1.0
@@ -30,3 +44,21 @@ sts3215_node:
 
     joint_directions: [1, 1, 1]
     joint_offsets: [0.0, 0.0, 0.0]
+
+    # LEFT ARM, read-only (LeRobot drives it; this node only reports where it is so
+    # RViz/MoveIt match the real arm). Never InitMotor'd, torqued or commanded.
+    # IDs 1-5 = shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll.
+    # Gripper (ID 6) omitted: LeRobot's gripper is 0-100% of range, the URDF's is
+    # 0..-2.44 rad, which needs a scale this offset model doesn't have.
+    # offsets = LeRobot calibration mid-point * 2*pi/4095 (rad == LeRobot degrees).
+    # directions: joint_2 = -1 is VERIFIED -- the arms physically rest folded at
+    # shoulder_lift ~-97 deg (LeRobot), and with +1 MoveIt reports that real pose as
+    # colliding with the gantry; only -1 is collision-free (URDF mirrors joint_2's axis
+    # between arms, LeRobot doesn't). Joints 1,3,4,5 are still UNVERIFIED (+1): the
+    # rest pose is collision-free either way, so check each visually against RViz.
+    readonly_ids:         [1, 2, 3, 4, 5]
+    readonly_joint_names: ["left_arm_joint_1", "left_arm_joint_2", "left_arm_joint_3",
+                           "left_arm_joint_4", "left_arm_joint_5"]
+    readonly_directions:  [1, -1, 1, 1, 1]
+    readonly_offsets:     [3.1922, 3.1953, 2.9168, 3.1569, 3.1516]
+    readonly_hz: 10.0  # keep bus time for the 50 Hz wheel feedback odometry depends on

@@ -26,52 +26,120 @@ If you pass map:=<path.yaml> while map_mode defaults to slam, navigation switche
 import os
 import tempfile
 import yaml
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, TimerAction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def _strip_realsense_sources(params_path: str) -> str:
-    """Load nav2_params yaml, remove RealSense observation sources (depth_scan, depth_cloud)
-    from obstacle_layer and voxel_layer so Nav2 doesn't stall when use_realsense:=false."""
-    _REALSENSE_SOURCES = {"depth_cloud", "depth_scan"}
+_STVL_PLUGIN = "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+
+
+def _robot_zones_map(name: str) -> str:
+    try:
+        return os.path.join(get_package_share_directory("robot_zones"), "maps", name)
+    except PackageNotFoundError:
+        return ""
+
+
+def _stvl_installed() -> bool:
+    try:
+        get_package_share_directory("spatio_temporal_voxel_layer")
+        return True
+    except PackageNotFoundError:
+        return False
+
+
+def _prepare_nav2_params(
+    params_path: str,
+    use_realsense: bool,
+    local_costmap_3d: str,
+    use_filters: bool = False,
+    static_map_topic: str = "",
+):
+    """Return (params_path, log_messages) after applying launch-time choices to nav2_params.
+
+    - local_costmap_3d:=voxel, or STVL not installed: local costmap plugins become
+      [voxel_layer, inflation_layer] (the pre-STVL setup).
+    - use_realsense:=false: remove RealSense observation sources (depth_cloud, depth_scan)
+      and drop stvl_layer, so costmaps don't stall waiting for camera data.
+    - use_filters false: drop the costmap `filters` lists (keepout/speed masks).
+    - static_map_topic: point the global static_layer at a second map_server's topic.
+    Writes a temp copy only if something changed.
+    """
     with open(params_path, "r") as fh:
         data = yaml.safe_load(fh)
+    msgs = []
+    changed = False
+
+    try:
+        local = data["local_costmap"]["local_costmap"]["ros__parameters"]
+    except (KeyError, TypeError):
+        local = None
+    if local is not None and "stvl_layer" in local.get("plugins", []):
+        fallback = None
+        if local_costmap_3d == "voxel":
+            fallback = "local_costmap_3d:=voxel"
+        elif not _stvl_installed():
+            fallback = (
+                "spatio_temporal_voxel_layer is not installed "
+                "(sudo apt install ros-humble-spatio-temporal-voxel-layer)"
+            )
+        if fallback:
+            local["plugins"] = ["voxel_layer", "inflation_layer"]
+            msgs.append(f"[ob15 navigation] local costmap: nav2 VoxelLayer ({fallback}).")
+            changed = True
+        elif not use_realsense:
+            local["plugins"] = [p for p in local["plugins"] if p != "stvl_layer"]
+            msgs.append("[ob15 navigation] local costmap: use_realsense:=false, dropping stvl_layer.")
+            changed = True
+        else:
+            msgs.append("[ob15 navigation] local costmap: obstacle_layer (/scan) + STVL (RealSense).")
+
     for costmap_key in ("local_costmap", "global_costmap"):
         try:
             rp = data[costmap_key][costmap_key]["ros__parameters"]
+        except (KeyError, TypeError):
+            continue
+        if not use_filters and rp.pop("filters", None) is not None:
+            changed = True
+        if costmap_key == "global_costmap" and static_map_topic:
+            rp.setdefault("static_layer", {})["map_topic"] = static_map_topic
+            changed = True
+
+    if not use_realsense:
+        realsense_sources = {"depth_cloud", "depth_scan"}
+        for costmap_key in ("local_costmap", "global_costmap"):
+            try:
+                rp = data[costmap_key][costmap_key]["ros__parameters"]
+            except (KeyError, TypeError):
+                continue
             for layer_name in ("obstacle_layer", "voxel_layer"):
                 obs = rp.get(layer_name)
                 if not isinstance(obs, dict):
                     continue
                 sources_str = obs.get("observation_sources", "")
                 if isinstance(sources_str, str):
-                    kept = [
-                        s for s in sources_str.split()
-                        if s not in _REALSENSE_SOURCES
-                    ]
+                    kept = [s for s in sources_str.split() if s not in realsense_sources]
                     obs["observation_sources"] = " ".join(kept)
-                for src in _REALSENSE_SOURCES:
+                for src in realsense_sources:
                     obs.pop(src, None)
-        except (KeyError, TypeError):
-            pass
-    tmp = tempfile.NamedTemporaryFile(
-        mode="w", suffix="_lidar_only.yaml", delete=False
-    )
+        changed = True
+
+    if not changed:
+        return params_path, msgs
+    tmp = tempfile.NamedTemporaryFile(mode="w", suffix="_nav2_params.yaml", delete=False)
     yaml.dump(data, tmp)
     tmp.close()
-    return tmp.name
+    return tmp.name, msgs
 
 
 def _nav2_nodes(context, *args, **kwargs):
     pkg_bringup = get_package_share_directory("ob15_description")
 
-    nav2_params   = LaunchConfiguration("nav2_params_file").perform(context)
     use_realsense = LaunchConfiguration("use_realsense").perform(context).strip().lower()
-    if use_realsense not in ("true", "1", "yes"):
-        nav2_params = _strip_realsense_sources(nav2_params)
+    local_3d      = LaunchConfiguration("local_costmap_3d").perform(context).strip().lower()
 
     map_file    = LaunchConfiguration("map").perform(context).strip()
     map_mode    = LaunchConfiguration("map_mode").perform(context)
@@ -84,12 +152,39 @@ def _nav2_nodes(context, *args, **kwargs):
         )
         map_mode = "localize"
     use_sim     = LaunchConfiguration("use_sim_time").perform(context)
+
+    # Costmap filters (keepout + speed masks) are drawn in one specific map's frame, so
+    # they're only allowed on a saved map. In slam mode the map frame starts wherever the
+    # robot booted and the masks would land in the wrong place.
+    use_filters = LaunchConfiguration("use_costmap_filters").perform(context).strip().lower() in (
+        "true", "1", "yes",
+    )
+    filter_msgs = []
+    if use_filters and map_mode != "localize":
+        filter_msgs.append(
+            "[ob15 navigation] use_costmap_filters ignored: masks need map_mode:=localize "
+            "on the map they were drawn for."
+        )
+        use_filters = False
+    static_map = LaunchConfiguration("static_map").perform(context).strip()
+    if static_map and map_mode != "localize":
+        filter_msgs.append("[ob15 navigation] static_map ignored outside map_mode:=localize.")
+        static_map = ""
+
+    nav2_params, param_msgs = _prepare_nav2_params(
+        LaunchConfiguration("nav2_params_file").perform(context),
+        use_realsense in ("true", "1", "yes"),
+        local_3d,
+        use_filters=use_filters,
+        static_map_topic="/map_static" if static_map else "",
+    )
+    param_msgs = filter_msgs + param_msgs
     amcl_seed   = LaunchConfiguration("amcl_set_initial_pose").perform(context)
     amcl_ix     = LaunchConfiguration("amcl_initial_x").perform(context)
     amcl_iy     = LaunchConfiguration("amcl_initial_y").perform(context)
     amcl_iyaw   = LaunchConfiguration("amcl_initial_yaw").perform(context)
 
-    actions = []
+    actions = [LogInfo(msg=m) for m in param_msgs]
     nav2_core_actions = []
 
     # ── SLAM mode ─────────────────────────────────────────────────────────
@@ -106,9 +201,12 @@ def _nav2_nodes(context, *args, **kwargs):
         )
         slam_config = os.path.join(pkg_bringup, "config", "slam_toolbox.yaml")
         # Defer SLAM until wheel odom + base_link→lidar_Link TF are up (avoids scan drops at boot).
+        # 3.0s wasn't quite enough on Jetson -- "Message Filter dropping message: timestamp
+        # earlier than all data in transform cache" fired once at startup (self-recovered,
+        # but loses ~1s of scans every launch). 5.0s gives real margin.
         actions.append(
             TimerAction(
-                period=3.0,
+                period=5.0,
                 actions=[
                     Node(
                         package="slam_toolbox",
@@ -184,6 +282,25 @@ def _nav2_nodes(context, *args, **kwargs):
                 remappings=amcl_remappings,
             )
         )
+        # Optional second map for the global static layer (e.g. robot_zones' full-height
+        # furniture map) while AMCL localizes against the lidar-plane map on /map.
+        loc_nodes = ["map_server", "amcl"]
+        if static_map:
+            actions.append(
+                Node(
+                    package="nav2_map_server",
+                    executable="map_server",
+                    name="static_map_server",
+                    output="screen",
+                    parameters=[{
+                        "yaml_filename": static_map,
+                        "topic_name": "/map_static",
+                        "frame_id": "map",
+                        "use_sim_time": use_sim == "true",
+                    }],
+                )
+            )
+            loc_nodes.append("static_map_server")
         # Lifecycle manager for localisation nodes
         actions.append(
             Node(
@@ -195,10 +312,72 @@ def _nav2_nodes(context, *args, **kwargs):
                     "use_sim_time": use_sim == "true",
                     "autostart":    True,
                     "bond_timeout": 4.0,
-                    "node_names":   ["map_server", "amcl"],
+                    "node_names":   loc_nodes,
                 }],
             )
         )
+
+    # ── Costmap filter servers (keepout + speed masks) ─────────────────────
+    if use_filters:
+        keepout_mask = LaunchConfiguration("keepout_mask").perform(context).strip()
+        speed_mask = LaunchConfiguration("speed_mask").perform(context).strip()
+        for path in (keepout_mask, speed_mask):
+            if not os.path.isfile(path):
+                raise FileNotFoundError(f"[navigation.launch.py] costmap filter mask not found: {path}")
+        filter_nodes = []
+        # (name prefix, mask yaml, filter_info type, base, multiplier) -- type/base/multiplier
+        # match robot_zones/config/costmap_filters.yaml: keepout type 0 (base 0, x1); speed
+        # type 1 = percent, speed% = 100 - mask.
+        for prefix, mask, ftype, base, mult, info_topic in (
+            ("keepout", keepout_mask, 0, 0.0, 1.0, "/costmap_filter_info"),
+            ("speed", speed_mask, 1, 100.0, -1.0, "/speed_filter_info"),
+        ):
+            actions.append(
+                Node(
+                    package="nav2_map_server",
+                    executable="map_server",
+                    name=f"{prefix}_mask_server",
+                    output="screen",
+                    parameters=[{
+                        "yaml_filename": mask,
+                        "topic_name": f"/{prefix}_filter_mask",
+                        "frame_id": "map",
+                        "use_sim_time": use_sim == "true",
+                    }],
+                )
+            )
+            actions.append(
+                Node(
+                    package="nav2_map_server",
+                    executable="costmap_filter_info_server",
+                    name=f"{prefix}_filter_info_server",
+                    output="screen",
+                    parameters=[{
+                        "type": ftype,
+                        "filter_info_topic": info_topic,
+                        "mask_topic": f"/{prefix}_filter_mask",
+                        "base": base,
+                        "multiplier": mult,
+                        "use_sim_time": use_sim == "true",
+                    }],
+                )
+            )
+            filter_nodes += [f"{prefix}_mask_server", f"{prefix}_filter_info_server"]
+        actions.append(
+            Node(
+                package="nav2_lifecycle_manager",
+                executable="lifecycle_manager",
+                name="lifecycle_manager_costmap_filters",
+                output="screen",
+                parameters=[{
+                    "use_sim_time": use_sim == "true",
+                    "autostart": True,
+                    "bond_timeout": 4.0,
+                    "node_names": filter_nodes,
+                }],
+            )
+        )
+        actions.append(LogInfo(msg=f"[ob15 navigation] costmap filters ON: {keepout_mask}, {speed_mask}"))
 
     # ── Nav2 core (planner + controller + recoveries + BT) ───────────────
     nav2_core_actions.append(
@@ -223,7 +402,26 @@ def _nav2_nodes(context, *args, **kwargs):
                 nav2_params,
                 {"use_sim_time": use_sim == "true"},
             ],
-            remappings=[("cmd_vel", "/cmd_vel_raw")],  # routed through robot_safety cmd_vel_limiter
+            # Routed through velocity_smoother before it reaches the shared /cmd_vel_raw
+            # topic (see nav2_params.yaml's velocity_smoother block for the full chain).
+            remappings=[("cmd_vel", "/cmd_vel_nav_unsmoothed")],
+        )
+    )
+    nav2_core_actions.append(
+        Node(
+            package="nav2_velocity_smoother",
+            executable="velocity_smoother",
+            name="velocity_smoother",
+            output="screen",
+            parameters=[
+                nav2_params,
+                {"use_sim_time": use_sim == "true"},
+            ],
+            remappings=[
+                ("cmd_vel", "/cmd_vel_nav_unsmoothed"),
+                ("cmd_vel_smoothed", "/cmd_vel_raw"),  # shared with xbox_teleop_node -- see
+                # nav2_params.yaml's velocity_smoother comment for why this isn't arbitration
+            ],
         )
     )
     nav2_core_actions.append(
@@ -236,6 +434,16 @@ def _nav2_nodes(context, *args, **kwargs):
                 nav2_params,
                 {"use_sim_time": use_sim == "true"},
             ],
+            # Without this, spin/backup publish straight to /cmd_vel, which
+            # cmd_vel_limiter ALSO publishes to unconditionally at 30Hz -- with nothing
+            # arriving on /cmd_vel_raw during a recovery, its 0.5s watchdog fires and it
+            # publishes zero every ~33ms, so kiwi_drive sees roughly 3 zero Twists per
+            # real recovery Twist and the base barely moves -> spin/backup time out.
+            # Worse, it's a safety bypass -- recovery motion skipped the limiter's
+            # clipping/slew AND the E-stop gate entirely. Route through the same path as
+            # controller_server -> velocity_smoother -> /cmd_vel_raw -> cmd_vel_limiter
+            # -> /cmd_vel.
+            remappings=[("cmd_vel", "/cmd_vel_nav_unsmoothed")],
         )
     )
     nav2_core_actions.append(
@@ -246,7 +454,19 @@ def _nav2_nodes(context, *args, **kwargs):
             output="screen",
             parameters=[
                 nav2_params,
-                {"use_sim_time": use_sim == "true"},
+                {
+                    "use_sim_time": use_sim == "true",
+                    # Stock Nav2 trees minus BackUp (no rear sensing; see the XML headers).
+                    # Absolute paths, so set here rather than in nav2_params.yaml.
+                    "default_nav_to_pose_bt_xml": os.path.join(
+                        pkg_bringup, "behavior_trees",
+                        "navigate_to_pose_w_replanning_and_recovery.xml",
+                    ),
+                    "default_nav_through_poses_bt_xml": os.path.join(
+                        pkg_bringup, "behavior_trees",
+                        "navigate_through_poses_w_replanning_and_recovery.xml",
+                    ),
+                },
             ],
         )
     )
@@ -271,6 +491,7 @@ def _nav2_nodes(context, *args, **kwargs):
                 "node_names": [
                     "planner_server",
                     "controller_server",
+                    "velocity_smoother",
                     "behavior_server",
                     "bt_navigator",
                 ],
@@ -347,6 +568,34 @@ def generate_launch_description():
             default_value="true",
             description="When false, strips depth_cloud from Nav2 costmap observation_sources "
             "so costmaps don't stall waiting for a PointCloud2 that never arrives.",
+        ),
+        DeclareLaunchArgument(
+            "use_costmap_filters",
+            default_value="false",
+            description="Keepout + speed-limit masks from robot_zones. Only honoured with "
+            "map_mode:=localize on the map the masks were drawn for (robot_zones/maps/).",
+        ),
+        DeclareLaunchArgument(
+            "keepout_mask",
+            default_value=_robot_zones_map("keepout_mask.yaml"),
+        ),
+        DeclareLaunchArgument(
+            "speed_mask",
+            default_value=_robot_zones_map("speed_mask.yaml"),
+        ),
+        DeclareLaunchArgument(
+            "static_map",
+            default_value="",
+            description="Optional second map for the global static layer (served on "
+            "/map_static), e.g. robot_zones/maps/apartment.yaml while AMCL uses the "
+            "lidar-plane map passed as map:=. localize mode only.",
+        ),
+        DeclareLaunchArgument(
+            "local_costmap_3d",
+            default_value="stvl",
+            description="'stvl' = obstacle_layer (/scan) + Spatio-Temporal Voxel Layer "
+            "(RealSense cloud); 'voxel' = single nav2 VoxelLayer. Falls back to 'voxel' "
+            "automatically if spatio_temporal_voxel_layer isn't installed.",
         ),
         OpaqueFunction(function=_nav2_nodes),
     ])

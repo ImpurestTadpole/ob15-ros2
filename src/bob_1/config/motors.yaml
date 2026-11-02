@@ -1,16 +1,23 @@
 # Bob-1 wheel motor configuration for sts3215_node
 #
-# Bob-1 uses three STS3215 servos in wheel (velocity) mode to drive its
-# omni wheels.  Assign each motor a unique bus ID via the Feetech
-# configurator and update motor_ids below.
+# CORRECTED (see ros2_ws/src/ob15_description/config/ob15_base_only_motors.yaml
+# for the full incident writeup): motor_ids [1,2,3] on this port were WRONG --
+# a live motion test confirmed a "forward" command actually moved the LEFT ARM,
+# not the wheels. IDs 1-6 on /dev/ttyACM0 are the left arm's own joints; the
+# base wheels are actually IDs 7, 8, 9 (lerobot's OB15Config convention: arms
+# 1-6 + base 7-9 sharing this bus). Every previous "Motor ID 1/2/3 OK" log from
+# sts3215_node only proved those IDs have *a* servo answering -- the arm's --
+# not that they're the wheels. Don't trust that log line alone as ID proof.
 #
-# Wheel layout (viewed from above):
+# Wheel layout (viewed from above) -- IDs below are unverified per-wheel
+# identity; bench-verify each one individually (wheels off the ground) before
+# trusting odometry or Nav2 motion built on this mapping:
 #
-#          wheel_3 (rear, ID 3)
+#          wheel_3 (rear, ID 8)
 #              |
 #        base_link
 #       /           \
-# wheel_1 (ID 1)  wheel_2 (ID 2)
+# wheel_1 (ID 9)  wheel_2 (ID 7)
 # (front-left)    (front-right)
 
 sts3215_node:
@@ -20,7 +27,7 @@ sts3215_node:
 
     # ── Motor ↔ joint mapping ─────────────────────────────────────────────
     # Bus IDs must match what was programmed onto each servo.
-    motor_ids:   [1,         2,         3        ]
+    motor_ids:   [9,         7,         8        ]
     joint_names: ["wheel_1", "wheel_2", "wheel_3"]
 
     # Wheel mode: velocity commands via WriteSpe / SyncWriteSpe

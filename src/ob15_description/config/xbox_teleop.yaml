@@ -1,0 +1,24 @@
+# Params for xbox_teleop_node.py. Defaults match the standard xpad button/axis
+# ordering (A=0, B=1, X=2, Y=3, LB=4, RB=5, left stick: axis0=X/axis1=Y, right
+# stick: axis3=X) -- verify against `ros2 topic echo /joy` before trusting this.
+xbox_teleop_node:
+  ros__parameters:
+    axis_linear_x: 1        # left stick Y -> forward/back
+    axis_linear_y: 0        # left stick X -> strafe
+    axis_angular_yaw: 3     # right stick X -> rotate
+    button_speed_down: 4    # LB
+    button_speed_up: 5      # RB
+    button_activate: 0      # A -- sticks start driving
+    button_deactivate: 1    # B -- stop all input immediately
+    button_mapping_resume: 2  # X
+    button_mapping_pause: 3   # Y
+    deadzone: 0.08
+    max_linear_vel: 0.3     # m/s at speed_scale=1.0 -- matches nav2_params.yaml/robot_safety limits
+    max_angular_vel: 1.0    # rad/s at speed_scale=1.0
+    speed_scale_initial: 0.5
+    speed_scale_step: 0.1
+    speed_scale_min: 0.2
+    speed_scale_max: 1.0
+    joy_timeout_s: 0.5
+    publish_rate_hz: 20.0
+    pause_service: /slam_toolbox/pause_new_measurements

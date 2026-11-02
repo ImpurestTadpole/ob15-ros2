@@ -1,5 +1,7 @@
-planning_plugins:
-  - ompl_interface/OMPLPlanner
+# MoveIt 2.5 (Humble, what's installed) reads the singular planning_plugin string.
+# The plural planning_plugins list is Iron+ syntax: Humble ignores it and silently
+# falls back to CHOMP (confirmed live -- every request went to chomp_optimizer).
+planning_plugin: ompl_interface/OMPLPlanner
 
 request_adapters: >-
   default_planner_request_adapters/AddTimeOptimalParameterization

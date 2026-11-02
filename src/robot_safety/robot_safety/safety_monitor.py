@@ -28,6 +28,14 @@ publishers on one topic is a real bug.
 
 Parameters:
   imu_topic                    default /imu
+  imu_target_frame             default ''   (empty = use the IMU's own axes, z assumed
+                               vertical). Set e.g. 'base_link' for an IMU that isn't
+                               mounted z-up, like the head RealSense (optical frame, and
+                               the head tilts): accel is rotated into that frame via TF
+                               before z is dropped.
+  require_imu                  default True (False = no IMU on this robot: skip the
+                               stale-IMU fail-safe and impact detection entirely)
+  startup_grace_s              default 10.0 (no stale-IMU E-stop before this)
   cmd_vel_topic                default /cmd_vel
   odom_topic                   default /odom
   accel_threshold_m_s2         default 8.0  (about 0.8g — heavy bump)
@@ -40,11 +48,29 @@ Parameters:
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import Imu
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
+
+
+def _rotate(q, v):
+    """Rotate vector v=(x, y, z) by unit quaternion q=(x, y, z, w)."""
+    qx, qy, qz, qw = q
+    vx, vy, vz = v
+    # t = 2 * cross(q.xyz, v); v' = v + w*t + cross(q.xyz, t)
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+    return (
+        vx + qw * tx + (qy * tz - qz * ty),
+        vy + qw * ty + (qz * tx - qx * tz),
+        vz + qw * tz + (qx * ty - qy * tx),
+    )
 
 
 class SafetyMonitor(Node):
@@ -62,6 +88,9 @@ class SafetyMonitor(Node):
         self.declare_parameter('self_collision_topic', '/self_collision')
         self.declare_parameter('require_self_collision_monitor', False)
         self.declare_parameter('self_collision_timeout_s', 0.5)
+        self.declare_parameter('startup_grace_s', 10.0)
+        self.declare_parameter('imu_target_frame', '')
+        self.declare_parameter('require_imu', True)
 
         self.accel_threshold = self.get_parameter('accel_threshold_m_s2').value
         self.imu_timeout_s = self.get_parameter('imu_timeout_s').value
@@ -69,10 +98,30 @@ class SafetyMonitor(Node):
             'require_self_collision_monitor'
         ).value
         self.self_collision_timeout_s = self.get_parameter('self_collision_timeout_s').value
+        self.startup_grace_s = self.get_parameter('startup_grace_s').value
+        self.imu_target_frame = self.get_parameter('imu_target_frame').value
+        self.require_imu = self.get_parameter('require_imu').value
 
-        self.imu_sub = self.create_subscription(
-            Imu, self.get_parameter('imu_topic').value, self._on_imu, 10,
-        )
+        # Rotation target_frame <- imu frame, refreshed at 20 Hz rather than per message
+        # (the RealSense IMU runs at ~200 Hz; the head joints only move at servo speed).
+        self._imu_rotation = None
+        self._imu_frame = None
+        if self.imu_target_frame:
+            self.tf_buffer = Buffer()
+            self.tf_listener = TransformListener(self.tf_buffer, self)
+            self.create_timer(0.05, self._refresh_imu_rotation)
+
+        if self.require_imu:
+            # Sensor-data (best-effort) QoS: a RELIABLE subscriber never matches a
+            # best-effort publisher such as realsense2_camera's /camera/camera/imu, so the
+            # stale-IMU fail-safe would latch E-stop with the IMU publishing fine.
+            self.imu_sub = self.create_subscription(
+                Imu, self.get_parameter('imu_topic').value, self._on_imu, qos_profile_sensor_data,
+            )
+        else:
+            self.get_logger().warn(
+                'require_imu=false: no IMU impact detection and no stale-IMU fail-safe'
+            )
         self.self_collision_sub = self.create_subscription(
             Bool, self.get_parameter('self_collision_topic').value, self._on_self_collision, 10,
         )
@@ -95,17 +144,43 @@ class SafetyMonitor(Node):
         self.last_imu_time = None
         self.last_self_collision_time = None
         self.self_collision_active = False
+        self.start_time = self.get_clock().now()
 
         # Publish initial state, and fail-safe if the IMU goes stale
         self.create_timer(0.1, self._publish_estop)
 
         self.get_logger().info(
-            f'safety_monitor: accel_threshold={self.accel_threshold} m/s²'
+            f'safety_monitor: accel_threshold={self.accel_threshold} m/s², '
+            f'imu_topic={self.get_parameter("imu_topic").value if self.require_imu else "none"}, '
+            f'imu_target_frame={self.imu_target_frame or "(imu axes)"}'
         )
+
+    def _refresh_imu_rotation(self):
+        if self._imu_frame is None:
+            return
+        try:
+            tf = self.tf_buffer.lookup_transform(
+                self.imu_target_frame, self._imu_frame, Time()
+            )
+        except TransformException as exc:
+            self.get_logger().warn(
+                f'No TF {self.imu_target_frame} <- {self._imu_frame} yet ({exc}); '
+                f'IMU impact detection paused (stale-IMU fail-safe still active)',
+                throttle_duration_sec=10.0,
+            )
+            return
+        r = tf.transform.rotation
+        self._imu_rotation = (r.x, r.y, r.z, r.w)
 
     def _on_imu(self, msg: Imu):
         self.last_imu_time = self.get_clock().now()
-        ax, ay = msg.linear_acceleration.x, msg.linear_acceleration.y
+        a = (msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z)
+        if self.imu_target_frame:
+            self._imu_frame = msg.header.frame_id
+            if self._imu_rotation is None:
+                return  # message still counts as a heartbeat; no impact check without TF
+            a = _rotate(self._imu_rotation, a)
+        ax, ay = a[0], a[1]
         # Don't include z because it includes gravity; we want only horizontal impacts
         magnitude = (ax * ax + ay * ay) ** 0.5
         if magnitude > self.accel_threshold:
@@ -136,7 +211,17 @@ class SafetyMonitor(Node):
         # TODO: velocity mismatch detection (compare cmd_vel to odom.twist.twist)
 
     def _publish_estop(self):
-        imu_stale = (
+        # Grace period: BNO055 (and self_collision_monitor, if required) take longer to
+        # publish their first message than the stale timeouts below -- without this, the
+        # stale check always trips at startup (before the driver has even configured the
+        # device), latches E-stop, and nothing ever clears it. Don't fail-safe on a sensor
+        # we haven't seen YET; only on one we've seen and then lost, once past this window.
+        past_grace = (
+            (self.get_clock().now() - self.start_time).nanoseconds
+            > self.startup_grace_s * 1e9
+        )
+
+        imu_stale = self.require_imu and past_grace and (
             self.last_imu_time is None
             or (self.get_clock().now() - self.last_imu_time).nanoseconds
             > self.imu_timeout_s * 1e9
@@ -147,7 +232,7 @@ class SafetyMonitor(Node):
                 f'failing safe, triggering E-stop'
             )
 
-        self_collision_stale = (
+        self_collision_stale = past_grace and (
             self.require_self_collision_monitor
             and (
                 self.last_self_collision_time is None
@@ -186,7 +271,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

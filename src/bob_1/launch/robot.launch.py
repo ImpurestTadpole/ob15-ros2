@@ -7,9 +7,9 @@ Always starts:
   • kiwi_drive_node         – 3-wheel holonomic kinematics (/cmd_vel → wheels, /odom, /tf if EKF off)
 
 By default (use_imu:=true, **required for deployment-grade odometry**):
-  • imu.launch.py  – ICM-20948 + Madgwick + EKF fusing wheel /odom + IMU into odom→base_link
+  • imu.launch.py  – BNO055 (on-chip NDOF fusion) + EKF fusing wheel /odom + IMU into odom→base_link
   • kiwi publish_tf is forced false (EKF owns odom→base_link). Set use_imu:=false only for
-    bench / simulation without ros2_icm20948, or when running imu.launch.py in a second terminal
+    bench / simulation without the bno055 driver, or when running imu.launch.py in a second terminal
     (then set publish_kiwi_tf:=false yourself).
 
 Conditionally starts (pass use_<sensor>:=true, both default to true):
@@ -144,8 +144,12 @@ def _build_robot_nodes(context, *args, **kwargs):
                     "i2c_bus": LaunchConfiguration("imu_i2c_bus"),
                     "i2c_address": LaunchConfiguration("imu_i2c_address"),
                     "frame_id": LaunchConfiguration("imu_frame_id"),
-                    "pub_rate": LaunchConfiguration("imu_pub_rate"),
-                    "use_mag": LaunchConfiguration("imu_use_mag"),
+                    "data_query_frequency": LaunchConfiguration("imu_pub_rate"),
+                    # imu_use_mag is no longer forwarded: the BNO055 fuses its
+                    # magnetometer on-chip in NDOF mode (imu.launch.py sets
+                    # operation_mode 0x0C) — there's no separate Madgwick step
+                    # left to toggle mag use on. The imu_use_mag CLI arg is kept
+                    # declared below for backward compatibility but is a no-op.
                 }.items(),
             ),
         )
@@ -275,17 +279,17 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "use_imu",
             default_value="true",
-            description="Start imu.launch.py (ICM-20948 + Madgwick + EKF). Set false only without driver.",
+            description="Start imu.launch.py (BNO055 NDOF fusion + EKF). Set false only without driver.",
         ),
         DeclareLaunchArgument(
             "imu_i2c_bus",
             default_value="7",
-            description="Linux I2C bus index for ICM-20948 (Orin header often 7)",
+            description="Linux I2C bus index for the BNO055 (confirmed 7 on this robot via i2cdetect)",
         ),
         DeclareLaunchArgument(
             "imu_i2c_address",
-            default_value="104",
-            description="Decimal I2C address: 104=0x68, 105=0x69",
+            default_value="40",
+            description="Decimal I2C address: 40=0x28 (confirmed live via CHIP_ID readback)",
         ),
         DeclareLaunchArgument(
             "imu_frame_id",
@@ -300,7 +304,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "imu_use_mag",
             default_value="false",
-            description="Madgwick uses magnetometer (usually false on metal chassis)",
+            description="No-op: the BNO055 always fuses its magnetometer on-chip in NDOF mode. "
+            "Kept declared only for backward compatibility with existing CLI invocations.",
         ),
         DeclareLaunchArgument(
             "use_lidar", default_value="true",

@@ -30,9 +30,14 @@ Registration defaults to **planar motion** (`--Reg/Force3DoF true`): without thi
 full 6DoF and tilt **`map`**, so **`/scan` and `/rtabmap/cloud_map` look “vertical” in RViz** even when
 the LD06 is mounted correctly. Override in `rtabmap_args` if you need 6DoF (e.g. drones).
 
-Save 2D occupancy for Nav2 (grid from RTAB-Map):
-  ros2 run nav2_map_server map_saver_cli -f ~/maps/rtabmap_2d -t /rtabmap/grid_map \\
-    --ros-args -p save_map_timeout:=5000
+Save 2D occupancy for Nav2 (grid from RTAB-Map). Two things that look right but aren't,
+confirmed the hard way on real hardware:
+  - The topic is /rtabmap/map, NOT /rtabmap/grid_map -- that name doesn't exist in this
+    RTAB-Map version (check `ros2 topic list | grep -i map` if this ever drifts again).
+  - save_map_timeout is typed double -- passing a bare integer (5000) is rejected outright
+    ("is of type {double}, setting it to {integer} is not allowed"); it must be 5000.0.
+  ros2 run nav2_map_server map_saver_cli -f ~/maps/rtabmap_2d -t /rtabmap/map \\
+    --ros-args -p save_map_timeout:=5000.0
 
 Shutdown RTAB-Map cleanly so ~/.ros or database_path is flushed.
 

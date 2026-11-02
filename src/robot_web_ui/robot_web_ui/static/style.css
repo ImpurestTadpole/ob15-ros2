@@ -574,3 +574,26 @@ button, input, select {
   .info-btn { margin-left: 0; order: 3; }
   .tabs { overflow-x: auto; }
 }
+
+/* ── GO TO card (named-place navigation) ─────────────────────────────── */
+.goto-card { margin: 0 20px 18px; }
+.goto-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.goto-field { flex: 1 1 220px; margin: 0; }
+.goto-field select { width: 100%; }
+.goto-actions { display: flex; gap: 8px; }
+.goto-status {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  min-height: 1.3em;
+}
+.goto-status.ok { color: var(--green); }
+.goto-status.err { color: var(--red); }
+.goto-hint { margin: 0; font-size: 0.72rem; color: var(--ink-soft); line-height: 1.5; }
+.led.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(47, 174, 83, 0.22); }
+.led.err { background: var(--red); box-shadow: 0 0 0 3px rgba(232, 52, 26, 0.22); }

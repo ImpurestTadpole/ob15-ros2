@@ -2,12 +2,14 @@
 # LibRealSense 2.57+ NEON point cloud registers ROS params under pointcloud__neon_.* (see
 # named_filter.cpp). robot.launch also passes pointcloud.enable:=true (rs_launch whitelist);
 # keep both: short names for launch/docs, neon_* so declare_parameter overrides match the driver.
-# stream_filter: 2 = color texture (RS2_STREAM_COLOR); 1 = depth, 3 = IR.
+# stream_filter: 0 = no texture (plain XYZ), 2 = color texture (RS2_STREAM_COLOR), 1 = depth,
+#   3 = IR. 0 here: STVL and the costmaps only use XYZ, and texturing each point against the
+#   colour frame was a large share of the RealSense node's Jetson CPU (cloud ran at 3-6 Hz).
 # enable_rgbd: RTAB-Map uses /color + /aligned_depth, not the combined rgbd message.
 enable_sync: true
-align_depth.enable: true
+align_depth.enable: false  # robot_nav.launch.py sets this explicitly (on for RTAB-Map)
 enable_rgbd: false
 pointcloud.enable: true
 pointcloud__neon_.enable: true
-pointcloud__neon_.stream_filter: 2
+pointcloud__neon_.stream_filter: 0
 pointcloud__neon_.allow_no_texture_points: true

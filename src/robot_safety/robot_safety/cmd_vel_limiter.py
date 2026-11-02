@@ -210,10 +210,16 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        # Send a final zero before exit
-        node.cmd_pub.publish(Twist())
+        # Send a final zero before exit (best-effort -- context may already be
+        # shut down if launch's SIGINT handler raced ahead of us here).
+        if rclpy.ok():
+            try:
+                node.cmd_pub.publish(Twist())
+            except Exception:
+                pass
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

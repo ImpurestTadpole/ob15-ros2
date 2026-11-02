@@ -4,18 +4,22 @@ robot_lerobot_bridge — ZMQ shim bridge node.
 Accepts RunPolicy action goals from skill_executor and mediates the mode
 switch between ROS2 navigation and LeRobot policy execution:
 
-  NavMode: sts3215_node owns bus1 (wheels) — Nav2 commands base
-  PolicyMode: ob15_host owns bus1+bus2 (arms + wheels) — policy commands all
+  NavMode: sts3215_node owns bus1 (wheels), head_feedback_node owns bus2 (head)
+  PolicyMode: ob15_host owns bus1+bus2 (arms + wheels + head + lift)
 
 Mode switch sequence on RunPolicy goal:
   1. Cancel Nav2 goals
-  2. Shutdown sts3215 lifecycle node (releases bus1)
+  2. Release every bus_owner_nodes bus via <node>/enable_bus false
   3. Start ob15_host subprocess (acquires bus1 + bus2)
   4. Run inference client subprocess with requested policy
   5. Wait for inference to finish or timeout
   6. Kill ob15_host
-  7. Re-activate sts3215 (returns bus1 to Nav2)
+  7. <node>/enable_bus true (returns the buses to nav)
   8. Report success/failure
+
+~/lerobot_mode (std_srvs/SetBool) runs steps 1-2 (true) or 7 (false) on their own,
+so skill_executor can pre-position arms/head/lift before RunPolicy without sharing
+a bus with the nav nodes.
 
 The 15D action space (12 arm joints + 3 base velocity) is handled entirely
 within ob15_host and the inference client — this node only manages process
@@ -36,11 +40,9 @@ from typing import Optional
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.lifecycle import LifecycleNode
 from rclpy.node import Node
-from lifecycle_msgs.srv import ChangeState, GetState
-from lifecycle_msgs.msg import Transition
 from action_msgs.srv import CancelGoal
+from std_srvs.srv import SetBool
 
 from skill_msgs.action import RunPolicy
 
@@ -50,14 +52,14 @@ from skill_msgs.action import RunPolicy
 # ---------------------------------------------------------------------------
 
 _DEFAULT_LEROBOT_PYTHON = str(
-    Path.home() / "miniconda3" / "envs" / "lerobot" / "bin" / "python"
+    Path.home() / "miniforge3" / "envs" / "lerobot" / "bin" / "python"
 )
 _DEFAULT_HOST_MODULE = "lerobot.robots.ob15.ob15_host"
 _HOST_STARTUP_TIMEOUT_S = 15.0
 _HOST_POLL_INTERVAL_S = 0.25
 _HOST_PORT_PROBE_TIMEOUT_S = 0.3
 _NAV2_CANCEL_TIMEOUT_S = 5.0
-_STS_TRANSITION_TIMEOUT_S = 10.0
+_BUS_SERVICE_TIMEOUT_S = 5.0
 
 
 def _tcp_port_open(host: str, port: int, timeout_s: float = _HOST_PORT_PROBE_TIMEOUT_S) -> bool:
@@ -98,7 +100,11 @@ class BridgeNode(Node):
         self.declare_parameter("ob15_host_module", _DEFAULT_HOST_MODULE)
         self.declare_parameter("zmq_cmd_port", 5555)
         self.declare_parameter("zmq_obs_port", 5556)
-        self.declare_parameter("sts3215_node_name", "/sts3215_node")
+        # Every nav-side node holding a Feetech serial port. Each must release it via
+        # <node>/enable_bus before ob15_host (or the pre-position runner) opens the
+        # buses -- two processes on one bus corrupt each other's packets.
+        # /sts3215_node = wheels on ttyACM0, /head_feedback_node = head on ttyACM1.
+        self.declare_parameter("bus_owner_nodes", ["/sts3215_node", "/head_feedback_node"])
         # Inference must run as a ZMQ *client* to ob15_host (which owns the
         # physical buses at this point in the handoff) -- never "ob15" direct
         # hardware, which would contend for the same serial ports ob15_host
@@ -122,20 +128,27 @@ class BridgeNode(Node):
             callback_group=cb,
         )
 
-        # sts3215 lifecycle clients
-        sts_name = self.get_parameter("sts3215_node_name").value
-        self._sts_change = self.create_client(
-            ChangeState, f"{sts_name}/change_state", callback_group=cb
-        )
-        self._sts_get = self.create_client(
-            GetState, f"{sts_name}/get_state", callback_group=cb
+        # sts3215_node is a plain rclcpp::Node (not lifecycle), so bus handoff goes
+        # through its ~/enable_bus SetBool service rather than change_state.
+        self._bus_clients = {
+            name: self.create_client(SetBool, f"{name}/enable_bus", callback_group=cb)
+            for name in self.get_parameter("bus_owner_nodes").value
+        }
+
+        # Lets skill_executor hand the buses to LeRobot BEFORE RunPolicy, so its
+        # ready-pose pre-positioning doesn't share a bus with the nav nodes.
+        # data=true: cancel Nav2 + release buses. data=false: nav reacquires them.
+        self._mode_srv = self.create_service(
+            SetBool, "~/lerobot_mode", self._lerobot_mode_cb, callback_group=cb
         )
 
-        # Action server
+        # Action server. "~/" so it resolves to /lerobot_bridge_node/run_policy --
+        # what skill_executor calls. Plain "run_policy" resolved to /run_policy and
+        # skill_executor's wait_for_server always timed out.
         self._action_server = ActionServer(
             self,
             RunPolicy,
-            "run_policy",
+            "~/run_policy",
             goal_callback=self._goal_cb,
             cancel_callback=self._cancel_cb,
             execute_callback=self._execute_cb,
@@ -176,18 +189,17 @@ class BridgeNode(Node):
             goal_handle.publish_feedback(feedback)
             await self._cancel_nav2()
 
-            # 2. Shutdown sts3215 to release bus1
+            # 2. Release every nav-side serial bus
             feedback.status = "releasing_bus"
             goal_handle.publish_feedback(feedback)
-            ok = await self._sts_transition(Transition.TRANSITION_DEACTIVATE)
+            ok = await self._set_nav_buses(enable=False)
             if not ok:
                 self.get_logger().error(
-                    "sts3215 deactivate failed or timed out — aborting RunPolicy. "
-                    "Starting ob15_host now would contend for the same serial bus. "
-                    "Ensure bringup.launch.py is running with a lifecycle sts3215_node."
+                    "Bus release failed — aborting RunPolicy. Starting ob15_host now "
+                    "would contend for a serial bus a nav node still holds."
                 )
                 result.success = False
-                result.failure_reason = "sts3215 bus release failed"
+                result.failure_reason = "bus release failed"
                 goal_handle.abort()
                 return result
 
@@ -223,13 +235,13 @@ class BridgeNode(Node):
             self._stop_inference()
             self._stop_ob15_host()
 
-            # 7. Re-activate sts3215
+            # 7. Hand the buses back to nav
             feedback.status = "restoring_nav"
             goal_handle.publish_feedback(feedback)
-            ok = await self._sts_transition(Transition.TRANSITION_ACTIVATE)
+            ok = await self._set_nav_buses(enable=True)
             if not ok:
                 self.get_logger().warn(
-                    "sts3215 re-activate failed — restart bringup.launch.py manually"
+                    "Bus reacquire failed — call <node>/enable_bus true or restart nav_bringup"
                 )
 
             with self._lock:
@@ -257,30 +269,52 @@ class BridgeNode(Node):
         # Fire and forget — best effort; don't block policy start
         self.get_logger().info("Nav2 goals cancellation requested")
 
-    # ── sts3215 lifecycle ────────────────────────────────────────────────────
+    # ── nav-side serial bus handoff ──────────────────────────────────────────
 
-    async def _sts_transition(self, transition_id: int) -> bool:
-        # Note: must await the future directly rather than call
-        # rclpy.spin_until_future_complete() here -- this coroutine is already
-        # running inside the executor's spin loop, and re-entering spin from
-        # within a callback it's driving deadlocks under the default
-        # single-threaded executor.
-        if not self._sts_change.wait_for_service(timeout_sec=_STS_TRANSITION_TIMEOUT_S):
-            return False
-        req = ChangeState.Request()
-        req.transition.id = transition_id
-        fut = self._sts_change.call_async(req)
-        timer = self.create_timer(
-            _STS_TRANSITION_TIMEOUT_S, lambda: fut.cancel() if not fut.done() else None
+    async def _lerobot_mode_cb(self, request, response):
+        if request.data:
+            await self._cancel_nav2()
+        response.success = await self._set_nav_buses(enable=not request.data)
+        response.message = (
+            ("buses released to LeRobot" if request.data else "buses returned to nav")
+            if response.success else "bus handoff failed -- see bridge log"
         )
-        try:
-            result = await fut
-            return result.success
-        except Exception:
-            return False
-        finally:
-            timer.cancel()
-            self.destroy_timer(timer)
+        return response
+
+    async def _set_nav_buses(self, enable: bool) -> bool:
+        """Release (enable=False) or reacquire every nav-side serial bus.
+
+        A node whose service isn't up doesn't hold a port, so it's skipped with a
+        warning; a node that answers but fails (or times out) is a hard failure --
+        it may still own the port. Awaits futures directly rather than
+        spin_until_future_complete(): this runs inside the executor's own spin
+        loop, and re-entering spin from a callback deadlocks.
+        """
+        ok = True
+        for name, client in self._bus_clients.items():
+            if not client.wait_for_service(timeout_sec=_BUS_SERVICE_TIMEOUT_S):
+                self.get_logger().warn(f"{name}/enable_bus unavailable -- assuming it holds no bus")
+                continue
+            fut = client.call_async(SetBool.Request(data=enable))
+            timer = self.create_timer(
+                _BUS_SERVICE_TIMEOUT_S, lambda f=fut: f.cancel() if not f.done() else None
+            )
+            try:
+                res = await fut
+                if res is None or not res.success:
+                    ok = False
+                    self.get_logger().error(
+                        f"{name}/enable_bus({enable}) failed: {getattr(res, 'message', 'timeout')}"
+                    )
+                else:
+                    self.get_logger().info(f"{name}: {res.message}")
+            except Exception as exc:
+                ok = False
+                self.get_logger().error(f"{name}/enable_bus({enable}) error: {exc}")
+            finally:
+                timer.cancel()
+                self.destroy_timer(timer)
+        return ok
 
     # ── ob15_host process ───────────────────────────────────────────────────
 

@@ -27,6 +27,7 @@ from ament_index_python.packages import get_package_share_directory
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, RegisterEventHandler, UnsetEnvironmentVariable
+from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
@@ -91,6 +92,9 @@ def generate_launch_description():
         "use_mock_arm_hardware", default_value="true",
         description="See ob15.xacro -- must stay true until a real ob15_hardware plugin exists",
     )
+    # false = headless (move_group only). Run RViz on PC1 instead of the Jetson;
+    # moveit-ros-visualization isn't even installed on the Jetson.
+    use_rviz_arg = DeclareLaunchArgument("use_rviz", default_value="true")
 
     # ── robot_description ────────────────────────────────────────────────
     robot_description_content = Command([
@@ -143,14 +147,13 @@ def generate_launch_description():
         parameters=[robot_description],
     )
 
-    # ob15.srdf's virtual_joint fixes base_link to a "world" frame that
-    # nothing else publishes in this demo (on the real robot, world would
-    # come from Nav2's map->odom->base_link chain instead) -- provide it
-    # statically so MoveIt/RViz have a frame to plan and display in.
+    # ob15.srdf's virtual_joint floats base_link under "odom", read from TF. On the
+    # real robot the EKF publishes odom->base_link; this sandbox has no base, so
+    # pin it at the odom origin.
     static_world_tf_node = Node(
         package="tf2_ros",
         executable="static_transform_publisher",
-        arguments=["--frame-id", "world", "--child-frame-id", "base_link"],
+        arguments=["--frame-id", "odom", "--child-frame-id", "base_link"],
     )
 
     move_group_node = Node(
@@ -175,6 +178,7 @@ def generate_launch_description():
         executable="rviz2",
         output="screen",
         arguments=["-d", rviz_config] if os.path.isfile(rviz_config) else [],
+        condition=IfCondition(LaunchConfiguration("use_rviz")),
         parameters=[
             robot_description,
             robot_description_semantic,
@@ -233,6 +237,7 @@ def generate_launch_description():
     return LaunchDescription([
         *[UnsetEnvironmentVariable(name) for name in _SNAP_ENV_LEAKS],
         use_mock_hardware_arg,
+        use_rviz_arg,
         robot_state_publisher_node,
         static_world_tf_node,
         controller_manager_node,

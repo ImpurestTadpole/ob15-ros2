@@ -20,7 +20,7 @@ skill_executor  (skill_executor_node.py)
         │  3. one-shot subprocess: lerobot CLI sets lift to zone.lift_height_mm
         │  4. RunPolicy goal → bridge node
         ▼
-robot_lerobot_bridge  (bridge_node.py, action server "run_policy")
+robot_lerobot_bridge  (bridge_node.py, action server "/lerobot_bridge_node/run_policy")
         │  1. cancel Nav2 goal
         │  2. lifecycle-deactivate sts3215_node (releases bus1 — wheels)
         │  3. spawn `ob15_host` subprocess (ZMQ host, binds bus1+bus2)

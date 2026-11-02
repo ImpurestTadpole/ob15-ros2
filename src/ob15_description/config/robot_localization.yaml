@@ -1,9 +1,17 @@
-# OB15 EKF — fuses kiwi wheel odometry with BNO055 (/bno055/imu).
+# OB15 EKF — fuses kiwi wheel odometry with the BNO055 (/bno055/imu).
 #
 # Frame conventions: world_frame = odom → EKF publishes odom → base_link.
 # When imu_type is bno055, kiwi_drive publish_tf is false and EKF owns that TF.
 #
 # Sensor matrix: [x, y, z, roll, pitch, yaw, vx, vy, vz, vroll, vpitch, vyaw, ax, ay, az]
+#
+# The RealSense D435i IMU (/camera/camera/imu) is deliberately NOT fused. It rides on the
+# pan/tilt head (head_camera -> head_tilt -> head_pan), and robot_localization only
+# rotates IMU data into base_link via TF -- it cannot subtract the head's own joint
+# velocity. Any head pan (e.g. head_scan_on_recovery.py sweeping during Nav2 recoveries)
+# would be integrated as base yaw and skew odom -> base_link. Re-add it only for a
+# body-fixed IMU, or if the head is guaranteed stationary while navigating.
+# (mast_flex_monitor.py still reads /camera/camera/imu directly; that's unaffected.)
 
 ekf_filter_node:
   ros__parameters:
