@@ -30,9 +30,8 @@ Usage:
   # Navigation-only, no arm/gripper ros2_control at all
   ros2 launch ob15_description full_bringup.launch.py start_arms:=false
 
-  # Jetson wiring + saved map, RTAB-Map mapping session
-  ros2 launch ob15_description full_bringup.launch.py \\
-    lidar_port:=/dev/ttyTHS1 map_mode:=localize map:=$HOME/maps/room_2d.yaml
+  # Any nav_bringup.launch.py argument passes straight through, e.g. map while driving:
+  ros2 launch ob15_description full_bringup.launch.py map_mode:=slam
 """
 
 import os
@@ -73,14 +72,12 @@ def generate_launch_description():
             # the default-joint-states fallback does (double /joint_states publishers) --
             # same start_arms-derived condition applies.
             "publish_real_head_joint_states": publish_default_joint_states,
-            "imu_type": LaunchConfiguration("imu_type"),
-            "lidar_port": LaunchConfiguration("lidar_port"),
-            "use_realsense": LaunchConfiguration("use_realsense"),
-            "use_rtabmap": LaunchConfiguration("use_rtabmap"),
-            "launch_navigation": LaunchConfiguration("launch_navigation"),
-            "map_mode": LaunchConfiguration("map_mode"),
-            "map": LaunchConfiguration("map"),
-            "use_safety": LaunchConfiguration("use_safety"),
+            # Nav/sensor settings (imu_type, map_mode, map, static_map, lidar_port,
+            # use_realsense, use_safety, ...) are deliberately NOT re-declared here:
+            # command-line values flow through to nav_bringup on their own, and
+            # nav_bringup's defaults stay the single source of truth. (They used to be
+            # copied here and drifted -- imu_type:=bno055 and map_mode:=slam after
+            # nav_bringup had moved to imu_type:=none on the apartment map.)
         }.items(),
     )
 
@@ -106,10 +103,12 @@ def generate_launch_description():
         executable="head_scan_on_recovery.py",
         name="head_scan_on_recovery",
         output="log",
-        # Needs head_controller (from bringup.launch.py) and Nav2's spin/backup/wait
-        # behavior servers (from nav_bringup.launch.py) both up, hence gated on
-        # both start_arms and launch_navigation.
-        condition=IfCondition(LaunchConfiguration("use_head_scan_on_recovery")),
+        # Needs head_controller from bringup.launch.py, so it only runs with start_arms.
+        # (Without Nav2 it just idles: it reacts to the spin/wait recovery actions.)
+        condition=IfCondition(PythonExpression([
+            "'", LaunchConfiguration("use_head_scan_on_recovery"), "' == 'true' and '",
+            LaunchConfiguration("start_arms"), "' == 'true'",
+        ])),
     )
 
     return LaunchDescription(
@@ -137,24 +136,12 @@ def generate_launch_description():
             DeclareLaunchArgument("finger_mesh_variant", default_value="detailed"),
             DeclareLaunchArgument("gripper_open_position", default_value="-2.44"),
             DeclareLaunchArgument(
-                "imu_type",
-                default_value="bno055",
-                description="bno055 (OB15 default) | icm20948 | none",
-            ),
-            DeclareLaunchArgument("lidar_port", default_value="/dev/ttyTHS1"),
-            DeclareLaunchArgument("use_realsense", default_value="true"),
-            DeclareLaunchArgument("use_rtabmap", default_value="false"),
-            DeclareLaunchArgument("launch_navigation", default_value="true"),
-            DeclareLaunchArgument("map_mode", default_value="slam"),
-            DeclareLaunchArgument("map", default_value=""),
-            DeclareLaunchArgument("use_safety", default_value="true"),
-            DeclareLaunchArgument(
                 "use_head_scan_on_recovery",
                 default_value="true",
                 description="Sweep head_tilt toward the floor when a Nav2 recovery "
-                "behavior (spin/backup/wait) fires, so depth_cloud gets a fresh look "
+                "behavior (spin/wait) fires, so depth_cloud gets a fresh look "
                 "at low obstacles (e.g. table legs) outside the fixed nav FOV. "
-                "Requires start_arms:=true and launch_navigation:=true.",
+                "Only started with start_arms:=true.",
             ),
             nav_bringup,
             arms_bringup,

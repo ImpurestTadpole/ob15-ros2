@@ -14,13 +14,15 @@ uses, so both launch files publish one consistent robot_description when run
 together for the full robot. robot_state_publisher ignores the <ros2_control> tags
 either way; they don't affect TF.
 
-Wheels use ttyACM1 / motor IDs 7-9 (see config/ob15_motors.yaml). Not the archived bob_1's motors.yaml.
+Wheels: bus1 (/dev/serial/by-id/...5AE6086368, shared with the left arm), motor IDs 7-9 --
+see config/ob15_motors.yaml. Normally included by nav_bringup.launch.py, which sets imu_type.
 
 Usage:
   ros2 launch ob15_description robot_nav.launch.py
   ros2 launch ob15_description robot_nav.launch.py lidar_port:=/dev/ttyUSB0
   ros2 launch ob15_description robot_nav.launch.py imu_type:=none use_realsense:=false
-  ros2 launch ob15_description robot_nav.launch.py imu_type:=icm20948
+  ros2 launch ob15_description robot_nav.launch.py imu_type:=bno055
+  ros2 launch ob15_description robot_nav.launch.py imu_type:=icm20948   # fallback IMU, if wired
 """
 
 import os
@@ -122,7 +124,7 @@ def _build_robot_nodes(context, *args, **kwargs):
     # and the fallback's 0.0.
     head_js_topic = "/head_feedback/joint_states"
     # Read-only arm positions (readonly_ids in the motors yamls): the wheel node reports
-    # the left arm (shares ttyACM0), head_feedback_node the right arm (ttyACM1).
+    # the left arm (shares bus1), head_feedback_node the right arm (shares bus2).
     left_arm_js_topic = "/arm_feedback/left/joint_states"
     right_arm_js_topic = "/arm_feedback/right/joint_states"
     if publish_default_js:
@@ -260,13 +262,10 @@ def _build_robot_nodes(context, *args, **kwargs):
         )
         # imu_icm20948.launch.py already includes EKF with /imu (Madgwick output)
     elif use_imu:
-        nodes.append(
-            LogInfo(
-                msg=(
-                    f"[ob15] robot_nav: unknown imu_type '{imu_type}' — "
-                    "use bno055, icm20948, or none."
-                ),
-            ),
+        # Fail loudly: carrying on would leave nothing publishing odom->base_link (kiwi TF
+        # is switched off whenever an IMU is expected), and Nav2 would just never localize.
+        raise ValueError(
+            f"[robot_nav] unknown imu_type '{imu_type}' -- use bno055, icm20948 or none"
         )
 
     return nodes
@@ -430,7 +429,7 @@ def generate_launch_description():
                 default_value="true",
                 description="Start a second sts3215_node instance (config/"
                 "ob15_head_feedback_motors.yaml) reading the REAL head_pan/head_tilt servo "
-                "positions on /dev/ttyACM1 (IDs 7-8) and publishing them to /joint_states, "
+                "positions on bus2 (IDs 7-8) and publishing them to /joint_states, "
                 "instead of relying on publish_default_joint_states' static 0.0 for those two "
                 "joints. Fixes TF assuming the head is centered when it might physically be "
                 "pointed somewhere else -- Nav2/RTAB-Map would otherwise register the camera's "
@@ -450,8 +449,8 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "imu_type",
-                default_value="bno055",
-                description="bno055 | icm20948 | none",
+                default_value="none",
+                description="none (BNO055 currently faulty) | bno055 | icm20948 -- matches nav_bringup",
             ),
             DeclareLaunchArgument(
                 "wheel_odom_only",

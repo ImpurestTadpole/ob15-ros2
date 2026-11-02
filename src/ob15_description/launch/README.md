@@ -12,6 +12,42 @@ Default = wheels + LD06 + RealSense + Nav2 in **localize** mode (AMCL) on the ap
 map from `robot_zones/maps/`, full-height planning map, keepout + speed masks,
 `imu_type:=none` (BNO055 is off the I2C bus; safety_monitor uses the RealSense IMU).
 AMCL starts at (0, 0) -- set the real pose with RViz **2D Pose Estimate** (Fixed Frame `map`).
+Also starts `go_to_zone` (named places: `ros2 run ob15_description go_to kitchen`, or the
+web UI's GO TO card).
+
+## Navigate on the apartment map with obstacle avoidance
+
+The default launch, spelled out:
+
+```bash
+Z=$(ros2 pkg prefix robot_zones)/share/robot_zones/maps
+ros2 launch ob15_description nav_bringup.launch.py \
+  map_mode:=localize map:=$Z/apartment_lidar.yaml static_map:=$Z/apartment.yaml \
+  use_costmap_filters:=true use_realsense:=true local_costmap_3d:=stvl
+```
+
+Then set the starting pose with RViz **2D Pose Estimate** and send goals (RViz Nav2 Goal,
+`ros2 run ob15_description go_to kitchen`, or the web UI's GO TO card).
+
+What each part does:
+- `map:=…apartment_lidar.yaml`: AMCL localizes against the apartment scan (`/map`).
+- `static_map:=…apartment.yaml`: full-height furniture map for global planning (`/map_static`).
+- **Obstacle avoidance is live** on top of the saved map. The local costmap marks anything
+  the sensors see right now: the LD06 lidar (front 180°) in a 2D layer, and the RealSense
+  depth cloud in STVL, which catches table tops, chair seats and other things above the
+  lidar plane. The global costmap adds live lidar obstacles too, so routes replan around a
+  blocked doorway. People, moved chairs and boxes are avoided even though they aren't in
+  the saved map.
+- `use_costmap_filters:=true`: closet keepout + speed limits (doorways 40%, bathroom 50%,
+  kitchen/dining 70%).
+
+**Why not SLAM on top of the apartment map?** slam_toolbox can only continue mapping from
+its own saved pose graph (`.posegraph`/`.data`). The apartment map exists only as an
+image map (`.pgm`/`.yaml`) from the PC2 scan, so SLAM can't start from it. Live obstacles
+don't need SLAM (see above); SLAM would only make *permanent* changes to the saved map.
+`map_mode:=slam` builds a new map from scratch in a new frame instead. The zones, masks
+and go-to places are only valid on the apartment map, so in SLAM mode the costmap filters
+and go-to are switched off automatically.
 
 ## Entry points (run these)
 
@@ -19,7 +55,7 @@ AMCL starts at (0, 0) -- set the real pose with RViz **2D Pose Estimate** (Fixed
 |---|---|---|
 | `nav_bringup.launch.py` | Jetson | **Base + sensors + Nav2 + safety.** The working default. |
 | `bringup.launch.py` | Jetson | Arms / head / gantry / grippers (ros2_control). Run alongside nav_bringup. |
-| `full_bringup.launch.py` | Jetson | nav_bringup + bringup in one command. |
+| `full_bringup.launch.py` | Jetson | nav_bringup + bringup in one command. Every nav_bringup argument passes straight through, with nav_bringup's defaults (nothing re-declared). |
 | `rviz_only.launch.py` | PC | RViz viewer for the running robot. Starts nothing else. |
 | `teleop_joy.launch.py` | Jetson | Wired Xbox controller (through the safety limiter). |
 | `auto_map.launch.py` | Jetson | Unattended wander for mapping; needs nav_bringup `map_mode:=slam` running. |
@@ -43,6 +79,8 @@ ros2 launch ob15_description nav_bringup.launch.py map_mode:=slam
 ros2 launch ob15_description nav_bringup.launch.py launch_navigation:=false
 # BNO055 back on the bus
 ros2 launch ob15_description nav_bringup.launch.py imu_type:=bno055
+# ICM20948 fallback IMU (only if one is wired; driver in src/archive/ros2_icm20948)
+ros2 launch ob15_description nav_bringup.launch.py imu_type:=icm20948
 # No IMU at all (camera unplugged): disables the stale-IMU E-stop
 ros2 launch ob15_description nav_bringup.launch.py use_realsense:=false
 # Clear a latched E-stop

@@ -218,7 +218,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "rviz",
                 default_value="false",
-                description="Upstream RViz preset (see display.launch.py or bob_1 rviz_slam.launch.py (archived) on PC1 instead)",
+                description="Upstream RViz preset. For the real robot, run rviz_only.launch.py on PC1 instead",
             ),
             DeclareLaunchArgument(
                 "localization",
