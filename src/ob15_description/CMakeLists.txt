@@ -25,6 +25,7 @@ install(
     scripts/auto_map_wander.py
     scripts/xbox_teleop_node.py
     scripts/check_stack.py
+    scripts/cloud_self_filter.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

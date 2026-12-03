@@ -671,7 +671,11 @@
   <!-- Head camera: SW mates it to head_pan; physically it rides on the tilt link.
        Origin = inv(head_tilt_joint) * head_camera_joint (v3.6.1 SW export). -->
   <joint name="head_camera_joint" type="fixed">
-    <origin xyz="0.036678 0.018200 0.031166" rpy="5.354e-05 0.043236 0.001239"/>
+    <!-- pitch 0.043236 (SW) + 0.169: on 2026-12-02 the D435i accelerometer showed the camera
+         9.7 deg further down than TF (base level per BNO055, head_tilt -0.509). Corrected here,
+         not in the head_tilt joint_offset, so /joint_states radians still equal LeRobot degrees.
+         Re-check with ~/ob15_ros_checks/cam_pitch.py at a different tilt. -->
+    <origin xyz="0.036678 0.018200 0.031166" rpy="5.354e-05 0.212236 0.001239"/>
     <parent link="head_tilt"/>
     <child  link="head_camera"/>
   </joint>

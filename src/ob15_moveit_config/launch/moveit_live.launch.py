@@ -128,6 +128,11 @@ def generate_launch_description():
         description="true = MoveIt Execute moves the REAL arms/head (starts "
         "ob15_trajectory_controller). Needs nav_bringup running (it owns the servo buses).",
     )
+    goal_tolerance_arg = DeclareLaunchArgument(
+        "goal_tolerance", default_value="0.08",
+        description="rad; ob15_trajectory_controller succeeds once every joint is this close "
+        "to the final point (servo steady-state error under load is ~0.05 rad)",
+    )
     use_octomap_arg = DeclareLaunchArgument(
         "use_octomap", default_value="true",
         description="Feed the head RealSense cloud into MoveIt's octomap (config/sensors_3d.yaml)",
@@ -192,6 +197,10 @@ def generate_launch_description():
         executable="ob15_trajectory_controller.py",
         name="ob15_trajectory_controller",
         output="screen",
+        # 0.05 rad was tighter than the STS3215 elbow sag under gravity (left elbow
+        # settled 0.05 rad short on 2026-12-02) -- match start_tolerance (0.08).
+        parameters=[{"goal_tolerance": ParameterValue(
+            LaunchConfiguration("goal_tolerance"), value_type=float)}],
         condition=IfCondition(LaunchConfiguration("execute")),
     )
 
@@ -257,6 +266,7 @@ def generate_launch_description():
         finger_mesh_variant_arg,
         use_rviz_arg,
         execute_arg,
+        goal_tolerance_arg,
         use_octomap_arg,
         trajectory_controller_node,
         octomap_frame_arg,

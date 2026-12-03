@@ -76,6 +76,9 @@ def generate_launch_description():
             parameters=[{
                 'max_linear_vel': LaunchConfiguration('max_linear_vel'),
                 'max_angular_vel': LaunchConfiguration('max_angular_vel'),
+                # Tip-over limit (OB15 tipped over 2026-12-02; see nav2_params.yaml).
+                'max_linear_accel': 0.25,
+                'max_angular_accel': 0.6,
                 'use_estop': LaunchConfiguration('use_estop'),
             }],
         ),

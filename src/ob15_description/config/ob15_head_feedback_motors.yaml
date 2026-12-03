@@ -41,10 +41,12 @@
 # ttyACM1 IDs 1-6 servo (right arm), 7-8 servo (head), 9 wheel-mode (lift).
 /**:
   ros__parameters:
-    # bus2 = right arm + head + lift, named by the CH343 adapter's USB serial (5AE6080648).
+    # bus2 = right arm + head + lift, named by the CH343 adapter's USB serial (5B14115755).
+    # Adapter replaced 2026-11-12 (old serial 5AE6080648); updated here 2026-12-02 to match
+    # LeRobot config_ob15.py right_arm_port/lift_port.
     # ttyACM0/ttyACM1 swap between boots -- read-only ping 2026-11-02 found this adapter
     # with IDs 1-6, head 7/8, wheel-mode lift 9. Must match OB15Config.right_arm_port.
-    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5AE6080648-if00
+    port: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5B14115755-if00
     baud_rate: 1000000
 
     motor_ids:   [7,             8             ]
@@ -55,7 +57,11 @@
     feedback_hz: 20.0
     diag_hz: 1.0
 
-    joint_directions: [1, 1]
+    # head_tilt = -1 VERIFIED 2026-12-02 against the D435i accelerometer: with +1 TF had the
+    # camera looking ~27 deg UP while gravity showed it ~41 deg DOWN (68 deg error), which
+    # projected walls/floor as a slanted lethal band in the local costmap and made Nav2
+    # Spin abort with "Collision Ahead". head_pan (+1) still unverified.
+    joint_directions: [1, -1]
     joint_offsets: [3.1355, 3.2398]
 
     # RIGHT ARM, read-only -- same scheme as the left arm in ob15_motors.yaml.

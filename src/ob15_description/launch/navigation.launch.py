@@ -57,6 +57,7 @@ def _prepare_nav2_params(
     local_costmap_3d: str,
     use_filters: bool = False,
     static_map_topic: str = "",
+    global_rolling_window: bool = False,
 ):
     """Return (params_path, log_messages) after applying launch-time choices to nav2_params.
 
@@ -66,6 +67,10 @@ def _prepare_nav2_params(
       and drop stvl_layer, so costmaps don't stall waiting for camera data.
     - use_filters false: drop the costmap `filters` lists (keepout/speed masks).
     - static_map_topic: point the global static_layer at a second map_server's topic.
+    - global_rolling_window (slam mode): make the global costmap a 10x10 m window centred on
+      the robot. slam_toolbox's /map only covers what the lidar has seen, and the LD06's rear
+      arc is cropped, so at startup base_link sits just outside the map; a map-sized global
+      costmap then has the robot "out of bounds" and SmacPlanner2D segfaults (2026-12-02).
     Writes a temp copy only if something changed.
     """
     with open(params_path, "r") as fh:
@@ -103,6 +108,10 @@ def _prepare_nav2_params(
         except (KeyError, TypeError):
             continue
         if not use_filters and rp.pop("filters", None) is not None:
+            changed = True
+        if costmap_key == "global_costmap" and global_rolling_window:
+            rp.update({"rolling_window": True, "width": 10, "height": 10})
+            msgs.append("[ob15 navigation] slam mode: global costmap is a 10x10 m rolling window.")
             changed = True
         if costmap_key == "global_costmap" and static_map_topic:
             rp.setdefault("static_layer", {})["map_topic"] = static_map_topic
@@ -177,6 +186,7 @@ def _nav2_nodes(context, *args, **kwargs):
         local_3d,
         use_filters=use_filters,
         static_map_topic="/map_static" if static_map else "",
+        global_rolling_window=(map_mode == "slam"),
     )
     param_msgs = filter_msgs + param_msgs
     amcl_seed   = LaunchConfiguration("amcl_set_initial_pose").perform(context)
@@ -390,6 +400,16 @@ def _nav2_nodes(context, *args, **kwargs):
                 nav2_params,
                 {"use_sim_time": use_sim == "true"},
             ],
+        )
+    )
+    # 2026-12-02: strip the robot's own arms from the head-camera cloud before STVL marks it.
+    nav2_core_actions.append(
+        Node(
+            package="ob15_description",
+            executable="cloud_self_filter.py",
+            name="cloud_self_filter",
+            output="screen",
+            parameters=[{"use_sim_time": use_sim == "true"}],
         )
     )
     nav2_core_actions.append(

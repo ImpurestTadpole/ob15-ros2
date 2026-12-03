@@ -35,7 +35,7 @@ A read-only Feetech ping (no writes, no torque) on 2026-11-02 found:
 | Port | IDs found | Meaning |
 |---|---|---|
 | `/dev/ttyACM0` (by-id `…5AE6086368`) | 1–6, **7w 8w 9w** | arm + **base wheels** (wheel mode) = bus1 |
-| `/dev/ttyACM1` (by-id `…5AE6080648`) | 1–6, 7, 8, **9w** | arm + **head** pan/tilt + **lift** = bus2 |
+| `/dev/ttyACM1` (by-id `…5B14115755`) | 1–6, 7, 8, **9w** | arm + **head** pan/tilt + **lift** = bus2 |
 
 ROS (`ob15_motors.yaml`, `ob15_head_feedback_motors.yaml`) matches this. LeRobot's
 `OB15Config` defaults have `left_arm_port=/dev/ttyACM1` with `base_port` following it,
@@ -125,7 +125,7 @@ Design choices:
 ### Must do before the first live handoff
 | ID | Owner | Item |
 |---|---|---|
-| H1 | ROS + LeRobot | **Done 2026-11-02.** Both sides now name the buses by adapter USB serial via `/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00` (no udev install needed): `5AE6086368` = bus1 (left arm + base), `5AE6080648` = bus2 (right arm + head + lift). ROS: `ob15_motors.yaml`, `ob15_base_only_motors.yaml`, `ob15_head_feedback_motors.yaml`. LeRobot: `OB15Config.left_arm_port/right_arm_port/lift_port` defaults (+ `tests/robots/test_ob15.py`, 9/9 pass), so `ob15_host`, `ready_pose_runner` and recording all get the right buses with no extra flags. `99-ob15.rules` bus lines filled in (and product id corrected 55d4→55d3) for optional `/dev/ob15_bus1/2` aliases. Not yet done: a live run of `ob15_host` on the new paths (test ladder step 2). The bridge's `robot_config_path` is passed to both `ob15_host --robot-config` and `lerobot_rollout --config_path`, which expect different files. Leave it empty until it's split into two params. |
+| H1 | ROS + LeRobot | **Done 2026-11-02.** Both sides now name the buses by adapter USB serial via `/dev/serial/by-id/usb-1a86_USB_Single_Serial_<serial>-if00` (no udev install needed): `5AE6086368` = bus1 (left arm + base), `5B14115755` = bus2 (right arm + head + lift). ROS: `ob15_motors.yaml`, `ob15_base_only_motors.yaml`, `ob15_head_feedback_motors.yaml`. LeRobot: `OB15Config.left_arm_port/right_arm_port/lift_port` defaults (+ `tests/robots/test_ob15.py`, 9/9 pass), so `ob15_host`, `ready_pose_runner` and recording all get the right buses with no extra flags. `99-ob15.rules` bus lines filled in (and product id corrected 55d4→55d3) for optional `/dev/ob15_bus1/2` aliases. Not yet done: a live run of `ob15_host` on the new paths (test ladder step 2). The bridge's `robot_config_path` is passed to both `ob15_host --robot-config` and `lerobot_rollout --config_path`, which expect different files. Leave it empty until it's split into two params. |
 | H2 | ROS | **Camera supervisor (G2).** Replace the `ExecuteProcess(respawn=True)` RealSense launch with a small node exposing `~/enable` (SetBool) that starts/stops `rs_launch`. Bridge calls it next to `enable_bus`. Costmaps tolerate the gap (STVL `expected_update_rate: 0`). |
 | H3 | ROS | **Safety during policy (G3, G5).** Bridge subscribes `/e_stop` (and later a joystick button) → kill inference + `ob15_host` immediately (host watchdog stops the base). Add a `~/suspend_imu_check` (SetBool) to `safety_monitor`, used in steps 3/9. |
 | H4 | ROS | **Stow (G6).** Step 7 using `transport_pose`, run even on policy failure or cancel. |

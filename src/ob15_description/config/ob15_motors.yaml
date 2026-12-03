@@ -40,7 +40,10 @@ sts3215_node:
     diag_hz: 1.0
 
     default_speed: 1500
-    default_acc: 120
+    # 2026-12-02: OB15 tipped over during a Nav2 run (tall robot, ~0.055 m support radius,
+    # tips near 1.1 m/s^2). Servo-side wheel ramp 120 (~0.9 m/s^2 at the rim) -> 40
+    # (~0.3 m/s^2). This also sets how hard the base stops on an E-stop.
+    default_acc: 40
 
     joint_directions: [1, 1, 1]
     joint_offsets: [0.0, 0.0, 0.0]
