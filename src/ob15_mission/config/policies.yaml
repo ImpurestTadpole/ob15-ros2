@@ -1,0 +1,63 @@
+# Policy profiles for `policy` subtasks (see ob15_mission/profiles.py).
+#
+# Every lerobot-rollout profile runs NON-interactively for duration_s, from the conda env
+# `lerobot`, against the policy server on PC1. Start the matching server on PC1 first, exactly
+# as for ~/run_blockpass.sh. --return_to_initial_position=true makes the arms go back to the
+# pose they started from (stowed), which the mission runner checks before driving on.
+
+defaults:
+  conda_sh: ~/miniforge3/etc/profile.d/conda.sh
+  conda_env: lerobot
+  workdir: ~/lerobot
+  fps: 30
+  duration_s: 60
+  # Camera preflight from run_blockpass.sh (exits non-zero if a camera is bad -> nothing moves).
+  preflight: ["python ~/cam_check.py tune"]
+  rollout_args:
+    - --robot.type=ob15_arms
+    - --robot.lift_height_mm=25
+    - --robot.head_tilt=60
+    - --robot.head_pan=0
+    - --robot.max_relative_target=10
+    - --robot.camera_read_mode=latest
+    - --robot.camera_fresh_wait_ms=8
+    - --inference.type=remote
+    - --inference.endpoint=tcp/10.0.0.122:7447
+    - --inference.deployment=ob15arms
+    - --inference.semantics=ob15-arms-v1
+    - --inference.encoding=jpeg
+    - --return_to_initial_position=true
+
+profiles:
+  # Proves the handoff with no motion: opens the D435i and pings both Feetech buses while ROS
+  # has released them. Use it to test a mission before pointing it at a real policy.
+  handoff_check:
+    command: ["python", "~/ros2_ws/src/ob15_mission/scripts/handoff_check.py"]
+    preflight: []
+    duration_s: 15
+    timeout_s: 60
+
+  blockpass_pi05:
+    task: "picking block up with the right arm and passing it to the left and setting it down"
+    duration_s: 60
+    rollout_args:
+      - '--rename_map={"observation.images.head":"observation.images.base_0_rgb","observation.images.left_wrist":"observation.images.left_wrist_0_rgb","observation.images.right_wrist":"observation.images.right_wrist_0_rgb"}'
+      - --inference.mode=rtc_trained
+
+  blockpass_jepa_smooth:
+    task: "picking block up with the right arm and passing it to the left and setting it down"
+    duration_s: 60
+    rollout_args:
+      - '--rename_map={"observation.images.head":"observation.images.exterior_1_left","observation.images.right_wrist":"observation.images.exterior_2_left"}'
+      - --inference.mode=chunk
+      - --inference.chunk_merge=aligned
+      - --inference.blend_steps=3
+      - --inference.blend_components=[left_arm_shoulder_pan.pos,left_arm_shoulder_lift.pos,left_arm_elbow_flex.pos,left_arm_wrist_flex.pos,left_arm_wrist_roll.pos,left_arm_gripper.pos,right_arm_shoulder_pan.pos,right_arm_shoulder_lift.pos,right_arm_elbow_flex.pos,right_arm_wrist_flex.pos,right_arm_wrist_roll.pos,right_arm_gripper.pos]
+
+  green_brackets_pi05:
+    task: "cleaning up green brackets with the right arm"
+    fps: 23
+    duration_s: 30
+    rollout_args:
+      - '--rename_map={"observation.images.head":"observation.images.base_0_rgb","observation.images.left_wrist":"observation.images.left_wrist_0_rgb","observation.images.right_wrist":"observation.images.right_wrist_0_rgb"}'
+      - --inference.mode=rtc_guided

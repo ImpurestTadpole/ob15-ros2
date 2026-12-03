@@ -1,0 +1,39 @@
+{
+  "schema": "ob15.taskgraph/v1",
+  "name": "example_station_loop",
+  "subtasks": [
+    {
+      "id": "go-station-a",
+      "depends_on": [],
+      "backend": "nav2",
+      "params": {"waypoint": "station_a"},
+      "success_check": "NavigateToPose reports succeeded at station_a."
+    },
+    {
+      "id": "blockpass-a",
+      "depends_on": ["go-station-a"],
+      "backend": "policy",
+      "params": {"profile": "blockpass_pi05", "duration_s": 60},
+      "success_check": "lerobot-rollout exits 0, hardware is back under ROS and both arms are stowed."
+    },
+    {
+      "id": "go-station-b",
+      "depends_on": ["blockpass-a"],
+      "backend": "nav2",
+      "params": {"waypoint": "station_b"},
+      "success_check": "NavigateToPose reports succeeded at station_b."
+    },
+    {
+      "id": "blockpass-b",
+      "depends_on": ["go-station-b"],
+      "backend": "policy",
+      "params": {"profile": "blockpass_pi05", "duration_s": 60}
+    },
+    {
+      "id": "go-home",
+      "depends_on": ["blockpass-b"],
+      "backend": "nav2",
+      "params": {"waypoint": "home"}
+    }
+  ]
+}
