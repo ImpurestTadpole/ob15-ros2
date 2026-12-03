@@ -14,7 +14,7 @@ setup(
         ("share/" + package_name + "/config", glob("config/*.yaml")),
         ("share/" + package_name + "/config/missions", glob("config/missions/*.json")),
     ],
-    install_requires=["setuptools", "pyyaml"],
+    install_requires=["setuptools", "pyyaml", "numpy", "scipy"],
     zip_safe=True,
     maintainer="ob15",
     maintainer_email="robot@ob15.local",
@@ -25,6 +25,7 @@ setup(
         "console_scripts": [
             "mission_runner = ob15_mission.mission_node:main",
             "save_waypoint = ob15_mission.save_waypoint:main",
+            "explore = ob15_mission.explore_node:main",
         ],
     },
 )

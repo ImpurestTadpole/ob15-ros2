@@ -79,3 +79,38 @@ counts as `arrived_unconfirmed` (success) instead of `timeout`.
 `mission.json` records `error_m`, `yaw_error_deg` and `refined_from` for each nav leg.
 
 Tests (no ROS needed): `python3 -m pytest test -q`.
+
+## Autonomous mapping (frontier exploration)
+
+With `nav_bringup.launch.py map_mode:=slam` running and the arms stowed:
+
+    ros2 run ob15_mission explore --ros-args -p name:=flat -p fence_radius_m:=2.5
+    ros2 run ob15_mission explore --ros-args -p dry_run:=true      # show the goal it would pick, no motion
+
+The explorer reads the live SLAM `/map`, finds the boundaries between explored and unknown
+space, and sends Nav2 to a standing spot near the best one. Each spot keeps `clearance_m`
+(0.45) from walls and `standoff_m` (0.30) from unknown space, and must be reachable without
+squeezing through a gap narrower than that clearance. The robot faces the unknown area so the
+head camera sees it. Goals that are reached or fail are not picked again.
+
+The SLAM map comes only from the 13 cm-high lidar. Before a spot is used, it is also checked
+against the Nav2 costmaps: the local costmap includes the head-camera obstacles, the global
+one is lidar-only. A spot with a lethal (real obstacle) cell within `clearance_m` in either is
+rejected, and so is every spot until the local costmap has arrived.
+
+The robot drives forward only, using Regulated Pure Pursuit: it turns in place, never
+strafes, and never reverses. The sides are seen only by the low lidar, and the rear is blind.
+
+It finishes when nothing reachable is left inside the fence, or after `max_duration_s` (900).
+It then drives back to the start and saves `~/maps/<name>.pgm/.yaml`, which you can load with
+`map_mode:=localize map:=...`, and the slam_toolbox pose graph `~/maps/<name>.posegraph`.
+
+Safety:
+- Goals must lie within `fence_radius_m` of the start.
+- If the base goes more than `fence_radius_m + fence_margin_m` (0.4) out, it cancels and
+  latches `/e_stop`. Clear it with `ros2 service call /safety_monitor/reset_estop std_srvs/srv/Trigger`.
+- Stop with Ctrl-C or `ros2 topic pub --once /ob15/mission/stop std_msgs/msg/Empty`. This
+  cancels the goal and zeroes the base, with no return trip and no save. Use
+  `-p explore:=false` afterwards to only return and save.
+- Events are published on `/ob15/explore/events` and logged to
+  `~/ob15_missions/<name>/explore.jsonl`.
