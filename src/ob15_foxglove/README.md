@@ -117,4 +117,4 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 - `ob15_foxglove/waypoint_saver.py`, `waypoint_logic.py`: the waypoint save node (started with interact / drive) and its request parsing.
 - `ob15_foxglove/drive_logic.py`, `drive_relay.py`: the drive relay (pure rules, and the ROS node around them).
 - `launch/foxglove.launch.py`: starts the bridge with a profile (and the relay with `drive:=true`).
-- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`, `layouts/ob15_tasks.json`: the Foxglove layouts.
+- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`, `layouts/ob15_tasks.json`: the Foxglove layouts; `layouts/ob15_all.json` has all of them in one (launch with `tasks:=true drive:=true`).
