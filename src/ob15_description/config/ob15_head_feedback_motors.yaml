@@ -72,6 +72,8 @@
     readonly_ids:         [1, 2, 3, 4, 5]
     readonly_joint_names: ["right_arm_joint_1", "right_arm_joint_2", "right_arm_joint_3",
                            "right_arm_joint_4", "right_arm_joint_5"]
-    readonly_directions:  [1, 1, 1, 1, 1]
+    # 2026-12-04: j4 = -1 VERIFIED (static check vs the real arm: fingertips forward/below the shoulder,
+    # fingers down; all-+1 put them 27 cm ABOVE). j2/j3 = +1 confirmed; j1/j5 still unverified.
+    readonly_directions:  [1, 1, 1, -1, 1]
     readonly_offsets:     [3.2927, 3.1309, 3.0649, 3.0173, 3.0127]
     readonly_hz: 10.0
