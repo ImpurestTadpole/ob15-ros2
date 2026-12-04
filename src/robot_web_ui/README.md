@@ -77,24 +77,13 @@ The E-STOP button does **not** set a real latch. It runs:
 ros2 topic pub -1 /e_stop std_msgs/msg/Bool "{data: true}"
 ```
 
-`cmd_vel_limiter` (`robot_safety`) subscribes to `/e_stop` and gates output
-on it, so this does stop commanded base motion immediately. But if
-`safety_monitor` is also running, it publishes its **own** `/e_stop` state
-on a 10Hz timer (see `robot_safety/safety_monitor.py::_publish_estop`) —
-and it has no external-trigger service, only IMU-spike detection — so
-within ~100ms it will publish `false` again and undo the button's `true`
-unless an IMU spike happens to be tripping it too. There are two real
-publishers on one topic with no arbitration between them.
-
-**Treat this button as "stop commanded motion right now," not as a
-certified E-stop.** The correct fix is a `SetBool`-style service on
-`safety_monitor` (it already has a `reset_estop()` method with a docstring
-saying "call this externally via a service" — no such service exists yet)
-that both this UI and any future physical E-stop button call into, instead
-of two uncoordinated publishers on the same topic. Until that exists, don't
-depend on this button in a situation where a person or pet could be at
-risk — use the physical means you already have (power cutoff, holding the
-robot) as the actual safety mechanism.
+The button calls `/safety_monitor/set_estop` (`std_srvs/SetBool`), which **latches**
+the E-stop in `safety_monitor` until it is cleared (the same service with `false`, or
+`/safety_monitor/reset_estop`). `cmd_vel_limiter` then forces zero base output.
+Publishing `/e_stop` directly does not work while `safety_monitor` runs, because its 10 Hz
+timer overwrites the topic within 0.1 s. The button falls back to publishing the topic only
+when the service is unavailable. This is still a software stop: keep the hardware E-stop
+within reach.
 
 ## Adding a mode
 

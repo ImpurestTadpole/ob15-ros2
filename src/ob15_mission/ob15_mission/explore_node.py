@@ -44,6 +44,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profi
 from rclpy.time import Time
 from sensor_msgs.msg import JointState, LaserScan
 from std_msgs.msg import Bool, Empty, String
+from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformListener
 
 from ob15_mission.frontier import (OB15_FOOTPRINT, GridInfo, backoff_distance, costmap_clear, find_frontiers,
@@ -122,6 +123,8 @@ class Explorer(Node):
         self.create_subscription(Empty, "/ob15/mission/stop", lambda _m: self.request_stop("/ob15/mission/stop"), 10)
         self.cmd_pub = self.create_publisher(Twist, self.cfg["cmd_vel_topic"], 10)
         self.estop_pub = self.create_publisher(Bool, "/e_stop", 10)
+        # The real latch: publishing /e_stop alone is overwritten by safety_monitor within 0.1 s.
+        self.estop_cli = self.create_client(SetBool, "/safety_monitor/set_estop")
         # Poses the robot has occupied this run (map frame); recorded while self._recording is set.
         self._trail: list[tuple[float, float, float]] = []
         self._recording = False
@@ -173,6 +176,19 @@ class Explorer(Node):
             time.sleep(0.02)
         return fut.result() if fut.done() else None
 
+    def latch_estop(self, why: str) -> bool:
+        """Latch safety_monitor's E-stop; fall back to publishing /e_stop if it isn't running."""
+        ok = False
+        if self.estop_cli.wait_for_service(timeout_sec=1.0):
+            req = SetBool.Request()
+            req.data = True
+            r = self.wait_fut(self.estop_cli.call_async(req), 2.0)
+            ok = bool(r and r.success)
+        if not ok:
+            self.estop_pub.publish(Bool(data=True))
+        self.event("estop", why=why, latched=ok)
+        return ok
+
     def zero_base(self, seconds: float = 0.5) -> None:
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -210,7 +226,7 @@ class Explorer(Node):
             el = time.monotonic() - t0
             p = self.pose()
             if fence is not None and p and math.hypot(p[0] - start[0], p[1] - start[1]) > fence:
-                self.estop_pub.publish(Bool(data=True))
+                self.latch_estop("geofence")
                 result = "fence"
             elif self.stop_event.is_set():
                 result = "stopped"

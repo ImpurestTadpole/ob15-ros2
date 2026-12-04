@@ -17,16 +17,12 @@ What it actually does:
     KNOWN LIMITATION below -- this is a best-effort trigger, not a real latch)
   - lists *.yaml under ~/ros_maps for the map picker
 
-KNOWN LIMITATION -- the E-STOP button is not a true latch. It fires a single
-`ros2 topic pub -1 /e_stop std_msgs/msg/Bool "{data: true}"`, which
-cmd_vel_limiter (robot_safety) picks up immediately. But if safety_monitor is
-also running, it publishes its own /e_stop state on a 10Hz timer
-(safety_monitor.py::_publish_estop) -- and has no external-trigger service,
-only IMU-threshold detection -- so within ~100ms it will overwrite our
-"true" back to "false" unless an IMU spike also happened to be tripping it.
-Treat this button as "stop commanded motion right now", not as a
-hardware-grade E-stop; a real fix needs a SetBool-style service on
-safety_monitor that this UI calls instead of publishing the topic directly.
+E-STOP: the button calls /safety_monitor/set_estop (std_srvs/SetBool), which LATCHES
+the E-stop in safety_monitor until it is cleared (the same service with false, or
+/safety_monitor/reset_estop). Publishing /e_stop directly does not work while
+safety_monitor runs: its 10 Hz timer overwrites it within 0.1 s. Only if the
+service is unavailable (safety_monitor not running) does the button fall back to
+publishing /e_stop, which cmd_vel_limiter obeys and nothing then overwrites.
 
 Usage:
   ros2 run robot_web_ui web_ui
@@ -312,17 +308,27 @@ def list_maps(maps_dir: Path) -> list[str]:
 
 
 def publish_estop(state: bool) -> tuple[bool, str]:
+    """Latch (True) or clear (False) the E-stop via safety_monitor's set_estop service.
+    Falls back to publishing /e_stop only when that service doesn't exist."""
     data = "true" if state else "false"
     try:
         result = subprocess.run(
-            [
-                "ros2", "topic", "pub", "-1", "/e_stop", "std_msgs/msg/Bool",
-                f"{{data: {data}}}",
-            ],
+            ["ros2", "service", "call", "/safety_monitor/set_estop", "std_srvs/srv/SetBool",
+             f"{{data: {data}}}"],
+            capture_output=True, text=True, timeout=8.0,
+        )
+        if result.returncode == 0 and "success=True" in result.stdout:
+            return True, "safety_monitor: " + ("E-stop latched" if state else "E-stop cleared")
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+    try:
+        result = subprocess.run(
+            ["ros2", "topic", "pub", "-1", "/e_stop", "std_msgs/msg/Bool", f"{{data: {data}}}"],
             capture_output=True, text=True, timeout=5.0,
         )
         ok = result.returncode == 0
-        return ok, (result.stdout if ok else result.stderr)
+        return ok, ("safety_monitor unavailable; published /e_stop directly (not latched): "
+                    + (result.stdout if ok else result.stderr))
     except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
         return False, str(exc)
 

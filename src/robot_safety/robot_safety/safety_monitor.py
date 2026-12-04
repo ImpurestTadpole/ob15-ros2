@@ -20,6 +20,13 @@ Detection sources:
 Outputs:
   /e_stop  std_msgs/Bool   true = stop everything
 
+Services (the ONLY way for anything else to trigger or clear the E-stop: publishing
+/e_stop directly is overwritten by this node's 10 Hz timer within 0.1 s):
+  ~/set_estop      std_srvs/SetBool   true = latch E-stop, false = clear it
+  ~/trigger_estop  std_srvs/Trigger   latch E-stop
+  ~/reset_estop    std_srvs/Trigger   clear it
+A latched E-stop stays on until cleared, whatever the detection sources say.
+
 This is the single authoritative /e_stop publisher -- other nodes (e.g.
 self_collision_monitor) publish their own narrower topic and this node
 folds it in, rather than also publishing /e_stop directly. See
@@ -54,7 +61,7 @@ from sensor_msgs.msg import Imu
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
@@ -137,6 +144,9 @@ class SafetyMonitor(Node):
         self.reset_estop_srv = self.create_service(
             Trigger, '~/reset_estop', self._on_reset_estop,
         )
+        self.set_estop_srv = self.create_service(SetBool, '~/set_estop', self._on_set_estop)
+        self.trigger_estop_srv = self.create_service(Trigger, '~/trigger_estop', self._on_trigger_estop)
+        self.external_estop = False   # latched by set_estop/trigger_estop until cleared
 
         self.estop_state = False
         self.latest_cmd = Twist()
@@ -248,13 +258,48 @@ class SafetyMonitor(Node):
 
         self.estop_state = (
             self.estop_state or imu_stale or self.self_collision_active or self_collision_stale
+            or self.external_estop
         )
 
         msg = Bool()
         msg.data = self.estop_state
         self.estop_pub.publish(msg)
 
+    def _latch_external(self, why: str) -> None:
+        if not self.estop_state:
+            self.get_logger().warn(f'E-stop latched by {why}')
+        self.external_estop = True
+        self.estop_state = True
+        msg = Bool()
+        msg.data = True
+        self.estop_pub.publish(msg)   # don't wait for the 10 Hz timer
+
+    def _on_set_estop(self, request, response):
+        if request.data:
+            self._latch_external('set_estop service')
+            response.message = 'E-stop latched'
+        else:
+            self._clear()
+            response.message = 'E-stop cleared'
+        response.success = True
+        return response
+
+    def _on_trigger_estop(self, _request, response):
+        self._latch_external('trigger_estop service')
+        response.success = True
+        response.message = 'E-stop latched'
+        return response
+
+    def _clear(self) -> None:
+        self.external_estop = False
+        self.self_collision_active = False
+        self.estop_state = False
+        msg = Bool()
+        msg.data = False
+        self.estop_pub.publish(msg)
+
     def _on_reset_estop(self, _request, response):
+        self.external_estop = False
         self.estop_state = False
         self.get_logger().info('E-stop cleared')
         response.success = True
