@@ -28,8 +28,8 @@ Port **8766**: 8765 is the inference panel and 8080 the web panel. Override with
 | | read-only (default) | `interact:=true` |
 |---|---|---|
 | Topics it can see | `/tf`, `/tf_static`, `/robot_description`, `/joint_states`, `/odom`, `/amcl_pose`, `/map`, `/scan`, `/plan`, costmaps, `/e_stop`, `/diagnostics`, `/ob15/mission/events`, `/ob15/station/detected_pose`, the colour image, the dock's point cloud | same |
-| Topics it can publish | none | `/initialpose` (3D panel "set pose estimate"), `/goal_pose` (3D panel "publish pose" -> Nav2), `/ob15/mission/stop` |
-| Services it can call | none | `/ob15/relocalize` (scan match on the saved map), `/safety_monitor/trigger_estop` (ASSERT the software e-stop) |
+| Topics it can publish | none | `/initialpose` (3D panel "set pose estimate"), `/goal_pose` (3D panel "publish pose" -> Nav2), `/ob15/mission/stop`, `/go_to_zone/goal` (zone name -> Nav2), `/ob15/waypoint/save` (a name -> a saved waypoint) |
+| Services it can call | none | `/ob15/relocalize` (scan match on the saved map), `/safety_monitor/trigger_estop` (ASSERT the software e-stop), `/go_to_zone/cancel` |
 | Velocity | none | none (with `drive:=true`: `/foxglove/cmd_vel` only, through the relay) |
 | Parameters | none | none |
 
@@ -39,6 +39,18 @@ Never reachable from a client, in either profile: velocity commands (`/cmd_vel*`
 
 **The bridge has no authentication.** Anyone on the same network who can reach the port sees the robot's sensors, and in `interact` mode can send the commands above. Use it on a
 network you trust, start `interact:=true` only while someone is watching the robot, and stop the bridge afterwards.
+
+## Go to a zone, save a waypoint (interact and drive)
+
+Both layouts have these panels (the interact profile must be running; in view mode the buttons do nothing):
+
+- **Zone names** (`/go_to_zone/zones`) and **GO TO status** (`/go_to_zone/status`): which zones exist and what the last request did.
+- **GO TO ZONE**: edit the name in the box (`{"data": "kitchen"}`) and press. `go_to_zone_node` sends it to Nav2; unmeasured zones and zones on another map are refused, and the reason shows in the status panel. **CANCEL GO TO** cancels it. This is plain navigation, not `do_task` (no docking, no policy).
+- **SAVE WAYPOINT HERE**: edit the name (`{"data": "my_spot"}`) and press. `waypoint_saver` stores the robot's current map pose in `~/ob15_missions/waypoints.yaml`, tagged with the loaded map's id, the same as
+  `ros2 run ob15_mission save_waypoint`. An existing name is refused unless you send `overwrite:my_spot`. The result (or the reason it was refused) appears in the **last waypoint** panel (`/ob15/waypoint/saved`).
+  Names: letters, digits, `_` and `-`, up to 40 characters. It moves nothing.
+
+Teaching a station (`teach_station`) and running `do_task` are not in Foxglove.
 
 ## Drive from Foxglove
 
@@ -73,6 +85,7 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 ## Files
 
 - `ob15_foxglove/profiles.py`: the allowlists and `bridge_params()` (pure Python, tested).
+- `ob15_foxglove/waypoint_saver.py`, `waypoint_logic.py`: the waypoint save node (started with interact / drive) and its request parsing.
 - `ob15_foxglove/drive_logic.py`, `drive_relay.py`: the drive relay (pure rules, and the ROS node around them).
 - `launch/foxglove.launch.py`: starts the bridge with a profile (and the relay with `drive:=true`).
 - `layouts/ob15_dock.json`, `layouts/ob15_drive.json`: the Foxglove layouts.

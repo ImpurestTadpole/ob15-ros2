@@ -22,7 +22,7 @@ def test_default_profile_is_read_only():
 def test_interact_profile_is_a_short_allowlist():
     p = bridge_params(interact=True)
     assert p["capabilities"] == CAPABILITIES_INTERACT and "parameters" not in p["capabilities"]
-    assert sorted(p["client_topic_whitelist"]) == sorted(CLIENT_TOPICS_INTERACT) and len(p["client_topic_whitelist"]) <= 4
+    assert sorted(p["client_topic_whitelist"]) == sorted(CLIENT_TOPICS_INTERACT) and len(p["client_topic_whitelist"]) <= 6
     assert len(p["service_whitelist"]) <= 3
     for t in ("/initialpose", "/goal_pose", "/ob15/mission/stop"):
         assert matches(p["client_topic_whitelist"], t)

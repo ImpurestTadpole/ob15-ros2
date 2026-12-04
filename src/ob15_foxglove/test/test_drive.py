@@ -212,3 +212,39 @@ def test_launch_defaults_ignore_other_zero_to_true():
     src = (Path(__file__).resolve().parents[1] / "launch" / "foxglove.launch.py").read_text()
     assert 'DeclareLaunchArgument("ignore_other_zero", default_value="true"' in src
     assert '"ignore_other_zero": ignore_zero' in src
+
+
+# ── GO TO ZONE / SAVE WAYPOINT buttons ──────────────────────────────────────────────────────────────────
+def test_zone_and_waypoint_topics_are_interact_only_and_exact():
+    from ob15_foxglove.profiles import CLIENT_TOPICS_INTERACT as pub
+    assert not matches(bridge_params()["client_topic_whitelist"], "/go_to_zone/goal")
+    for prm in (bridge_params(interact=True), bridge_params(drive=True)):
+        assert matches(prm["client_topic_whitelist"], "/go_to_zone/goal") and matches(prm["client_topic_whitelist"], "/ob15/waypoint/save")
+        assert not matches(prm["client_topic_whitelist"], "/go_to_zone/goal2") and not matches(prm["client_topic_whitelist"], "/go_to_zone/cancel")
+        assert matches(prm["service_whitelist"], "/go_to_zone/cancel") and not matches(prm["service_whitelist"], "/go_to_zone/reload")
+        assert not matches(prm["service_whitelist"], "/ob15/waypoint/save")
+    assert all(matches(VIEW_TOPICS, t) for t in ("/go_to_zone/status", "/go_to_zone/zones", "/ob15/waypoint/saved"))
+    assert not matches(VIEW_TOPICS, "/ob15/waypoint/save")
+
+
+def test_layouts_have_the_zone_and_waypoint_buttons_on_allowed_topics():
+    for name in ("ob15_dock.json", "ob15_drive.json"):
+        cfg = _cfg(name)
+        assert cfg["Publish!goto"]["topicName"] == "/go_to_zone/goal" and cfg["Publish!goto"]["datatype"] == "std_msgs/msg/String"
+        assert cfg["Publish!wp"]["topicName"] == "/ob15/waypoint/save" and cfg["Publish!wp"]["advancedView"] is True
+        assert cfg["CallService!gocancel"]["serviceName"] == "/go_to_zone/cancel"
+        for pid in ("Publish!goto", "Publish!wp"):
+            assert "data" in json.loads(cfg[pid]["value"])
+        for pid in ("RawMessages!zones", "RawMessages!gostatus", "RawMessages!wpsaved"):
+            assert matches(VIEW_TOPICS, cfg[pid]["topicPath"])
+
+
+def test_waypoint_request_parsing():
+    from ob15_foxglove.waypoint_logic import parse_request
+    assert parse_request("kitchen_spot", set()) == ("kitchen_spot", False, "")
+    assert parse_request("  kitchen_spot ", {"a"})[2] == ""
+    assert "already exists" in parse_request("a", {"a"})[2]
+    assert parse_request("overwrite:a", {"a"}) == ("a", True, "")
+    assert "no waypoint called" in parse_request("overwrite:b", {"a"})[2]
+    for bad in ("", "  ", "../x", "a b", "a;b", "-x", "x" * 41, "overwrite:", "a/b", "é"):
+        assert parse_request(bad, set())[2], bad

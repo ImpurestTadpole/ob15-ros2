@@ -28,6 +28,8 @@ def _bridge(context):
         Node(package="foxglove_bridge", executable="foxglove_bridge", name="foxglove_bridge", output="screen",
              parameters=[bridge_params(interact, port, address, drive)]),
     ]
+    if interact:                                    # GO TO ZONE needs nothing of ours; SAVE WAYPOINT needs the saver node
+        actions.append(Node(package="ob15_foxglove", executable="waypoint_saver", name="foxglove_waypoint_saver", output="screen"))
     if drive:
         actions.append(Node(package="ob15_foxglove", executable="drive_relay", name="foxglove_drive_relay", output="screen",
                             parameters=[{"allow_strafe": strafe, "ignore_other_zero": ignore_zero}]))

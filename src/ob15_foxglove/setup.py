@@ -20,5 +20,6 @@ setup(
     description="Foxglove bridge launch, topic/service allowlists and a layout for the OB15.",
     license="Apache-2.0",
     tests_require=["pytest"],
-    entry_points={"console_scripts": ["drive_relay = ob15_foxglove.drive_relay:main"]},
+    entry_points={"console_scripts": ["drive_relay = ob15_foxglove.drive_relay:main",
+                                         "waypoint_saver = ob15_foxglove.waypoint_saver:main"]},
 )
