@@ -157,6 +157,54 @@
       "buttonText": "ASSERT E-STOP",
       "buttonTooltip": "Latches the software e-stop (clear it on the web panel)",
       "buttonColor": "#b30000"
+    },
+    "Publish!goto": {
+      "topicName": "/go_to_zone/goal",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "GO TO ZONE",
+      "buttonTooltip": "Edit the zone name in the box (names are listed in the panel above), then press. Interact profile only.",
+      "buttonColor": "#2f9e44",
+      "advancedView": true,
+      "value": "{\"data\": \"kitchen\"}"
+    },
+    "Publish!wp": {
+      "topicName": "/ob15/waypoint/save",
+      "datatype": "std_msgs/msg/String",
+      "buttonText": "SAVE WAYPOINT HERE",
+      "buttonTooltip": "Edit the name in the box, then press: saves the robot's current map pose. \"overwrite:name\" replaces an existing one. Interact profile only.",
+      "buttonColor": "#1c7ed6",
+      "advancedView": true,
+      "value": "{\"data\": \"my_spot\"}"
+    },
+    "CallService!gocancel": {
+      "serviceName": "/go_to_zone/cancel",
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "buttonText": "CANCEL GO TO",
+      "buttonTooltip": "Cancels the GO TO ZONE goal",
+      "buttonColor": "#f08c00",
+      "timeoutSeconds": 20
+    },
+    "RawMessages!zones": {
+      "topicPath": "/go_to_zone/zones",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!gostatus": {
+      "topicPath": "/go_to_zone/status",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!wpsaved": {
+      "topicPath": "/ob15/waypoint/saved",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
     }
   },
   "globalVariables": {},
@@ -166,25 +214,55 @@
   },
   "layout": {
     "direction": "row",
-    "splitPercentage": 62,
-    "first": "3D!ob15",
-    "second": {
-      "direction": "column",
-      "splitPercentage": 40,
-      "first": "Image!ob15",
+    "splitPercentage": 58,
+    "first": {
+      "direction": "row",
+      "splitPercentage": 62,
+      "first": "3D!ob15",
       "second": {
         "direction": "column",
-        "splitPercentage": 62,
-        "first": "RawMessages!events",
+        "splitPercentage": 40,
+        "first": "Image!ob15",
         "second": {
-          "direction": "row",
-          "splitPercentage": 34,
-          "first": "Publish!stop",
+          "direction": "column",
+          "splitPercentage": 62,
+          "first": "RawMessages!events",
           "second": {
             "direction": "row",
-            "splitPercentage": 50,
-            "first": "CallService!reloc",
-            "second": "CallService!estop"
+            "splitPercentage": 34,
+            "first": "Publish!stop",
+            "second": {
+              "direction": "row",
+              "splitPercentage": 50,
+              "first": "CallService!reloc",
+              "second": "CallService!estop"
+            }
+          }
+        }
+      }
+    },
+    "second": {
+      "direction": "column",
+      "splitPercentage": 22,
+      "first": "RawMessages!zones",
+      "second": {
+        "direction": "column",
+        "splitPercentage": 22,
+        "first": "RawMessages!gostatus",
+        "second": {
+          "direction": "column",
+          "splitPercentage": 34,
+          "first": "Publish!goto",
+          "second": {
+            "direction": "column",
+            "splitPercentage": 34,
+            "first": "CallService!gocancel",
+            "second": {
+              "direction": "column",
+              "splitPercentage": 55,
+              "first": "Publish!wp",
+              "second": "RawMessages!wpsaved"
+            }
           }
         }
       }
