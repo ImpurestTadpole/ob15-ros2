@@ -10,7 +10,10 @@
 ob15_kiwi_drive_node:
   ros__parameters:
     wheel_radius: 0.050
-    wheel_base: 0.1094
+    # 2026-12-04 yaw calibration (bag yaw_cal_room5, SLAM-referenced fit): wheel odom over-read yaw by
+    # ~15% (k_wheel 0.870, CI 0.862-0.876; CCW/CW agree) -> effective turning radius 0.1094/0.87.
+    # PROVISIONAL (4 usable windows): re-verify with a spin. URDF geometry value was 0.1094.
+    wheel_base: 0.1257
     wheel_directions: [1, 1, 1]
     max_linear_speed: 0.5
     max_angular_speed: 2.0

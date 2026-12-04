@@ -13,6 +13,8 @@ bno055:
     placement_axis_remap: "P2"
     acc_factor: 100.0
     mag_factor: 16000000.0
-    gyr_factor: 900.0
+    # 2026-12-04 yaw calibration: gyro over-read ~3.5% (k_gyro 0.965, CI 0.956-0.972) -> 900/0.965.
+    # PROVISIONAL, re-verify with a spin. Datasheet value 900 LSB per rad/s.
+    gyr_factor: 932.6
     grav_factor: 100.0
     set_offsets: false
