@@ -777,6 +777,43 @@ def unexpected_lidar_ahead(lidar_xy: np.ndarray, rel_pose: Pose, sig: Signature,
     return p[~np.isfinite(d)]
 
 
+def sweep_clearance(lidar_xy: np.ndarray, depth3d: np.ndarray, rel_pose: Pose, sig: Signature, cfg: ShapeConfig = ShapeConfig(),
+                    footprint=OB15_FOOTPRINT, margin_m: float = 0.02, max_deg: float = 20.0, step_deg: float = 0.5,
+                    self_radius_m: float = 0.17) -> tuple[float, float]:
+    """How far can the base turn in place, counter-clockwise and clockwise, before its footprint sweeps over an obstacle?
+    Returns (ccw_deg, cw_deg), each capped at max_deg. Obstacles: EVERY lidar return outside the robot's own radius (the table's legs
+    and edge count: they are real) and the depth points that are not in the signature's expected occupancy (the tabletop under the
+    arms is expected). The footprint polygon grows by margin_m. A 5 deg turn sweeps a corner arc of only ~4 cm, so 9 cm from a table is
+    fine when nothing is there; the old rule asked the whole 0.46 m circle to be empty for any turn above 3 deg.
+    The lidar sees only the front half and the camera a cone: the rear sweep is not observed, which is why the caller uses this only
+    for small turns."""
+    lp = np.asarray(lidar_xy, float).reshape(-1, 2)
+    lp = lp[np.hypot(lp[:, 0], lp[:, 1]) > self_radius_m]
+    parts = [lp]
+    d3 = band_points(depth3d, cfg) if len(np.asarray(depth3d).reshape(-1, 3)) else np.zeros((0, 3))
+    if len(d3):
+        d3 = d3[np.hypot(d3[:, 0], d3[:, 1]) <= 0.7]
+    if len(d3):
+        keys = voxel_keys(np.column_stack((transform(rel_pose, d3[:, :2]), d3[:, 2])), cfg.cell_m)
+        unexpected = ~np.isin(keys, sig.occ_keys()) if len(sig.occ) else np.ones(len(d3), bool)
+        parts.append(d3[unexpected][:, :2])
+    pts = np.vstack(parts) if parts else np.zeros((0, 2))
+    out = []
+    for sign in (1.0, -1.0):
+        limit = max_deg
+        if len(pts):
+            for k in range(0, int(round(max_deg / step_deg)) + 1):
+                phi = math.radians(k * step_deg) * sign
+                c, s = math.cos(phi), math.sin(phi)
+                # a point p is hit at angle phi if rotating it back by phi lands inside the footprint
+                q = np.column_stack((c * pts[:, 0] + s * pts[:, 1], -s * pts[:, 0] + c * pts[:, 1]))
+                if inside_convex(footprint, q, -margin_m).any():
+                    limit = max(0.0, (k - 1) * step_deg)
+                    break
+        out.append(limit)
+    return out[0], out[1]
+
+
 def turn_clearance(lidar_xy: np.ndarray, depth3d: np.ndarray, rel_pose: Pose, sig: Signature,
                    cfg: ShapeConfig = ShapeConfig(), radius_m: float = 0.46, tol_m: float = 0.03) -> tuple[bool, bool]:
     """(strict, ignoring_signature): is the 0.46 m corner-sweep circle clear of every lidar/depth point, or of every

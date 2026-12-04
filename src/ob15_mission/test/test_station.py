@@ -36,6 +36,10 @@ class World:
         self.camera = ""
         self.strict = True
         self.expected = True
+        self.sweep_ccw, self.sweep_cw = 180.0, 180.0          # footprint sweep clearance (deg) each way
+        self.coupling = 0.0                                   # yaw rate (rad/s) the base picks up per m/s of vy
+        self.w_deadband = 0.0                                 # |wz| below this does not turn the base at all
+        self.psi_true_max = 0.0
         self.driven = 0.0
         self.vmax = 0.0
         self.wmax = 0.0
@@ -53,12 +57,15 @@ class World:
             self.next_fix = self.t + 0.3
             fx = FixObs(self.fix_fn(self.t, self.true), self.odom, self.t)
         a = self.p.step(Obs(self.t, self.odom, fx, self.cloud_age(self.t) if callable(self.cloud_age) else self.cloud_age,
-                            self.lidar, self.camera, self.strict, self.expected))
+                            self.lidar, self.camera, self.strict, self.expected, self.sweep_ccw, self.sweep_cw))
         self.vmax, self.wmax = max(self.vmax, abs(a.v)), max(self.wmax, abs(a.w))
         self.vymax = max(self.vymax, abs(a.vy))
         self.strafed += abs(a.vy) * DT
         x, y, th = self.true
-        self.true = (x + (a.v * math.cos(th) - a.vy * math.sin(th)) * DT, y + (a.v * math.sin(th) + a.vy * math.cos(th)) * DT, wrap(th + a.w * DT))
+        w_eff = (a.w if abs(a.w) >= self.w_deadband else 0.0) + self.coupling * a.vy
+        self.true = (x + (a.v * math.cos(th) - a.vy * math.sin(th)) * DT, y + (a.v * math.sin(th) + a.vy * math.cos(th)) * DT, wrap(th + w_eff * DT))
+        if a.phase in ("approach", "leg"):
+            self.psi_true_max = max(self.psi_true_max, abs(math.degrees(self.true[2])))
         self.driven += abs(a.v) * DT
         self.t += DT
         self.trace.append((self.t, a))
@@ -259,14 +266,60 @@ def test_heading_error_is_turned_out_in_place():
 
 
 def test_blocked_turn_fails():
+    # a 8 deg turn up to 10 deg is judged by the swept footprint area only: blocked when the sweep is clear to less than turn + 1 deg
     w = World((-0.70, 0.0, math.radians(8.0)))
-    w.strict = False
+    w.sweep_ccw, w.sweep_cw = 4.0, 4.0
     a = w.run()
-    assert not a.ok and a.reason == "turn_blocked"
-    # a tiny turn only needs the circle clear of everything not in the signature
-    w = World((-0.70, 0.0, math.radians(2.5)))
-    w.strict, w.expected = False, True
+    assert not a.ok and a.reason == "turn_blocked" and "8.0 deg turn" in a.message
+    # the same turn is fine when the sweep is clear, whatever the 0.46 m circle holds (a table 9 cm ahead, say)
+    w = World((-0.70, 0.0, math.radians(8.0)))
+    w.strict, w.expected, w.sweep_ccw, w.sweep_cw = False, False, 20.0, 20.0
     assert w.run().ok
+    # a big turn (over 10 deg) keeps the old rule: the whole circle must be clear
+    w = World((-0.70, 0.0, math.radians(15.0)))
+    w.strict, w.sweep_ccw, w.sweep_cw = False, 20.0, 20.0
+    a = w.run()
+    assert not a.ok and a.reason == "turn_blocked" and "circle" in a.message
+
+
+def test_the_sweep_limit_is_per_direction():
+    w = World((-0.70, 0.0, math.radians(5.0)))        # needs a clockwise turn (back toward the line)
+    w.sweep_ccw, w.sweep_cw = 0.0, 20.0               # something on the left side only
+    assert w.run().ok
+    w = World((-0.70, 0.0, math.radians(5.0)))
+    w.sweep_ccw, w.sweep_cw = 20.0, 0.0
+    assert w.run().reason == "turn_blocked"
+
+
+def test_turn_blocked_is_retryable_after_the_retreat():
+    from ob15_mission.station import RETRYABLE, should_retry
+    assert "turn_blocked" in RETRYABLE
+    assert should_retry("turn_blocked", {"retreat": {"ok": True}}, 1, 1)[0]
+    assert not should_retry("turn_blocked", {"retreat": {"ok": False}}, 1, 1)[0]
+
+
+def test_heading_is_held_below_1_5_deg_while_strafing_with_yaw_coupling_and_a_wheel_deadband():
+    w = World((-0.65, 0.09, 0.0))
+    w.coupling, w.w_deadband = 0.6, 0.04               # vy 0.02 m/s turns the base 0.7 deg/s; wz under 0.04 rad/s does nothing
+    a = w.run()
+    assert a.ok and a.data["turn_fixes"] == 0 and w.psi_true_max < 1.5, (w.psi_true_max, a.data)
+    assert a.data["psi_max_deg"] < 1.5
+    # the old gains (P 1.5, no integral) drift past 4 deg and need a turn in place near the table
+    old = StationConfig(hold_kp=1.5, hold_ki=0.0)
+    w = World((-0.65, 0.09, 0.0), cfg=old)
+    w.coupling, w.w_deadband = 0.6, 0.04
+    try:
+        w.run()
+    except AssertionError:
+        pass
+    assert w.psi_true_max > 1.5
+
+
+def test_strafe_yaw_feed_forward_is_added_to_the_heading_command():
+    w = World((-0.65, 0.05, 0.0), cfg=StationConfig(strafe_yaw_ff=-0.6))
+    w.coupling = 0.6
+    a = w.run()
+    assert a.ok and w.psi_true_max < 0.8
 
 
 def test_too_near_or_too_far_to_start_and_overshoot():
@@ -428,3 +481,55 @@ def test_check_stops_exposes_the_unexpected_points_of_the_scan():
     lid = np.array([[0.18, 0.0], [0.19, 0.02], [3.0, 3.0]])
     sc = check_stops(lid, np.zeros((0, 3)), (-0.5, 0.0, 0.0), sig, ShapeConfig())
     assert len(sc.lidar_pts) == 2 and sc.lidar and sc.lidar_pts[:, 0].max() < 0.2
+
+
+# ── exact swept-area turn check ───────────────────────────────────────────────
+_SIG = []
+
+
+def _sweep(lidar, depth=None, rel=(-0.09, 0.0, 0.0)):
+    import numpy as np
+    from ob15_mission.shape_match import ShapeConfig, build_signature, sweep_clearance
+    from station_scene import Scene, observe
+    if not _SIG:
+        rng = np.random.default_rng(0)
+        fr = [observe(Scene(), (0.0, 0.0, 0.0), rng) for _ in range(20)]
+        _SIG.append(build_signature([f[0] for f in fr], [f[1] for f in fr])[0])
+    return sweep_clearance(np.array(lidar, float).reshape(-1, 2), np.zeros((0, 3)) if depth is None else depth, rel, _SIG[0], ShapeConfig())
+
+
+def test_nothing_around_means_the_sweep_is_clear_to_the_cap():
+    ccw, cw = _sweep([])
+    assert ccw == 20.0 and cw == 20.0
+
+
+def test_a_table_leg_9_cm_in_front_does_not_block_a_5_deg_turn():
+    # footprint front corners are at x 0.34, y +-0.31 (radius 0.46). A counter-clockwise turn swings the FRONT-RIGHT corner forward.
+    # A leg 12 cm beyond that corner stays clear for a 5 deg turn (the corner moves about 4 cm) ...
+    ccw, cw = _sweep([(0.34 + 0.12, -0.28)])
+    assert ccw >= 10.0
+    # ... the same leg 3 cm ahead of the corner blocks it after a few degrees
+    ccw2, _ = _sweep([(0.34 + 0.03, -0.30)])
+    assert ccw2 < 5.0
+
+
+def test_an_obstacle_sweeps_only_on_its_own_side():
+    ccw, cw = _sweep([(0.38, 0.30)])               # in front of the front-left corner: only a clockwise turn swings it there
+    assert cw < ccw and ccw >= 20.0
+
+
+def test_returns_inside_the_robots_own_radius_are_ignored():
+    ccw, cw = _sweep([(0.10, 0.10), (0.0, 0.15)])
+    assert ccw == 20.0 and cw == 20.0
+
+
+def test_check_stops_reports_the_sweep_limits():
+    import numpy as np
+    from ob15_mission.station import check_stops
+    from ob15_mission.shape_match import ShapeConfig, build_signature
+    from station_scene import Scene, observe
+    rng = np.random.default_rng(0)
+    fr = [observe(Scene(), (0.0, 0.0, 0.0), rng) for _ in range(20)]
+    sig, _ = build_signature([f[0] for f in fr], [f[1] for f in fr])
+    sc = check_stops(np.array([[0.37, 0.30]]), np.zeros((0, 3)), (-0.5, 0.0, 0.0), sig, ShapeConfig())
+    assert sc.sweep_cw_deg < sc.sweep_ccw_deg

@@ -48,7 +48,7 @@ import yaml
 import numpy as np
 
 from ob15_mission.shape_match import (Fix, Pose, ShapeConfig, Signature, compose, consistent, inverse, localize,
-                                      turn_clearance, unexpected_in_envelope, unexpected_lidar_ahead, wrap)
+                                      sweep_clearance, turn_clearance, unexpected_in_envelope, unexpected_lidar_ahead, wrap)
 
 DEFAULT_FILE = os.path.expanduser("~/ob15_missions/stations.yaml")
 
@@ -164,7 +164,15 @@ class StationConfig:
     min_turn_rate: float = 0.06
     heading_gain: float = 1.5
     turn_tol_deg: float = 1.0
-    turn_big_deg: float = 3.0           # turns larger than this need the whole 0.46 m circle empty
+    turn_big_deg: float = 3.0           # (legacy) turns larger than this need the whole 0.46 m circle empty
+    turn_exact_deg: float = 10.0        # turns up to this are checked against the swept footprint area only (sweep_clearance)
+    turn_sweep_margin_deg: float = 1.0  # ... and need this much clear beyond the turn
+    # heading hold while driving (leg, approach): the kiwi base couples vy into yaw, and tiny wz commands sit below the wheel deadband,
+    # so a plain P loop lets the heading drift to 5 deg. A stronger P plus an integral term pushes through the deadband.
+    hold_kp: float = 3.0
+    hold_ki: float = 0.6                # 1/s^2
+    hold_i_max: float = 0.06            # rad/s, the integral's authority
+    strafe_yaw_ff: float = 0.0          # rad/s of wz added per m/s of vy (measure the coupling on the robot; 0 = off)
     # target
     tol_xy_m: float = 0.02
     tol_yaw_deg: float = 2.0
@@ -242,6 +250,8 @@ class Obs:
     camera_stop: str = ""           # non-empty: a depth point not in the expected occupancy is in the envelope
     turn_clear_strict: bool = True      # the 0.46 m circle is empty
     turn_clear_expected: bool = True    # ... or holds only things in the signature
+    sweep_ccw_deg: float = 180.0        # how far the footprint can turn counter-clockwise / clockwise before it sweeps an obstacle
+    sweep_cw_deg: float = 180.0
 
 
 @dataclass
@@ -298,6 +308,8 @@ class StationPlanner:
         self.strafe_y0 = 0.0
         self.strafe_side = 0                         # sign of the last vy command (+1 left): the node widens the lidar corridor there
         self._t_prev: float | None = None
+        self.hold_i = 0.0                            # integral of the heading hold (reset when a driving phase starts)
+        self.psi_max = 0.0                           # largest |heading error| seen while driving (deg), for the post-mortem
         self.dt = 0.05
 
     # -- helpers ---------------------------------------------------------------
@@ -309,7 +321,7 @@ class StationPlanner:
         d: dict[str, Any] = {"d0_m": self.d0, "cap_m": self.cap, "path_m": round(self.path, 4),
                              "advance_m": round(self.advance(), 4),
                              "corrections": self.corrections, "turn_fixes": self.turn_fixes, "reapproach": self.reapproach,
-                             "strafe_m": round(self.strafe_used, 4),
+                             "strafe_m": round(self.strafe_used, 4), "psi_max_deg": round(self.psi_max, 2),
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
                              "plan": self.plan_note}
@@ -326,9 +338,14 @@ class StationPlanner:
         w = math.copysign(max(self.cfg.min_turn_rate, min(self.cfg.max_yaw_rate, abs(err) * self.cfg.heading_gain)), err)
         return 0.0, w
 
-    def _hold_heading(self, odom: Pose) -> float:
+    def _hold_heading(self, odom: Pose, vy: float = 0.0) -> float:
+        """wz that holds goal_heading while driving: P + a small integral (breaks through the wheel deadband) + feed-forward for vy."""
+        cfg = self.cfg
         err = wrap(self.goal_heading - odom[2])
-        return max(-self.cfg.max_yaw_rate, min(self.cfg.max_yaw_rate, self.cfg.heading_gain * err))
+        self.psi_max = max(self.psi_max, abs(math.degrees(err)))
+        self.hold_i = max(-cfg.hold_i_max, min(cfg.hold_i_max, self.hold_i + cfg.hold_ki * err * self.dt))
+        w = cfg.hold_kp * err + self.hold_i + cfg.strafe_yaw_ff * vy
+        return max(-cfg.max_yaw_rate, min(cfg.max_yaw_rate, w))
 
     def advance(self) -> float:
         """Distance moved along the docking line since d0 was measured (odometry)."""
@@ -610,20 +627,31 @@ class StationPlanner:
             return False, f"it needs {need:.2f} m of forward drive to converge, {rem:.2f} m left"
         return True, ""
 
-    def _clear_for_turn(self, o: Obs) -> bool:
-        big = self.turn_size > math.radians(self.cfg.turn_big_deg)
-        return o.turn_clear_strict if big else o.turn_clear_expected
+    def _clear_for_turn(self, o: Obs) -> tuple[bool, str]:
+        """Is the turn still to be made clear? Small turns (<= turn_exact_deg) only need the footprint's swept area clear; larger ones
+        keep the old rule (the whole 0.46 m circle, which also covers the part the sensors cannot see)."""
+        err = wrap(self.goal_heading - o.odom[2])
+        if abs(err) <= math.radians(self.cfg.turn_exact_deg):
+            need = abs(math.degrees(err)) + self.cfg.turn_sweep_margin_deg
+            have = o.sweep_ccw_deg if err > 0 else o.sweep_cw_deg
+            if need <= have:
+                return True, ""
+            return False, (f"the footprint would hit something within a {abs(math.degrees(err)):.1f} deg turn "
+                           f"({'left' if err > 0 else 'right'} sweep is clear to {have:.1f} deg, {need:.1f} needed)")
+        if o.turn_clear_strict:
+            return True, ""
+        return False, "the 0.46 m corner-sweep circle is not clear"
 
     def _turning(self, o: Obs) -> Action:
-        if not self._clear_for_turn(o):
-            return self._fail("turn_blocked", "the 0.46 m corner-sweep circle is not clear" +
-                              ("" if self.turn_size > math.radians(self.cfg.turn_big_deg) else " of anything outside the signature"))
+        clear, why = self._clear_for_turn(o)
+        if not clear:
+            return self._fail("turn_blocked", why)
         v, w = self._turn_cmd(o.odom)
         if w != 0.0:
             return Action(0.0, w, self.phase, data=self._data())
         # turn finished
         if self.phase == "turn1":
-            self.phase, self.leg_start = "leg", o.odom
+            self.phase, self.leg_start, self.hold_i = "leg", o.odom, 0.0
             return self._hold()
         if self.phase == "turn2":
             self._begin_wait(o)
@@ -632,6 +660,7 @@ class StationPlanner:
         return self._hold()
 
     def _begin_wait(self, o: Obs, final: bool = False) -> None:
+        self.hold_i = 0.0
         self.phase = "settle" if final else "wait_fix"
         self.fresh_after = o.t + self.cfg.settle_s
         self.buf.clear()
@@ -666,7 +695,7 @@ class StationPlanner:
             vy = math.copysign(min(abs(vy), (cfg.strafe_cap_m - self.strafe_used) / max(self.dt, 1e-3)), vy)
             self.strafe_used += abs(vy) * self.dt
             self.strafe_side = 1 if vy > 0 else -1
-        return Action(v, self._hold_heading(o.odom), "approach", vy=vy, data=self._data({"rem_m": round(rem, 4)}))
+        return Action(v, self._hold_heading(o.odom, vy), "approach", vy=vy, data=self._data({"rem_m": round(rem, 4)}))
 
 
 def seed_rel(predock: Mapping[str, Any], offset: Pose, robot_map: Pose | None, map_verdict: str, amcl_poor: bool,
@@ -690,7 +719,7 @@ def seed_rel(predock: Mapping[str, Any], offset: Pose, robot_map: Pose | None, m
 
 # reasons a failed dock may be tried once more from the predock pose: localisation / geometry problems the retreat has fixed.
 # Never: stop rules (lidar/camera: something is in the way), the e-stop reasons (the caller's list), no sensor / no signature.
-RETRYABLE = frozenset({"localization", "lateral_error", "final_error", "heading_not_fixed", "bad_start", "timeout"})
+RETRYABLE = frozenset({"localization", "lateral_error", "final_error", "heading_not_fixed", "bad_start", "timeout", "turn_blocked"})
 
 
 def should_retry(reason: str, data: Mapping[str, Any], attempt: int, retries: int, estop_reasons=()) -> tuple[bool, str]:
@@ -787,6 +816,8 @@ class StopCheck:
     camera: str = ""
     turn_strict: bool = True
     turn_expected: bool = True
+    sweep_ccw_deg: float = 180.0
+    sweep_cw_deg: float = 180.0
 
 
 def check_stops(lidar_xy: np.ndarray, depth3d: np.ndarray, rel: Pose, sig: Signature, cfg: ShapeConfig = ShapeConfig(),
@@ -806,4 +837,5 @@ def check_stops(lidar_xy: np.ndarray, depth3d: np.ndarray, rel: Pose, sig: Signa
         out.camera = (f"{len(cp)} unexpected depth point(s) inside the footprint envelope, nearest at "
                       f"({cp[i, 0]:.2f}, {cp[i, 1]:+.2f}, {cp[i, 2]:.2f}) m")
     out.turn_strict, out.turn_expected = turn_clearance(lidar_xy, depth3d, rel, sig, cfg)
+    out.sweep_ccw_deg, out.sweep_cw_deg = sweep_clearance(lidar_xy, depth3d, rel, sig, cfg)
     return out

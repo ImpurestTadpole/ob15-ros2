@@ -162,7 +162,7 @@ def _predock_pose(entry: Mapping[str, Any]) -> tuple[float, float, float] | None
 
 
 def plan_task(zone: str, *, station: str | None = None, policy: str | None = None, task_text: str | None = None,
-              duration_s: float | None = None, return_to: str | None = None, relocalize: bool = True, undock: bool = True,
+              duration_s: float | None = None, return_to: str | None = None, relocalize: bool = True, undock: bool = True, align: bool = True,
               stations_file: str | Path = STATIONS_FILE, zones_file: str | Path = ZONES_FILE, policies_file: str | Path | None = None,
               profiles: Mapping[str, Any] | None = None, zones_overlay: str | Path | None = ZONES_OVERLAY) -> TaskPlan:
     """Resolve ZONE to a station and a policy and build the mission graph. Never raises for a bad task: see TaskPlan.reasons."""
@@ -260,6 +260,9 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
         # after a long Nav2 leg AMCL's sigma has grown (17 deg after 33 s on the robot) although the pose is fine: a stationary scan match here
         # costs ~3 s and gives the dock a trusted map pose to seed its first fix from. Skipped when AMCL is still sure.
         add("relocalize-predock", "relocalize", only_if_poor=True)
+    if align:
+        # Nav2 stops 5-10 cm off and the dock would spend its 10 cm strafe budget on that: a slow holonomic slide onto the predock first
+        add("align-predock", "align", x=round(pose[0], 3), y=round(pose[1], 3), yaw_deg=round(pose[2], 1))
     add("dock", "station", station=chosen, undock_on_fail=True, retries=1)
     pp: dict[str, Any] = {"profile": plan.policy, "duration_s": plan.duration_s}
     if plan.task_text:

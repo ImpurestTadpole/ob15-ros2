@@ -38,12 +38,14 @@ def test_zone_to_station_to_policy_and_graph_order(files):
     p = plan_task("workroom", **files)
     assert p.ok and p.station == "tbl" and p.policy == "blockpass" and p.duration_s == 60 and p.task_text == "pass the block"
     steps = [(t["id"], t["backend"]) for t in p.graph["subtasks"]]
-    assert steps == [("preflight", "preflight"), ("relocalize", "relocalize"), ("go-predock", "nav2"), ("relocalize-predock", "relocalize"), ("dock", "station"), ("policy", "policy"), ("undock", "undock")]
+    assert steps == [("preflight", "preflight"), ("relocalize", "relocalize"), ("go-predock", "nav2"), ("relocalize-predock", "relocalize"), ("align-predock", "align"), ("dock", "station"), ("policy", "policy"), ("undock", "undock")]
     load_graph(p.graph)                                                                       # valid, acyclic, chained
     nav = p.graph["subtasks"][2]["params"]
     assert (nav["x"], nav["y"], nav["yaw_deg"]) == (0.5, 0.35, -95.7) and nav["yaw_mode"] == "travel"
     assert p.graph["subtasks"][0]["params"]["predock_map_id"] == "wr@abc"
-    assert p.graph["subtasks"][4]["params"] == {"station": "tbl", "undock_on_fail": True, "retries": 1}
+    assert p.graph["subtasks"][5]["params"] == {"station": "tbl", "undock_on_fail": True, "retries": 1}
+    al = p.graph["subtasks"][4]
+    assert al["backend"] == "align" and (al["params"]["x"], al["params"]["y"], al["params"]["yaw_deg"]) == (nav["x"], nav["y"], nav["yaw_deg"])
     assert p.graph["subtasks"][3]["params"] == {"only_if_poor": True}                  # a stationary relocalize at the predock (only if AMCL has grown unsure)
 
 
@@ -151,10 +153,10 @@ def test_a_failed_dock_never_starts_the_policy(files):
 
     def ex(name, ok=True):
         return lambda task, prog: (ran.append(name), Outcome(ok, "x"))[1]
-    execs = {b: ex(b) for b in ("preflight", "relocalize", "nav2", "policy", "undock")}
+    execs = {b: ex(b) for b in ("preflight", "relocalize", "nav2", "align", "policy", "undock")}
     execs["station"] = ex("station", ok=False)
     rec = execute_graph(p.graph, execs)
-    assert ran == ["preflight", "relocalize", "nav2", "relocalize", "station"] and "policy" not in ran and not rec.ok
+    assert ran == ["preflight", "relocalize", "nav2", "relocalize", "align", "station"] and "policy" not in ran and not rec.ok
 
 
 def test_registry_lists_what_can_run(files):
@@ -213,6 +215,7 @@ def test_do_task_graph_asks_for_the_skip_and_one_retry(files):
     ("lateral_error", {"retreat": {"ok": True}}, 1, 1, True),
     ("localization", {}, 2, 1, False),                                      # only one retry
     ("localization", {"retreat": {"ok": False, "reason": "lidar_stop"}}, 1, 1, False),   # the retreat did not confirm: not at the predock
+    ("turn_blocked", {"retreat": {"ok": True}}, 1, 1, True),                # backing up 0.15 m clears the turn
     ("lidar_stop", {}, 1, 1, False), ("camera_stop", {}, 1, 1, False),      # something is in the way
     ("overshoot", {}, 1, 1, False), ("travel_cap", {}, 1, 1, False),        # e-stop reasons
     ("localization", {"estop_latched": True}, 1, 1, False),
@@ -399,3 +402,10 @@ def test_preflight_needs_the_relocalize_service_only_when_the_plan_uses_it():
 def test_the_plan_tells_preflight_whether_relocalize_is_needed(files):
     assert plan_task("workroom", **files).graph["subtasks"][0]["params"]["relocalize_needed"] is True
     assert plan_task("workroom", relocalize=False, **files).graph["subtasks"][0]["params"]["relocalize_needed"] is False
+
+
+def test_no_align_option_and_the_align_step_comes_right_before_the_dock(files):
+    p = plan_task("workroom", align=False, **files)
+    assert "align-predock" not in [t["id"] for t in p.graph["subtasks"]]
+    ids = [t["id"] for t in plan_task("workroom", **files).graph["subtasks"]]
+    assert ids.index("align-predock") == ids.index("dock") - 1 and ids.index("align-predock") > ids.index("relocalize-predock")

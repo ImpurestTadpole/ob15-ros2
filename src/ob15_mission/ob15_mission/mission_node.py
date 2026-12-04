@@ -53,7 +53,7 @@ from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_
                                edge_height, lidar_corridor_min, remaining, straight_trail)
 from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
-from ob15_mission.shape_match import quat_to_rot, scan_to_xy
+from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
                                   LidarDebounce, StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
@@ -1116,7 +1116,8 @@ class MissionNode(Node):
                 scan_msg = self._scan
                 scan_id = (scan_msg.header.stamp.sec, scan_msg.header.stamp.nanosec) if scan_msg is not None else None
                 lid_stop = lidar_deb.update(scan_id, sc.lidar_pts) if scan_id is not None else ""
-                action = planner.step(Obs(now, odom, fixobs, age, lid_stop, sc.camera, sc.turn_strict, sc.turn_expected))
+                action = planner.step(Obs(now, odom, fixobs, age, lid_stop, sc.camera, sc.turn_strict, sc.turn_expected,
+                                                sc.sweep_ccw_deg, sc.sweep_cw_deg))
                 if action.done:
                     break
                 cmd = Twist()
@@ -1292,6 +1293,84 @@ class MissionNode(Node):
             return Outcome(False, "preflight", "; ".join(problems), {"facts": facts, "problems": problems})
         return Outcome(True, "ready", "all preflight checks passed", {"facts": facts})
 
+    def run_align(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """Slide onto the predock pose (a short holonomic move, see align.py). Never fails the task for being too far or behind: it
+        reports 'skipped' and the dock proceeds from where Nav2 left the robot. A blocked path or a timeout fails it."""
+        from ob15_mission import align as al
+        from ob15_mission.tasks import amcl_is_poor
+        prm = task.get("params") or {}
+        try:
+            goal = (float(prm["x"]), float(prm["y"]), math.radians(float(prm["yaw_deg"])))
+        except (KeyError, TypeError, ValueError):
+            return Outcome(False, "bad_params", "align needs x, y, yaw_deg (the predock pose in the map)")
+        cfg = al.AlignConfig(**{k: float(prm[k]) for k in al.AlignConfig.__dataclass_fields__ if k in prm})
+        if self.cfg["require_stowed_arms"]:
+            ok, msg = self.arms_stowed()
+            if not ok:
+                return Outcome(False, "arms_not_stowed", msg)
+        poor, why = amcl_is_poor(self._amcl_cov)
+        if poor and not self._relocalized_recently():
+            return Outcome(True, "skipped", f"not aligning: the map pose is not trusted ({why})")
+        here_map, here_odom = self.robot_pose("map"), self.robot_pose("odom")
+        if here_map is None or here_odom is None:
+            return Outcome(False, "no_pose", "no map->base_link / odom->base_link transform")
+        err0 = al.align_error(here_map, goal)
+        verdict, vwhy = al.plan(err0, cfg)
+        data: dict[str, Any] = {"start_error": [round(err0[0], 4), round(err0[1], 4), round(math.degrees(err0[2]), 2)]}
+        if verdict == "skip":
+            return Outcome(True, "skipped", vwhy, data)
+        if verdict == "done":
+            return Outcome(True, "aligned", f"already on the predock ({err0[0]*1000:+.0f}, {err0[1]*1000:+.0f}) mm", data)
+        had_trust = self._relocalized_recently()
+        target_odom = compose(here_odom, err0)              # fixed once: the move runs on odometry, not on the jumpy map pose
+        deb = al.BlockDebounce(cfg.blocked_scans)
+        t0 = time.monotonic()
+        err = err0
+        reason, message = "", ""
+        try:
+            while True:
+                self._check_stop()
+                if self._estop:
+                    reason, message = "estop", "the e-stop is latched"
+                    break
+                odom = self.robot_pose("odom")
+                if odom is None:
+                    reason, message = "no_pose", "lost odom->base_link"
+                    break
+                err = al.align_error(odom, target_odom)
+                if al.finished(err, cfg):
+                    break
+                if time.monotonic() - t0 > cfg.timeout_s:
+                    reason, message = "align_timeout", f"not on the predock after {cfg.timeout_s:.0f} s: still ({err[0]*1000:+.0f}, {err[1]*1000:+.0f}) mm"
+                    break
+                lid = self._station_lidar()
+                scan = self._scan
+                if lid is None or scan is None or time.monotonic() - getattr(self, "_scan_t", time.monotonic()) > 1.0:
+                    reason, message = "no_sensor", "no fresh lidar scan: not moving blind"
+                    break
+                cmd_t = al.command(err, cfg)
+                blocked, hit = al.motion_blocked(lid, al.lookahead_motion(err, cmd_t, cfg), cfg)
+                if deb.update((scan.header.stamp.sec, scan.header.stamp.nanosec), blocked):
+                    reason, message = "align_blocked", hit
+                    break
+                cmd = Twist()
+                cmd.linear.x = min(cfg.vx_max, max(0.0, cmd_t[0]))              # never reverses
+                cmd.linear.y = min(cfg.vy_max, max(-cfg.vy_max, cmd_t[1]))
+                cmd.angular.z = min(cfg.w_max, max(-cfg.w_max, cmd_t[2]))
+                self.cmd_pub.publish(cmd)
+                progress(min(1.0, 1.0 - math.hypot(err[0], err[1]) / max(1e-3, math.hypot(err0[0], err0[1]))))
+                time.sleep(0.05)
+        finally:
+            self.zero_base(0.6)
+        data["end_error"] = [round(err[0], 4), round(err[1], 4), round(math.degrees(err[2]), 2)]
+        data["duration_s"] = round(time.monotonic() - t0, 1)
+        if reason:
+            return Outcome(False, reason, message, data)
+        if had_trust and self.robot_pose("map") is not None:         # the move was odometry-tracked from a trusted pose
+            self._reloc_done = (time.monotonic(), self.robot_pose("map"))
+        return Outcome(True, "aligned", f"moved ({err0[0]*1000:+.0f}, {err0[1]*1000:+.0f}) mm / {math.degrees(err0[2]):+.1f} deg onto the predock "
+                       f"in {data['duration_s']} s, {math.hypot(err[0], err[1])*1000:.0f} mm / {abs(math.degrees(err[2])):.1f} deg left", data)
+
     def _relocalized_recently(self, max_age_s: float = 180.0) -> bool:
         """A trusted scan-match relocalize ran lately and the robot has not moved since (see tasks.reloc_still_valid)."""
         from ob15_mission.tasks import reloc_still_valid
@@ -1360,7 +1439,7 @@ class MissionNode(Node):
         record = run_and_restore(
             graph,
             {"nav2": self.run_nav, "policy": self.run_policy, "wait": self.run_wait,
-             "dock": self.run_dock, "undock": self.run_undock, "station": self.run_station,
+             "dock": self.run_dock, "undock": self.run_undock, "station": self.run_station, "align": self.run_align,
              "preflight": self.run_preflight, "relocalize": self.run_relocalize},
             self.restore,
             on_event=self.emit,

@@ -1,7 +1,7 @@
 """do_task: go to a zone, dock at its station, run the station's policy, undock.
 
     ros2 run ob15_mission do_task ZONE [--station S] [--policy P] [--task "text"] [--duration SECONDS]
-                                  [--return-to WAYPOINT|start] [--no-relocalize] [--no-undock] [--dry-run] [--json]
+                                  [--return-to WAYPOINT|start] [--no-relocalize] [--no-align] [--no-undock] [--dry-run] [--json]
     ros2 run ob15_mission do_task --list [--json]
 
 The plan is built from stations.yaml / the zones file / policies.yaml (see tasks.py). Anything wrong with the files is refused here,
@@ -41,6 +41,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--duration", type=float, help="policy run time in seconds")
     ap.add_argument("--return-to", help="a waypoint name, or 'start' (where the robot was when the task began)")
     ap.add_argument("--no-relocalize", action="store_true")
+    ap.add_argument("--no-align", action="store_true", help="do not slide onto the predock before the dock")
     ap.add_argument("--no-undock", action="store_true", help="leave the robot at the table after the policy")
     ap.add_argument("--dry-run", action="store_true", help="print the plan, do not move")
     ap.add_argument("--list", action="store_true", help="list zones, stations and whether each can run")
@@ -65,7 +66,7 @@ def main(argv: list[str] | None = None) -> None:
     if not a.zone:
         ap.error("ZONE is required (or --list)")
     plan = plan_task(a.zone, station=a.station, policy=a.policy, task_text=a.task, duration_s=a.duration, return_to=a.return_to,
-                     relocalize=not a.no_relocalize, undock=not a.no_undock, stations_file=a.stations_file,
+                     relocalize=not a.no_relocalize, align=not a.no_align, undock=not a.no_undock, stations_file=a.stations_file,
                      zones_file=a.zones_file, policies_file=a.policies_file)
     if a.json:
         print(json.dumps(plan.to_dict(), indent=2))

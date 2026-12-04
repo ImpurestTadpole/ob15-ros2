@@ -238,6 +238,15 @@ Graph: `preflight -> relocalize -> go-predock (nav2) -> dock (station) -> policy
   retreat left the robot, with fresh fixes. Never after a stop rule (lidar/camera: something is in the way), an e-stop reason (travel cap,
   overshoot) or a retreat that did not confirm. The failed attempts are listed in the step's `attempts`.
 
+### Align to the predock (`align` backend, do_task step `align-predock`)
+
+After Nav2 (and the relocalize at the predock) `do_task` slides the base onto the predock pose before the dock, so the dock starts centred
+and keeps its 10 cm strafe budget for real errors. Slow and holonomic: vx <= 0.05, vy <= 0.03 m/s, wz <= 0.12 rad/s, a P loop on odometry
+toward a target fixed once from the (trusted) map pose; the base never reverses (the lidar's rear arc is blind). Before every command the
+footprint (+4 cm) is swept along the move and through the turn against every lidar return outside the robot's own radius; a hit in two
+consecutive scans stops it (`align_blocked`). More than 0.40 m or 20 deg away, or an untrusted map pose, and the step reports `skipped` and the
+dock goes on from where Nav2 stopped. `do_task --no-align` leaves it out.
+
 ### Zones drawn in the panel, and "set predock from here"
 
 * `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the
