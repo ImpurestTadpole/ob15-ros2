@@ -144,3 +144,25 @@ def test_a_measure_taken_far_from_the_target_is_refused(tmp_path):
     assert load_stations(sf)["t1"].predock["x"] == 9.0                       # nothing was written
     rederive_predock(sf, "t1", (1, 1, 0), (-0.678, -0.157, 0.1), "m@abcabcabcabc", wf, allow_far=True)
     assert load_stations(sf)["t1"].predock["x"] != 9.0
+
+
+def test_the_target_signature_must_agree_with_the_spot_the_robot_stands_on():
+    from ob15_mission.landmarks import predock_consistent, signature_agrees
+    assert signature_agrees((0.01, -0.02, math.radians(1.0)))[0]
+    ok, why = signature_agrees((0.0, -0.157, 0.0))                     # the 2026-12-04 signature: taught 16 cm to the side
+    assert not ok and "taught somewhere else" in why and "Re-teach" in why
+    assert not signature_agrees((0.0, 0.0, math.radians(5.0)))[0]
+    target = (2.0, 1.0, math.radians(90))
+    off = (-0.7, 0.0, 0.0)
+    assert predock_consistent(target, off, compose(target, off))[0]
+    assert not predock_consistent(target, off, compose(target, (-0.7, 0.16, 0.0)))[0]
+
+
+def test_rederive_also_records_the_target_pose_in_the_map(tmp_path):
+    sf, wf = tmp_path / "stations.yaml", tmp_path / "waypoints.yaml"
+    upsert_station(sf, "t1", predock={"x": 9.0, "y": 9.0, "yaw_deg": 0.0}, predock_offset={"x": -0.7, "y": 0.0, "yaw_deg": 0.0})
+    rederive_predock(sf, "t1", (1.0, 2.0, math.radians(30)), (0.0, 0.0, 0.0), "wr@abcabcabcabc", wf)
+    tm = load_stations(sf)["t1"].target_map
+    assert tm["map_id"] == "wr@abcabcabcabc" and abs(tm["x"] - 1.0) < 1e-3 and abs(tm["y"] - 2.0) < 1e-3 and abs(tm["yaw_deg"] - 30.0) < 0.06
+    rederive_predock(sf, "t1", (5, 5, 0), (0.0, 0.0, 0.0), "x@y", wf, dry_run=True)
+    assert load_stations(sf)["t1"].target_map["x"] == tm["x"]               # dry run writes nothing

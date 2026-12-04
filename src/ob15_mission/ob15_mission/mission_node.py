@@ -1024,7 +1024,7 @@ class MissionNode(Node):
             return Outcome(False, "no_sensor", "no depth cloud / lidar scan received", data)
 
         if prm.get("from_here"):
-            return self._station_from_here(st, data, prm)
+            return self._station_from_here(st, data, prm, loc, scfg)
         if prm.get("measure_only"):
             return self._station_measure(loc, st, scfg, data, prm)
 
@@ -1226,7 +1226,29 @@ class MissionNode(Node):
         return Outcome(True, "measured", f"robot is ({pose[0]*1000:+.0f}, {pose[1]*1000:+.0f}) mm, "
                        f"{math.degrees(pose[2]):+.1f} deg from the taught pose ({len(good)}/{len(fixes)} fixes reliable)", data)
 
-    def _station_from_here(self, st, data: dict, prm: Mapping[str, Any]) -> Outcome:
+    def _signature_reading(self, loc, scfg, n: int = 4, timeout_s: float = 8.0):
+        """Median pose of the robot in the TARGET signature's frame from a few stationary fixes seeded at the origin, or None."""
+        fixes, last, t_end = [], None, time.monotonic() + timeout_s
+        while time.monotonic() < t_end and len(fixes) < n:
+            self._check_stop()
+            cloud = self._cloud
+            if cloud is None or cloud is last:
+                time.sleep(0.05)
+                continue
+            last = cloud
+            depth, lid = self._station_depth(cloud), self._station_lidar()
+            if depth is None or lid is None:
+                continue
+            first = not fixes
+            fixes.append(loc.fix(lid, depth, (0.0, 0.0, 0.0), search=first, wide=False,
+                                 gate=(scfg.seed_gate_along_m, scfg.seed_gate_across_m, scfg.seed_gate_yaw_deg) if first else None))
+        good = [f for f in fixes if f.reliable]
+        if len(good) < 3:
+            return None
+        return (float(np.median([f.pose[0] for f in good])), float(np.median([f.pose[1] for f in good])),
+                float(np.median([f.pose[2] for f in good])))
+
+    def _station_from_here(self, st, data: dict, prm: Mapping[str, Any], loc=None, scfg=None) -> Outcome:
         """SET STATION FROM HERE: the robot stands ON the working spot (arms as in the recording). The target is where AMCL says it is, so
         rel = (0, 0, 0) and predock = target o predock_offset. Needs a trusted relocalize within the last 60 s with no movement since:
         the graph runs one right before (set_predock --from-here); a lone AMCL pose is not accepted."""
@@ -1234,6 +1256,16 @@ class MissionNode(Node):
             return Outcome(False, "relocalize_first", "SET STATION FROM HERE needs a trusted relocalize within the last 60 s and no movement "
                            "since (use AUTO-LOCALIZE, then try again)", data)
         data["from_here"] = True
+        if loc is not None and not prm.get("allow_mismatch"):
+            from ob15_mission.landmarks import signature_agrees
+            rel = self._signature_reading(loc, scfg)
+            data["signature_reading"] = None if rel is None else [round(rel[0], 4), round(rel[1], 4), round(math.degrees(rel[2]), 2)]
+            if rel is not None:
+                ok, why = signature_agrees(rel)
+                if not ok:
+                    return Outcome(False, "signature_mismatch", why, data)
+            else:
+                data["signature_reading_note"] = "the target signature could not localise from here: not cross-checked"
         return self._set_predock(st, (0.0, 0.0, 0.0), 1, 1, data, from_here=True)
 
     def _set_predock(self, st, rel, n_good: int, n_fix: int, data: dict, allow_far: bool = False, from_here: bool = False) -> Outcome:

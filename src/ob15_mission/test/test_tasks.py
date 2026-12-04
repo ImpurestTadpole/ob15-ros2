@@ -409,3 +409,31 @@ def test_no_align_option_and_the_align_step_comes_right_before_the_dock(files):
     assert "align-predock" not in [t["id"] for t in p.graph["subtasks"]]
     ids = [t["id"] for t in plan_task("workroom", **files).graph["subtasks"]]
     assert ids.index("align-predock") == ids.index("dock") - 1 and ids.index("align-predock") > ids.index("relocalize-predock")
+
+
+def test_from_here_refuses_a_target_signature_taught_somewhere_else():
+    pytest.importorskip("rclpy")
+    from ob15_mission.mission_node import MissionNode
+
+    class Fake:
+        def __init__(self, reading):
+            self.reading, self.written = reading, []
+
+        def _relocalized_recently(self, max_age_s=180.0):
+            return True
+
+        def _signature_reading(self, loc, scfg):
+            return self.reading
+
+        def _set_predock(self, st, rel, n_good, n_fix, data, allow_far=False, from_here=False):
+            self.written.append(rel)
+            return "written"
+    f = Fake((0.0, -0.157, 0.0))
+    out = MissionNode._station_from_here(f, None, {}, {}, loc=object(), scfg=object())
+    assert not out.ok and out.reason == "signature_mismatch" and not f.written and out.data["signature_reading"][1] == -0.157
+    assert MissionNode._station_from_here(f, None, {}, {"allow_mismatch": True}, loc=object(), scfg=object()) == "written"
+    f = Fake((0.004, 0.01, 0.01))
+    assert MissionNode._station_from_here(f, None, {}, {}, loc=object(), scfg=object()) == "written"
+    f = Fake(None)                                                          # signature cannot localise from here: written, with a note
+    d = {}
+    assert MissionNode._station_from_here(f, None, d, {}, loc=object(), scfg=object()) == "written" and "not cross-checked" in d["signature_reading_note"]

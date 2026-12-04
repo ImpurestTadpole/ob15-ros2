@@ -73,6 +73,7 @@ class Station:
     signature: str = ""
     predock_signature: str = ""
     taught: dict[str, Any] = field(default_factory=dict)
+    target_map: dict[str, Any] = field(default_factory=dict)       # the target pose in the map (x, y, yaw_deg, map_id, source), written with the signature
     base_dir: Path = Path(".")
 
     def sig_path(self, predock: bool = False) -> Path:
@@ -113,7 +114,7 @@ def parse_stations(data: Mapping[str, Any] | None, base_dir: Path = Path(".")) -
             tol_xy_m=float(tol.get("xy_m", 0.02)), tol_yaw_deg=float(tol.get("yaw_deg", 2.0)),
             policy_profile=str(e.get("policy_profile", "") or ""), checks=dict(e.get("checks") or {}),
             signature=str(e.get("signature", "") or ""), predock_signature=str(e.get("predock_signature", "") or ""),
-            taught=dict(e.get("taught") or {}), base_dir=base_dir)
+            taught=dict(e.get("taught") or {}), target_map=dict(e.get("target_map") or {}), base_dir=base_dir)
     return out
 
 

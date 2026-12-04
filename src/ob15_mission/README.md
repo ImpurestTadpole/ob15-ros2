@@ -247,6 +247,15 @@ footprint (+4 cm) is swept along the move and through the turn against every lid
 consecutive scans stops it (`align_blocked`). More than 0.40 m or 20 deg away, or an untrusted map pose, and the step reports `skipped` and the
 dock goes on from where Nav2 stopped. `do_task --no-align` leaves it out.
 
+### One placement for signature, map target and predock
+
+`teach_station NAME` (target) also records the target's map pose (`target_map` in stations.yaml: AMCL pose at teach time, so AUTO-LOCALIZE first); the
+`--predock` teach cross-checks the predock pose against `target_map o predock_offset` and prints a WARNING when they differ by more than
+5 cm / 3 deg. `set_predock --from-here` additionally matches the target signature against the current view and REFUSES (`signature_mismatch`)
+when it reads the spot as more than 5 cm / 3 deg from the target: the signature was taught somewhere else (on 2026-12-04 one was 16 cm to the
+side, so the dock converged on the signature and the seeded gate rejected the map target). Re-teach the station, target first. `allow_mismatch: true`
+in the step params skips the check. Every write also records `target_map`.
+
 ### Zones drawn in the panel, and "set predock from here"
 
 * `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the

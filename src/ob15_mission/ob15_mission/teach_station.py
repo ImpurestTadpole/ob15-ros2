@@ -131,6 +131,21 @@ def main() -> None:
                        checks={"see_table_at_predock": True, "table_z_m": round(sig.table_z, 3)}, taught=taught)
         print(f"saved target signature -> {os.path.join(base, rel)}  (tabletop {sig.table_z:.3f} m, "
               f"{len(sig.lidar)} lidar + {len(sig.depth2d)} depth points, {len(sig.occ)} occupied voxels)")
+        try:
+            from ob15_mission.map_pose import wait_pose
+            from ob15_mission.mapid import fetch_current_map_id
+            here = wait_pose(node, node.tf, "map")
+            mid = fetch_current_map_id(node, spin=True) if here is not None else None
+            if here is not None and mid:
+                upsert_station(a.file, a.name, target_map={"x": round(here[0], 3), "y": round(here[1], 3),
+                                                            "yaw_deg": round(math.degrees(here[2]), 1), "frame_id": "map",
+                                                            "map_id": mid, "source": "teach (AMCL pose when taught)"})
+                print(f"recorded the target's map pose ({here[0]:+.3f}, {here[1]:+.3f}, {math.degrees(here[2]):+.1f} deg) on {mid}: "
+                      f"the predock teach cross-checks against it. (AUTO-LOCALIZE first for a good pose.)")
+            else:
+                print("no map pose / map id: the target's map pose was NOT recorded (SET STATION FROM HERE writes it later)")
+        except Exception as exc:
+            print(f"target map pose not recorded ({exc})")
         print("next: put the robot ~0.7 m straight back and run:  teach_station " + a.name + " --predock --back 0.70")
         return
 
@@ -171,6 +186,16 @@ def main() -> None:
             pre["waypoint"] = a.predock_waypoint
         if pre:
             fields["predock"] = pre
+            tm = (st.target_map if st is not None else {}) or {}
+            if tm.get("map_id") and tm.get("map_id") == pre.get("map_id") and "x" in pre:
+                from ob15_mission.landmarks import predock_consistent
+                off = fields["predock_offset"]
+                ok, why = predock_consistent((tm["x"], tm["y"], math.radians(tm["yaw_deg"])),
+                                             (off["x"], off["y"], math.radians(off["yaw_deg"])),
+                                             (pre["x"], pre["y"], math.radians(pre["yaw_deg"])))
+                print("map check: the predock pose agrees with the target's map pose" if ok else
+                      f"  WARNING map check: {why}. Is the target's map pose (AMCL at teach time) or this one off? "
+                      f"SET STATION FROM HERE on the working spot rewrites both from one pose.")
     except Exception:
         pass
     upsert_station(a.file, a.name, **fields)

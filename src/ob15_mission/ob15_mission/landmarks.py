@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from ob15_mission.shape_match import compose, inverse
+from ob15_mission.shape_match import compose, inverse, wrap
 
 Pose = tuple
 
@@ -29,6 +29,33 @@ def measure_is_usable(rel: Pose, max_x_m: float = MAX_MEASURE_X_M) -> tuple[bool
     if abs(rel[0]) > max_x_m:
         return False, (f"the measurement was taken {abs(rel[0]):.2f} m from the target (limit {max_x_m:.2f} m): its sideways value is "
                        f"unreliable on a flat edge. Stand ON the working spot and use SET STATION FROM HERE instead")
+    return True, ""
+
+
+SIGNATURE_AGREE_XY_M = 0.05
+SIGNATURE_AGREE_YAW_DEG = 3.0
+
+
+def signature_agrees(rel: Pose, max_xy_m: float = SIGNATURE_AGREE_XY_M, max_yaw_deg: float = SIGNATURE_AGREE_YAW_DEG) -> tuple[bool, str]:
+    """The robot stands ON the spot it calls the target; the target signature, matched against the current view, should then read
+    rel = (0, 0, 0). A bigger reading means the signature was taught somewhere else (e.g. 16 cm to one side) and the map target written
+    from this pose would disagree with the signature frame: every dock would then converge on the signature, not on the map target."""
+    xy = math.hypot(rel[0], rel[1])
+    yaw = abs(math.degrees(rel[2]))
+    if xy > max_xy_m or yaw > max_yaw_deg:
+        return False, (f"the target signature reads this spot as ({rel[0]*1000:+.0f}, {rel[1]*1000:+.0f}) mm, {math.degrees(rel[2]):+.1f} deg "
+                       f"from the taught target (limit {max_xy_m*1000:.0f} mm / {max_yaw_deg:.0f} deg): it was taught somewhere else. "
+                       f"Re-teach the station (target here, then the predock 0.7 m back)")
+    return True, ""
+
+
+def predock_consistent(target_map: Pose, offset: Pose, predock_map: Pose, max_xy_m: float = 0.05, max_yaw_deg: float = 3.0) -> tuple[bool, str]:
+    """Does the predock pose in the map equal target_map o offset (within 5 cm / 3 deg)? (A teaching-time cross-check.)"""
+    want = compose(tuple(target_map), tuple(offset))
+    dxy = math.hypot(want[0] - predock_map[0], want[1] - predock_map[1])
+    dyaw = abs(math.degrees(wrap(want[2] - predock_map[2])))
+    if dxy > max_xy_m or dyaw > max_yaw_deg:
+        return False, f"the predock pose is {dxy*100:.0f} cm / {dyaw:.1f} deg away from where the taught target and offset put it"
     return True, ""
 
 
@@ -102,7 +129,9 @@ def rederive_predock(stations_file: str | Path, name: str, robot_in_map: Pose, r
     entry.update({"x": round(pre[0], 3), "y": round(pre[1], 3), "yaw_deg": round(math.degrees(pre[2]), 1), "frame_id": "map", "map_id": map_id})
     out = {"target": target, "predock": pre, "entry": entry}
     if not dry_run:
-        upsert_station(stations_file, name, predock=entry)
+        upsert_station(stations_file, name, predock=entry,
+                       target_map={"x": round(target[0], 3), "y": round(target[1], 3), "yaw_deg": round(math.degrees(target[2]), 1),
+                                   "frame_id": "map", "map_id": map_id, "source": "set_predock"})
         wp = entry.get("waypoint")
         if wp and waypoints_file:
             upsert_waypoint(waypoints_file, NavPose(str(wp), pre[0], pre[1], pre[2], "map", map_id), f"re-derived from station {name} measure")
