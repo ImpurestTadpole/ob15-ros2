@@ -510,12 +510,18 @@ class Fix:
     height_ok: bool = False
     height_skipped: bool = False
     iters: int = 0
+    seeded: bool = False               # the first-fix job that made this fix was seeded from the map pose (set by the caller)
     sig: str = ""                      # which signature this fix was matched against: "predock" | "target" (set by StationLocalizer)
     n_live_lidar: int = 0              # live points by source and how many of each are inliers (a changed camera view eats the depth ones)
     n_live_depth: int = 0
     n_in_lidar: int = 0
     n_in_depth: int = 0
     timing: dict = field(default_factory=dict)      # seconds per stage of localize()
+
+    @property
+    def gate_only(self) -> bool:
+        """Refused ONLY because the result lies outside the gate around the initial guess (everything else about the fit was acceptable)."""
+        return bool(self.reasons) and all(r.startswith("result is outside the gate") for r in self.reasons)
 
     def summary(self) -> str:
         return (f"pose ({self.pose[0]:+.3f}, {self.pose[1]:+.3f}, {math.degrees(self.pose[2]):+.1f} deg) "

@@ -235,6 +235,9 @@ class StationConfig:
     far_m: float = 0.40
     handover_max_xy_m: float = 0.06
     handover_max_yaw_deg: float = 4.0
+    # seed fallback: when the seeded first fixes are refused ONLY for the gate and agree with each other, the map seed is wrong (the saved map
+    # may hardly contain the table): re-acquire unseeded (wide search, the acquisition gate), once per attempt, with every reliability rule kept
+    max_seed_fallbacks: int = 1
     # first fix seeded from the map pose (AMCL): search only a tight window around where the map says the robot is
     seed_gate_along_m: float = 0.10
     seed_gate_across_m: float = 0.10
@@ -350,6 +353,12 @@ class StationPlanner:
         self.strafe_y0 = 0.0
         self.strafe_side = 0                         # sign of the last vy command (+1 left): the node widens the lidar corridor there
         self._t_prev: float | None = None
+        self.seed_rel: Pose | None = None            # the map seed the first fixes were taken around (set by the node; for the log)
+        self.seed_distrusted = False                 # the fallback fired: first fixes are unseeded from now on
+        self.seed_fallbacks = 0
+        self.seed_fallback: dict[str, Any] | None = None
+        self._gate_buf: list[tuple[Pose, Pose]] = []     # (target-in-odom, pose) of consecutive gate-only refusals of seeded fixes
+        self._gate_consensus: Pose | None = None
         self.handover_done = False                   # the target signature has anchored the target (or the dock started inside far_m)
         self.handover: dict[str, Any] | None = None  # the re-anchor: rem before/after, jump (target frame) -> data + fix_log
         self._rel_before_handover: Pose | None = None
@@ -377,6 +386,7 @@ class StationPlanner:
                              "strafe_m": round(self.strafe_used, 4), "psi_max_deg": round(self.psi_max, 2),
                              "frozen": self.frozen, "closeup": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.closeup.items()},
                              "handover": self.handover, "handover_done": self.handover_done,
+                             "seed_fallback": self.seed_fallback, "seed_fallbacks": self.seed_fallbacks,
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
                              "plan": self.plan_note}
@@ -571,6 +581,9 @@ class StationPlanner:
     def _take_stationary(self, fo: FixObs, t: float) -> bool:
         n0 = len(self.buf)
         stale = fo.t < self.fresh_after
+        if self.seed_distrusted and fo.fix.seeded and self.d0 is None:
+            self._log_fix(fo, "stationary", False, "ignored: seeded fix taken before the seed was dropped")
+            return False
         handover = self.phase == "handover"
         if handover and fo.fix.sig == "predock":
             self._log_fix(fo, "handover", False, "ignored: still a predock-signature fix")
@@ -591,7 +604,12 @@ class StationPlanner:
         if not f.reliable:
             self.fixes_rejected += 1
             self.bad_reason = "; ".join(f.reasons)[:300]
+            if self.phase == "acquire" and f.seeded and f.gate_only and not self.seed_distrusted:
+                self._note_gate_refused(fo)
+            else:
+                self._gate_buf.clear()
             return False
+        self._gate_buf.clear()
         tin = compose(fo.odom, inverse(f.pose))                     # target pose in the odom frame, from this fix
         self.buf.append((tin, f.pose, fo.t))
         self.buf = self.buf[-cfg.acq_n:]
@@ -620,6 +638,49 @@ class StationPlanner:
         self.bad_reason = ""
         self.buf.clear()
         return True
+
+    # -- seed fallback -----------------------------------------------------------
+    def _note_gate_refused(self, fo: FixObs) -> None:
+        """A seeded first fix was refused only for the gate. acq_n of them in a row that agree with each other (the usual consensus spread)
+        mean the map seed is wrong, not the fixes: drop the seed once (see StationConfig.max_seed_fallbacks)."""
+        cfg = self.cfg
+        if self.seed_fallbacks >= cfg.max_seed_fallbacks or self.seed_rel is None:
+            return
+        f = fo.fix
+        self._gate_buf.append((compose(fo.odom, inverse(f.pose)), f.pose))
+        self._gate_buf = self._gate_buf[-cfg.acq_n:]
+        if len(self._gate_buf) < cfg.acq_n:
+            return
+        xs = np.array([b[0][0] for b in self._gate_buf])
+        ys = np.array([b[0][1] for b in self._gate_buf])
+        th = np.array([wrap(b[0][2] - self._gate_buf[-1][0][2]) for b in self._gate_buf])
+        if (np.ptp(xs) > cfg.shape.jump_xy_m or np.ptp(ys) > cfg.shape.jump_xy_m or np.ptp(th) > math.radians(cfg.shape.jump_yaw_deg)):
+            return                                                      # they do not agree: nothing to trust either, keep waiting
+        px = np.array([b[1][0] for b in self._gate_buf])
+        py = np.array([b[1][1] for b in self._gate_buf])
+        pth = np.array([wrap(b[1][2] - self._gate_buf[-1][1][2]) for b in self._gate_buf])
+        self._gate_consensus = (float(np.median(px)), float(np.median(py)), wrap(float(np.median(pth)) + self._gate_buf[-1][1][2]))
+        self.seed_distrusted = True
+        self.seed_fallbacks += 1
+        self._gate_buf.clear()
+        self.buf.clear()
+        self.stat_start = fo.t                                          # a fresh acquisition window for the unseeded fixes
+        g = self._gate_consensus
+        self.plan_note += (f" | map seed dropped: {cfg.acq_n} seeded fixes agree on ({g[0]:+.3f}, {g[1]:+.3f}, {math.degrees(g[2]):+.1f} deg) "
+                           f"outside the seed gate; re-acquiring unseeded")
+
+    def _record_seed_fallback(self) -> None:
+        """At the first decision after a fallback: seed vs the unseeded consensus, for the post-mortem."""
+        if not self.seed_distrusted or self.seed_fallback is not None or self.rel is None or self.seed_rel is None:
+            return
+        s, c, g = self.seed_rel, self.rel, self._gate_consensus
+        self.seed_fallback = {
+            "seed": [round(s[0], 4), round(s[1], 4), round(math.degrees(s[2]), 2)],
+            "gate_consensus": None if g is None else [round(g[0], 4), round(g[1], 4), round(math.degrees(g[2]), 2)],
+            "consensus": [round(c[0], 4), round(c[1], 4), round(math.degrees(c[2]), 2)],
+            "diff_xy_m": round(math.hypot(c[0] - s[0], c[1] - s[1]), 4), "diff_yaw_deg": round(math.degrees(wrap(c[2] - s[2])), 2)}
+        self.plan_note += (f" | unseeded consensus is {self.seed_fallback['diff_xy_m']*100:.1f} cm / "
+                           f"{self.seed_fallback['diff_yaw_deg']:+.1f} deg from the seed")
 
     # -- signature handover ------------------------------------------------------
     def _begin_handover(self, o: Obs) -> None:
@@ -665,6 +726,7 @@ class StationPlanner:
         x, y, psi = self.rel
         rem = -x
         if self.d0 is None:
+            self._record_seed_fallback()
             self.d0 = rem
             if not (cfg.start_min_m <= rem <= cfg.start_max_m):
                 return self._fail("bad_start", f"the target is {rem:.2f} m away; docking starts "
@@ -837,6 +899,30 @@ class StationPlanner:
             self.strafe_used += abs(vy) * self.dt
             self.strafe_side = 1 if vy > 0 else -1
         return Action(v, self._hold_heading(o.odom, vy), "approach", vy=vy, data=self._data({"rem_m": round(rem, 4)}))
+
+
+@dataclass(frozen=True)
+class FixJob:
+    """How to take the next localisation fix: where to start, whether to search / go wide, which gate, which signature."""
+    guess: Pose
+    search: bool
+    wide: bool
+    gate: tuple[float, float, float] | None
+    seeded: bool
+    force_target: bool
+
+
+def make_fix_job(planner: "StationPlanner", cfg: StationConfig, seed: Pose | None, last_good: Pose | None, predock_offset: Pose) -> FixJob:
+    """The first fixes (no consensus yet) search: seeded from the map pose with the tight seed gate, else (no seed, or the seed was dropped by
+    the fallback) unseeded with the WIDE search and the acquisition gate. Later fixes track from the previous pose without a search."""
+    first = planner.target_in_odom is None and last_good is None
+    use_seed = bool(seed) and first and not planner.seed_distrusted
+    guess = planner.rel or last_good or (seed if use_seed else None) or predock_offset
+    gate = None
+    if first:
+        gate = ((cfg.seed_gate_along_m, cfg.seed_gate_across_m, cfg.seed_gate_yaw_deg) if use_seed
+                else (cfg.acq_gate_along_m, cfg.acq_gate_across_m, cfg.acq_gate_yaw_deg))
+    return FixJob(guess, first, first and not use_seed, gate, use_seed, planner.use_target)
 
 
 def seed_rel(predock: Mapping[str, Any], offset: Pose, robot_map: Pose | None, map_verdict: str, amcl_poor: bool,

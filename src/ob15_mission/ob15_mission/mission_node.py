@@ -55,7 +55,7 @@ from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
 from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
-                                  LidarDebounce, StationLocalizer, StationPlanner, check_stops, predock_older_than_target, resolve_station,
+                                  LidarDebounce, StationLocalizer, StationPlanner, check_stops, make_fix_job, predock_older_than_target, resolve_station,
                                   seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
 from ob15_mission.view_check import ViewWatch, pose_to_xyz_quat, table_view_check
@@ -1115,9 +1115,12 @@ class MissionNode(Node):
 
         # the very first fix (robot just stopped by Nav2, maybe 0.35 m short / 25 deg off its predock pose) uses the wide capture
         # with a trusted map pose the first fix searches only a tight window around it; without one, the wide capture
-        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3] and not job[5], force_target=job[9],
-                                              gate=((scfg.seed_gate_along_m, scfg.seed_gate_across_m, scfg.seed_gate_yaw_deg) if job[5]
-                                                    else (scfg.acq_gate_along_m, scfg.acq_gate_across_m, scfg.acq_gate_yaw_deg)) if job[3] else None))
+        def _fix_job(job):
+            fj = job[2]
+            f = loc.fix(job[0], job[1], fj.guess, search=fj.search, wide=fj.wide, gate=fj.gate, force_target=fj.force_target)
+            f.seeded = fj.seeded
+            return f
+        work = _FixWorker(_fix_job)
         from ob15_mission.mapid import LIVE, check as map_check
         from ob15_mission.tasks import amcl_is_poor
         seed = seed_why = None
@@ -1130,6 +1133,7 @@ class MissionNode(Node):
             seed, seed_why = seed_rel(st.predock or {}, st.predock_offset, self.robot_pose("map"), verdict, poor and mid != LIVE, why_poor)
         data["seed"] = list(seed) if seed else None
         data["seed_why"] = seed_why
+        data["seed_source"] = self._seed_source(st, mid, seed)
         if seed:
             self.get_logger().info(f"[{task.get('id','station')}] first fix seeded from the map pose: robot is ({seed[0]:+.3f}, {seed[1]:+.3f}, "
                                    f"{math.degrees(seed[2]):+.1f} deg) from the target; searching +-{scfg.seed_gate_along_m*100:.0f} cm / +-{scfg.seed_gate_yaw_deg:.0f} deg")
@@ -1138,6 +1142,7 @@ class MissionNode(Node):
         last_good = None            # last reliable fix pose: the guess for the next fix while no consensus exists yet
         n_fix = 0
         planner = StationPlanner(scfg, time.monotonic())
+        planner.seed_rel = seed
         p0 = self.robot_pose("odom")
         if p0 is None:
             work.close()
@@ -1167,19 +1172,19 @@ class MissionNode(Node):
                     if depth is not None and lid is not None and odom_stamp is not None:
                         # the multi-start search is only for the very first fix (or after a refused one); the
                         # guess is then the last reliable fix, not the predock offset
-                        first = planner.target_in_odom is None and last_good is None
-                        guess = planner.rel or last_good or (seed if (seed and first) else None) or st.predock_offset
+                        fj = make_fix_job(planner, scfg, seed, last_good, st.predock_offset)
+                        guess = fj.guess
                         view = table_view_check(depth, guess, sig_t, sig_p, st.predock_offset, scfg.shape, float(self.cfg["table_view_tol_m"]))
                         if not prm.get("skip_head_check"):
                             vmsg = view_watch.update(view, -guess[0])
                             if vmsg:
                                 action = planner._fail("view_changed", vmsg)
                                 break
-                        work.submit((lid, depth, guess, first, odom_stamp, self._cloud_t, t_depth, bool(seed) and first, view, planner.use_target))
+                        work.submit((lid, depth, fj, odom_stamp, self._cloud_t, t_depth, view))
                 res = work.take()
                 fixobs = None
                 if res is not None:
-                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_, _seeded, fview, _ft), fx = res
+                    (_l, _d, _fj, odom_stamp, t_cloud, t_depth_, fview), fx = res
                     fixobs = FixObs(fx, odom_stamp, t_cloud, fview)
                     n_fix += 1
                     last_good = fx.pose if fx.reliable else None
@@ -1506,6 +1511,26 @@ class MissionNode(Node):
         return Outcome(True, "aligned", f"moved ({err0[0]*1000:+.0f}, {err0[1]*1000:+.0f}) mm / {math.degrees(err0[2]):+.1f} deg onto the predock "
                        f"in {data['duration_s']} s, {math.hypot(err[0], err[1])*1000:.0f} mm / {abs(math.degrees(err[2])):.1f} deg left", data)
 
+    def _seed_source(self, st, map_id, seed) -> dict[str, Any]:
+        """Where the first-fix seed came from, for the post-mortem: the map pose, AMCL's sigma, the predock it was taken against and the last
+        relocalize result (score / margin), with how old it is."""
+        cov = self._amcl_cov
+        sxy = syaw = None
+        if cov and len(cov) == 36:
+            sxy = round(math.sqrt(max(cov[0], cov[7], 0.0)), 3)
+            syaw = round(math.degrees(math.sqrt(max(cov[35], 0.0))), 2)
+        mp = self.robot_pose("map")
+        info = getattr(self, "_reloc_info", None)
+        out: dict[str, Any] = {
+            "used": bool(seed), "map_id": map_id,
+            "map_pose": None if mp is None else [round(mp[0], 3), round(mp[1], 3), round(math.degrees(mp[2]), 2)],
+            "amcl_sigma_xy_m": sxy, "amcl_sigma_yaw_deg": syaw,
+            "predock": {k: (st.predock or {}).get(k) for k in ("x", "y", "yaw_deg", "map_id")},
+            "relocalize": None}
+        if info:
+            out["relocalize"] = {**info["summary"], "age_s": round(time.monotonic() - info["t"], 1)}
+        return out
+
     def _relocalized_recently(self, max_age_s: float = 180.0) -> bool:
         """A trusted scan-match relocalize ran lately and the robot has not moved since (see tasks.reloc_still_valid)."""
         from ob15_mission.tasks import reloc_still_valid
@@ -1536,6 +1561,9 @@ class MissionNode(Node):
             res = {"raw": resp.message}
         if not resp.success or not res.get("trusted"):
             return Outcome(False, "localization_poor", f"{why}; relocalize found no trusted match: {'; '.join(res.get('reasons') or []) or resp.message}", {"relocalize": res})
+        self._reloc_info = {"t": time.monotonic(), "summary": {
+            "score": (res.get("pose") or {}).get("score") if isinstance(res.get("pose"), dict) else None,
+            "margin": res.get("margin"), "pose": res.get("pose"), "searched": res.get("searched")}}
         time.sleep(2.0)                                  # let AMCL take the new initial pose
         self._start_pose = self.robot_pose("map")
         if self._start_pose is not None:
