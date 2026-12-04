@@ -68,6 +68,16 @@ def generate_launch_description():
             description='Seconds before a never-seen IMU counts as stale',
         ),
 
+        DeclareLaunchArgument(
+            'estop_startup_policy', default_value='persist',
+            description="persist: a restarted safety_monitor restores the e-stop it had (latched stays latched; no saved state = latched). "
+                        "latched: always start latched. clear: old behaviour (not recommended)",
+        ),
+        DeclareLaunchArgument(
+            'estop_latch_file', default_value='~/.ros/ob15_estop_latch.json',
+            description='where safety_monitor saves the e-stop latch',
+        ),
+
         Node(
             package='robot_safety',
             executable='cmd_vel_limiter',
@@ -99,6 +109,8 @@ def generate_launch_description():
                 'startup_grace_s': ParameterValue(
                     LaunchConfiguration('startup_grace_s'), value_type=float
                 ),
+                'estop_startup_policy': ParameterValue(LaunchConfiguration('estop_startup_policy'), value_type=str),
+                'estop_latch_file': ParameterValue(LaunchConfiguration('estop_latch_file'), value_type=str),
             }],
             condition=IfCondition(LaunchConfiguration('use_safety_monitor')),
         ),

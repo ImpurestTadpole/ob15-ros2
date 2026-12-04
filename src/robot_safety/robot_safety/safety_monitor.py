@@ -25,7 +25,9 @@ Services (the ONLY way for anything else to trigger or clear the E-stop: publish
   ~/set_estop      std_srvs/SetBool   true = latch E-stop, false = clear it
   ~/trigger_estop  std_srvs/Trigger   latch E-stop
   ~/reset_estop    std_srvs/Trigger   clear it
-A latched E-stop stays on until cleared, whatever the detection sources say.
+A latched E-stop stays on until cleared, whatever the detection sources say, AND ACROSS RESTARTS: the latch is saved to `estop_latch_file` whenever it
+changes and a restarted monitor starts latched if it was latched (or if it has no valid saved state); see estop_state.py and `estop_startup_policy`. A restart of
+the nav stack therefore never releases a latched e-stop; only a deliberate reset does.
 
 This is the single authoritative /e_stop publisher -- other nodes (e.g.
 self_collision_monitor) publish their own narrower topic and this node
@@ -51,6 +53,8 @@ Parameters:
   require_self_collision_monitor default False (fail safe if that topic goes silent too)
   self_collision_timeout_s     default 0.5
   velocity_mismatch_threshold  default 0.5 m/s for 1.0s sustained
+  estop_startup_policy         default persist  (persist | latched | clear: see estop_state.py)
+  estop_latch_file             default ~/.ros/ob15_estop_latch.json
 """
 
 import rclpy
@@ -63,6 +67,8 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool
 from std_srvs.srv import SetBool, Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
+
+from robot_safety.estop_state import DEFAULT_FILE, decide_start, read_state, write_state
 
 
 def _rotate(q, v):
@@ -81,8 +87,8 @@ def _rotate(q, v):
 
 
 class SafetyMonitor(Node):
-    def __init__(self):
-        super().__init__('safety_monitor')
+    def __init__(self, **node_kwargs):                # node_kwargs: parameter_overrides etc. (tests); the launch file never passes any
+        super().__init__('safety_monitor', **node_kwargs)
 
         self.declare_parameter('imu_topic', '/imu')
         self.declare_parameter('cmd_vel_topic', '/cmd_vel')
@@ -98,6 +104,8 @@ class SafetyMonitor(Node):
         self.declare_parameter('startup_grace_s', 10.0)
         self.declare_parameter('imu_target_frame', '')
         self.declare_parameter('require_imu', True)
+        self.declare_parameter('estop_startup_policy', 'persist')
+        self.declare_parameter('estop_latch_file', DEFAULT_FILE)
 
         self.accel_threshold = self.get_parameter('accel_threshold_m_s2').value
         self.imu_timeout_s = self.get_parameter('imu_timeout_s').value
@@ -148,7 +156,20 @@ class SafetyMonitor(Node):
         self.trigger_estop_srv = self.create_service(Trigger, '~/trigger_estop', self._on_trigger_estop)
         self.external_estop = False   # latched by set_estop/trigger_estop until cleared
 
-        self.estop_state = False
+        # The e-stop survives a restart: start latched when it was latched (or when nothing valid was saved), see estop_state.py.
+        self.latch_file = str(self.get_parameter('estop_latch_file').value)
+        policy = str(self.get_parameter('estop_startup_policy').value)
+        saved = read_state(self.latch_file)
+        start_latched, why = decide_start(policy, saved)
+        # keep the ORIGINAL reason across restarts (do not nest "latched because it was latched because ...")
+        self.latch_reason = str(saved.get('reason') or 'unknown') if (policy == 'persist' and saved and saved['latched']) else 'startup latch'
+        self._persisted: bool | None = None
+        self.estop_state = start_latched
+        self.external_estop = start_latched
+        if start_latched:
+            self.get_logger().warn(
+                f'E-STOP STARTS LATCHED ({why}). Clear it deliberately (/safety_monitor/reset_estop or the web panel) once it is safe.'
+            )
         self.latest_cmd = Twist()
         self.latest_odom = Odometry()
         self.last_imu_time = None
@@ -200,6 +221,7 @@ class SafetyMonitor(Node):
                     f'{self.accel_threshold} m/s² — triggering E-stop'
                 )
             self.estop_state = True
+            self.latch_reason = f'IMU impact {magnitude:.1f} m/s2'
 
     def _on_self_collision(self, msg: Bool):
         self.last_self_collision_time = self.get_clock().now()
@@ -210,6 +232,7 @@ class SafetyMonitor(Node):
                 )
             self.self_collision_active = True
             self.estop_state = True
+            self.latch_reason = 'self-collision'
         else:
             self.self_collision_active = False
 
@@ -256,6 +279,8 @@ class SafetyMonitor(Node):
                 f'>{self.self_collision_timeout_s}s) — failing safe, triggering E-stop'
             )
 
+        if (imu_stale or self_collision_stale) and not self.estop_state:
+            self.latch_reason = 'IMU data stale' if imu_stale else 'self_collision_monitor data stale'
         self.estop_state = (
             self.estop_state or imu_stale or self.self_collision_active or self_collision_stale
             or self.external_estop
@@ -264,6 +289,22 @@ class SafetyMonitor(Node):
         msg = Bool()
         msg.data = self.estop_state
         self.estop_pub.publish(msg)
+        self._persist()
+
+    def _persist(self, why: str = '') -> None:
+        """Save the latch whenever it changes. A failed write is retried every tick and reported; a latch that cannot be saved is the dangerous case."""
+        if self._persisted is self.estop_state:
+            return
+        if self.estop_state and why:
+            self.latch_reason = why
+        try:
+            write_state(self.latch_file, self.estop_state, self.latch_reason if self.estop_state else 'cleared')
+            self._persisted = self.estop_state
+        except OSError as exc:
+            self.get_logger().error(
+                f'cannot save the e-stop state to {self.latch_file} ({exc}): a restart would NOT remember it',
+                throttle_duration_sec=30.0,
+            )
 
     def _latch_external(self, why: str) -> None:
         if not self.estop_state:
@@ -273,6 +314,7 @@ class SafetyMonitor(Node):
         msg = Bool()
         msg.data = True
         self.estop_pub.publish(msg)   # don't wait for the 10 Hz timer
+        self._persist(why)
 
     def _on_set_estop(self, request, response):
         if request.data:
@@ -297,10 +339,12 @@ class SafetyMonitor(Node):
         msg = Bool()
         msg.data = False
         self.estop_pub.publish(msg)
+        self._persist()
 
     def _on_reset_estop(self, _request, response):
         self.external_estop = False
         self.estop_state = False
+        self._persist()
         self.get_logger().info('E-stop cleared')
         response.success = True
         response.message = 'E-stop cleared'
