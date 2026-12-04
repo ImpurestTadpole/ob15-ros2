@@ -15,6 +15,7 @@ cd ~/ros2_ws && colcon build --packages-select ob15_foxglove && source install/s
 ```bash
 ros2 launch ob15_foxglove foxglove.launch.py                  # read-only view
 ros2 launch ob15_foxglove foxglove.launch.py interact:=true   # + the few actions below
+ros2 launch ob15_foxglove foxglove.launch.py drive:=true      # interact + drive from the Teleop panel (see "Drive from Foxglove")
 ```
 
 Then in Foxglove (desktop app, or the web app in a browser on the same network): **Open connection > Foxglove WebSocket >** `ws://<jetson-ip>:8766`, and **Layout > Import from file >**
@@ -29,6 +30,7 @@ Port **8766**: 8765 is the inference panel and 8080 the web panel. Override with
 | Topics it can see | `/tf`, `/tf_static`, `/robot_description`, `/joint_states`, `/odom`, `/amcl_pose`, `/map`, `/scan`, `/plan`, costmaps, `/e_stop`, `/diagnostics`, `/ob15/mission/events`, `/ob15/station/detected_pose`, the colour image, the dock's point cloud | same |
 | Topics it can publish | none | `/initialpose` (3D panel "set pose estimate"), `/goal_pose` (3D panel "publish pose" -> Nav2), `/ob15/mission/stop` |
 | Services it can call | none | `/ob15/relocalize` (scan match on the saved map), `/safety_monitor/trigger_estop` (ASSERT the software e-stop) |
+| Velocity | none | none (with `drive:=true`: `/foxglove/cmd_vel` only, through the relay) |
 | Parameters | none | none |
 
 Never reachable from a client, in either profile: velocity commands (`/cmd_vel*`), clearing the e-stop (`set_estop`, `reset_estop`), arm / head / gantry commands, parameters. The tests
@@ -37,6 +39,23 @@ Never reachable from a client, in either profile: velocity commands (`/cmd_vel*`
 
 **The bridge has no authentication.** Anyone on the same network who can reach the port sees the robot's sensors, and in `interact` mode can send the commands above. Use it on a
 network you trust, start `interact:=true` only while someone is watching the robot, and stop the bridge afterwards.
+
+## Drive from Foxglove
+
+`drive:=true` starts the bridge in the interact profile plus ONE more client topic, `/foxglove/cmd_vel` (a `geometry_msgs/Twist`), and the `drive_relay` node. The relay is the only thing
+that publishes to `/cmd_vel_raw`, so the velocity limiter's acceleration caps and the safety monitor's e-stop still apply. `/cmd_vel*` itself is never reachable from a client.
+
+Import `layouts/ob15_drive.json` (the dock layout plus a **Teleop** panel). Hold the arrow buttons: 0.08 m/s forward / backward, 0.2 rad/s turning, published at 15 Hz while held.
+
+The relay's rules (`ob15_foxglove/drive_logic.py`, tested):
+- **Deadman**: if the last command is older than 0.3 s (button released, network hiccup, Foxglove closed) it publishes zeros for 1 s and then goes quiet.
+- **Clamps**: forward +0.15 / backward -0.08 m/s, turning +-0.40 rad/s; sideways 0 unless you launch with `allow_strafe:=true` (then +-0.10 m/s). Non-finite values become zero.
+- **E-stop**: nothing is published while `/e_stop` is true or unknown (one zero when it trips). The relay never touches `set_estop` / `reset_estop`.
+- **Yields**: if any other node publishes on `/cmd_vel_raw` (a mission, Nav2's chain, another operator tool), the relay publishes nothing, so a running mission is never overridden. A
+  node that streams exact zeros at idle also blocks it; if driving is refused for that reason (the log says "another driver is publishing"), set the relay parameter `ignore_other_zero`.
+
+Use it only on a trusted network, with someone watching the robot and a hand near the physical e-stop. Foxglove has no way to CLEAR the e-stop on purpose; the layout's ASSERT E-STOP
+button only latches it.
 
 ## The layout
 
@@ -53,5 +72,6 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 ## Files
 
 - `ob15_foxglove/profiles.py`: the allowlists and `bridge_params()` (pure Python, tested).
-- `launch/foxglove.launch.py`: starts the bridge with a profile.
-- `layouts/ob15_dock.json`: the Foxglove layout.
+- `ob15_foxglove/drive_logic.py`, `drive_relay.py`: the drive relay (pure rules, and the ROS node around them).
+- `launch/foxglove.launch.py`: starts the bridge with a profile (and the relay with `drive:=true`).
+- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`: the Foxglove layouts.

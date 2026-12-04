@@ -2,9 +2,10 @@
 
 Two profiles:
   view      (default) read-only: a fixed list of topics, no publishing, no services, no parameters.
+  drive     interact + ONE more client topic, /foxglove/cmd_vel, that the drive_relay node clamps and forwards to /cmd_vel_raw.
   interact  adds a SHORT allowlist of things a person at a laptop may trigger: set the initial pose, send a Nav2 goal,
             stop the mission, relocalize, assert the software e-stop. Never velocity commands, never clearing the e-stop,
-            never changing parameters or the arms.
+            never changing parameters or the arms. (Driving is the separate `drive` profile.)
 
 foxglove_bridge matches these as full-string regular expressions. The bridge has NO authentication: run it on a trusted LAN only.
 """
@@ -42,19 +43,22 @@ SERVICES_INTERACT = [
 FORBIDDEN_CLIENT_TOPICS = ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_nav", "/e_stop", "/joint_trajectory", "/gantry", "/arm", "/head")
 FORBIDDEN_SERVICES = ("set_estop", "reset_estop", "set_parameters", "/lerobot", "/controller_manager")
 
+DRIVE_TOPIC = r"^/foxglove/cmd_vel$"   # the ONLY velocity topic a client may publish (drive profile); ob15_foxglove's drive_relay forwards a clamped copy
+
 CAPABILITIES_VIEW = ["connectionGraph", "assets"]
 CAPABILITIES_INTERACT = ["connectionGraph", "assets", "clientPublish", "services"]
 
 
-def bridge_params(interact: bool = False, port: int = BRIDGE_PORT, address: str = "0.0.0.0") -> dict:
-    """The foxglove_bridge node parameters for a profile."""
+def bridge_params(interact: bool = False, port: int = BRIDGE_PORT, address: str = "0.0.0.0", drive: bool = False) -> dict:
+    """The foxglove_bridge node parameters for a profile. drive implies interact and adds only DRIVE_TOPIC to what a client may publish."""
+    interact = interact or drive
     p: dict = {
         "port": int(port),
         "address": address,
         "topic_whitelist": list(VIEW_TOPICS),
         "param_whitelist": ["^$"],                  # parameters are not exposed (the 'parameters' capability is off anyway)
         "capabilities": list(CAPABILITIES_INTERACT if interact else CAPABILITIES_VIEW),
-        "client_topic_whitelist": list(CLIENT_TOPICS_INTERACT) if interact else ["^$"],
+        "client_topic_whitelist": (list(CLIENT_TOPICS_INTERACT) + ([DRIVE_TOPIC] if drive else [])) if interact else ["^$"],
         "service_whitelist": list(SERVICES_INTERACT) if interact else ["^$"],
         "send_buffer_limit": 20_000_000,            # bytes per client: a slow laptop drops frames instead of growing the Jetson's memory
         "use_compression": False,
