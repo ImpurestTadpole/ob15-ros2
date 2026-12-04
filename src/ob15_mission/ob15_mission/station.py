@@ -250,6 +250,9 @@ class StationPlanner:
         self.d0: float | None = None                 # first measured distance to the target
         self.cap: float | None = None                # hard cap on the distance driven
         self.path = 0.0
+        self.start_odom: Pose | None = None          # odom pose when d0 was measured
+        self.axis: float | None = None               # docking-line heading (target x axis) in odom at that moment
+        self.legs_total = 0.0                        # planned lateral-correction leg lengths
         self.corrections = 0
         self.turn_fixes = 0
         self.reapproach = 0
@@ -278,6 +281,7 @@ class StationPlanner:
 
     def _data(self, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
         d: dict[str, Any] = {"d0_m": self.d0, "cap_m": self.cap, "path_m": round(self.path, 4),
+                             "advance_m": round(self.advance(), 4),
                              "corrections": self.corrections, "turn_fixes": self.turn_fixes, "reapproach": self.reapproach,
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
@@ -298,6 +302,13 @@ class StationPlanner:
     def _hold_heading(self, odom: Pose) -> float:
         err = wrap(self.goal_heading - odom[2])
         return max(-self.cfg.max_yaw_rate, min(self.cfg.max_yaw_rate, self.cfg.heading_gain * err))
+
+    def advance(self) -> float:
+        """Distance moved along the docking line since d0 was measured (odometry)."""
+        if self.start_odom is None or self.axis is None or self.last_odom is None:
+            return self.path
+        dx, dy = self.last_odom[0] - self.start_odom[0], self.last_odom[1] - self.start_odom[1]
+        return dx * math.cos(self.axis) + dy * math.sin(self.axis)
 
     # -- main ----------------------------------------------------------------------
     def step(self, o: Obs) -> Action:
@@ -349,14 +360,21 @@ class StationPlanner:
         if self.bad_since is not None:        # a fix was rejected: hold still until a good one arrives
             return self._hold()
 
-        # cap: the target must still be reachable inside the travel cap (the target never grows)
+        # cap: the robot may never ADVANCE along the docking line more than the first measured distance + extra
+        # (odometry, independent of the fixes; the target never grows). Lateral-correction legs and turn drift
+        # add path but not advance (2026-12-04 on the robot: a correction leg used up a path-length cap and the
+        # dock stopped 4.5 cm short). Path length stays as a looser backstop.
         if self.phase in ("leg", "approach") and self.cap is not None:
-            if self.path > self.cap + 1e-9:
-                return self._fail("travel_cap", f"drove {self.path:.3f} m, more than the cap {self.cap:.3f} m "
-                                  f"(first distance {self.d0:.3f} m + {cfg.cap_extra_m:.2f} m)")
-            if -self.rel[0] > (self.cap - self.path) + 0.005:
-                return self._fail("travel_cap", f"{-self.rel[0]:.3f} m still to go but only {self.cap - self.path:.3f} m left of "
+            adv = self.advance()
+            if adv > self.cap + 1e-9:
+                return self._fail("travel_cap", f"advanced {adv:.3f} m along the docking line, more than the cap "
+                                  f"{self.cap:.3f} m (first distance {self.d0:.3f} m + {cfg.cap_extra_m:.2f} m)")
+            if -self.rel[0] > (self.cap - adv) + 0.005:
+                return self._fail("travel_cap", f"{-self.rel[0]:.3f} m still to go but only {self.cap - adv:.3f} m left of "
                                   f"the travel cap: the target would have to move away")
+            if self.path > self.cap + self.legs_total + 0.20:
+                return self._fail("travel_cap", f"drove {self.path:.3f} m in total (cap {self.cap:.3f} m + legs "
+                                  f"{self.legs_total:.2f} m + 0.20 m)")
 
         if self.phase in ("turn1", "turn2", "turn_fix"):
             return self._turning(o)
@@ -443,6 +461,8 @@ class StationPlanner:
                 return self._fail("bad_start", f"the target is {rem:.2f} m away; docking starts "
                                   f"{cfg.start_min_m}-{cfg.start_max_m} m out")
             self.cap = rem + cfg.cap_extra_m
+            self.start_odom = self.last_odom
+            self.axis = self.target_in_odom[2] if self.target_in_odom is not None else None
         in_tol = (abs(x) <= cfg.tol_xy_m and abs(y) <= cfg.tol_xy_m and abs(psi) <= math.radians(cfg.tol_yaw_deg))
         if self.phase in ("settle", "wait_fix", "acquire") and self.final and in_tol:
             self.phase = "done"
@@ -479,6 +499,7 @@ class StationPlanner:
             else:
                 self.corrections += 1
                 self.leg_len = d
+                self.legs_total += d
                 self.turn_size = abs(wrap(phi - psi))
                 self.goal_heading = wrap(self.target_in_odom[2] + phi)
                 self.after_turn = "leg"

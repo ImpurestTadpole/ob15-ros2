@@ -101,6 +101,17 @@ def test_target_never_grows_gradual_drift_hits_the_travel_cap():
     assert w.true[0] < 0.0                    # and never reached/overshot the target
 
 
+def test_lateral_correction_leg_does_not_eat_the_travel_cap():
+    # 2026-12-04 on the robot: d0 0.68 m, a lateral correction, then travel_cap 4.5 cm short of the target,
+    # because the cap counted path length (leg included) instead of advance along the docking line
+    w = World((-0.68, 0.10, math.radians(9.0)))
+    a = w.run()
+    assert a.ok and a.reason == "docked", (a.reason, a.message)
+    assert a.data["corrections"] >= 1
+    assert a.data["advance_m"] <= 0.68 + 0.05 + 1e-6
+    assert w.true[0] <= 0.02                  # never past the target
+
+
 def test_target_cannot_move_away_even_in_one_jump_within_tolerance():
     # one fix says the target is 4 cm further away: a jump > 3 cm -> rejected, robot holds, fails after 1 s
     def one_jump(t, true):
