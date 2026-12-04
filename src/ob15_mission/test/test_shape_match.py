@@ -237,3 +237,15 @@ def test_lidar_corridor_is_widened_only_on_the_strafe_side(sig):
     assert len(unexpected_lidar_ahead(p, (0.0, 0.0, 0.0), sig, right_extra_m=0.05)) == 0      # strafing right: the left side is unchanged
     q = np.array([[0.18, -0.23]])
     assert len(unexpected_lidar_ahead(q, (0.0, 0.0, 0.0), sig, right_extra_m=0.05)) == 1
+
+
+def test_lidar_returns_on_the_robots_own_wheel_are_ignored(sig):
+    # 2026-12-04 on the robot: these points (left wheel/chassis, ~0.15 m from base_link) stopped a strafing dock
+    # of the logged points, those within 0.17 m of base_link are the robot's own base/wheel and are ignored;
+    # the ones at 0.17-0.21 m were something just outside the base edge and still count (not explained away)
+    own = np.array([[0.073, 0.127], [0.071, 0.137], [0.10, 0.10]])
+    assert len(unexpected_lidar_ahead(own, (-0.5, 0.0, 0.0), sig, left_extra_m=0.05)) == 0
+    outside = np.array([[0.095, 0.187], [0.09, 0.171]])
+    assert len(unexpected_lidar_ahead(outside, (-0.5, 0.0, 0.0), sig, left_extra_m=0.05)) == 2
+    # a real obstacle just outside the body, beside the front, still counts
+    assert len(unexpected_lidar_ahead(np.array([[0.12, 0.17]]), (-0.5, 0.0, 0.0), sig, left_extra_m=0.05)) == 1

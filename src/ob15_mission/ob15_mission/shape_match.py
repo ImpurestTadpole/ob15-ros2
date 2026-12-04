@@ -752,6 +752,9 @@ def unexpected_in_envelope(depth3d: np.ndarray, rel_pose: Pose, sig: Signature, 
     return p[~expected]
 
 
+SELF_RADIUS_M = 0.17   # base (0.15 m radius) + 2 cm: lidar returns inside are the robot's own wheels/chassis
+
+
 def unexpected_lidar_ahead(lidar_xy: np.ndarray, rel_pose: Pose, sig: Signature, *, half_width_m: float = 0.20,
                            front_x_m: float = 0.15, gap_m: float = 0.05, tol_m: float = 0.03,
                            left_extra_m: float = 0.0, right_extra_m: float = 0.0) -> np.ndarray:
@@ -759,7 +762,11 @@ def unexpected_lidar_ahead(lidar_xy: np.ndarray, rel_pose: Pose, sig: Signature,
     taught lidar signature (within tol after moving by the pose estimate). While strafing the corridor is widened on
     the side the base moves toward (left = +y)."""
     p = np.asarray(lidar_xy, float).reshape(-1, 2)
+    # Returns inside the robot's own base (within SELF_RADIUS_M of base_link) are the robot itself: on the robot
+    # (2026-12-04) a strafe-widened corridor caught the left wheel/chassis at (0.07-0.095, 0.13-0.19) in 2
+    # consecutive scans and stopped the dock. Nothing outside the robot can be there without already touching it.
     sel = (p[:, 1] <= half_width_m + left_extra_m) & (p[:, 1] >= -(half_width_m + right_extra_m)) & (p[:, 0] > 0.0) & (p[:, 0] <= front_x_m + gap_m)
+    sel &= np.hypot(p[:, 0], p[:, 1]) > SELF_RADIUS_M
     p = p[sel]
     if not len(p):
         return p
