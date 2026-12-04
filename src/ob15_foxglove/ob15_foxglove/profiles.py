@@ -3,6 +3,7 @@
 Two profiles:
   view      (default) read-only: a fixed list of topics, no publishing, no services, no parameters.
   drive     interact + ONE more client topic, /foxglove/cmd_vel, that the drive_relay node clamps and forwards to /cmd_vel_raw.
+  tasks     interact + ONE more client topic, /ob15/task/start: start a taught task (go to a zone, dock, run the policy) via task_launcher.
   interact  adds a SHORT allowlist of things a person at a laptop may trigger: set the initial pose, click-to-navigate (checked, then Nav2),
             stop the mission, relocalize, assert the software e-stop, go to a named zone (and cancel it), save the current pose as a waypoint. Never velocity commands, never clearing the e-stop,
             never changing parameters or the arms. (Driving is the separate `drive` profile.)
@@ -24,6 +25,7 @@ VIEW_TOPICS = [
     r"^/(local|global)_costmap/costmap$",
     r"^/e_stop$", r"^/self_collision$", r"^/diagnostics$",
     r"^/ob15/mission/events$", r"^/ob15/station/detected_pose$",
+    r"^/ob15/task/status$", r"^/ob15/task/list$",                                         # task launcher state and the tasks that can run (read-only)
     r"^/ob15/nav_goal/status$",                                                           # click-to-navigate state (refused / navigating / succeeded ...)
     r"^/go_to_zone/status$", r"^/go_to_zone/zones$", r"^/ob15/waypoint/saved$",          # GO TO ZONE state, the zone names, the last waypoint save result
     r"^/camera/camera/color/image_raw(/compressed)?$",
@@ -50,22 +52,23 @@ SERVICES_INTERACT = [
 FORBIDDEN_CLIENT_TOPICS = ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_nav", "/e_stop", "/joint_trajectory", "/gantry", "/arm", "/head")
 FORBIDDEN_SERVICES = ("set_estop", "reset_estop", "set_parameters", "/lerobot", "/controller_manager")
 
+TASK_TOPIC = r"^/ob15/task/start$"     # tasks profile only: a JSON task request (zone, policy ...) that task_launcher plans (dry_run by default) and may run
 DRIVE_TOPIC = r"^/foxglove/cmd_vel$"   # the ONLY velocity topic a client may publish (drive profile); ob15_foxglove's drive_relay forwards a clamped copy
 
 CAPABILITIES_VIEW = ["connectionGraph", "assets"]
 CAPABILITIES_INTERACT = ["connectionGraph", "assets", "clientPublish", "services"]
 
 
-def bridge_params(interact: bool = False, port: int = BRIDGE_PORT, address: str = "0.0.0.0", drive: bool = False) -> dict:
+def bridge_params(interact: bool = False, port: int = BRIDGE_PORT, address: str = "0.0.0.0", drive: bool = False, tasks: bool = False) -> dict:
     """The foxglove_bridge node parameters for a profile. drive implies interact and adds only DRIVE_TOPIC to what a client may publish."""
-    interact = interact or drive
+    interact = interact or drive or tasks
     p: dict = {
         "port": int(port),
         "address": address,
         "topic_whitelist": list(VIEW_TOPICS),
         "param_whitelist": ["^$"],                  # parameters are not exposed (the 'parameters' capability is off anyway)
         "capabilities": list(CAPABILITIES_INTERACT if interact else CAPABILITIES_VIEW),
-        "client_topic_whitelist": (list(CLIENT_TOPICS_INTERACT) + ([DRIVE_TOPIC] if drive else [])) if interact else ["^$"],
+        "client_topic_whitelist": (list(CLIENT_TOPICS_INTERACT) + ([DRIVE_TOPIC] if drive else []) + ([TASK_TOPIC] if tasks else [])) if interact else ["^$"],
         "service_whitelist": list(SERVICES_INTERACT) if interact else ["^$"],
         "send_buffer_limit": 20_000_000,            # bytes per client: a slow laptop drops frames instead of growing the Jetson's memory
         "use_compression": False,

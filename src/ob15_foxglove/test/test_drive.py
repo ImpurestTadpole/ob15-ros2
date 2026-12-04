@@ -314,3 +314,50 @@ def test_goal_on_a_wall_is_refused_but_unknown_space_is_not():
     m = MapInfo(-5.0, -3.0, 0.05, 200, 120, cells)
     assert "occupied" in check_goal("map", 1.0, 0.5, Q0, m, False)[1]
     assert check_goal("map", 1.0 + 0.07, 0.5, Q0, m, False)[0]
+
+
+# ── task launcher ─────────────────────────────────────────────────────────────────────────────────────────
+from ob15_foxglove.profiles import TASK_TOPIC     # noqa: E402
+from ob15_foxglove.task_logic import parse_request   # noqa: E402
+
+
+def test_task_start_topic_exists_only_under_tasks_and_nothing_else_is_added():
+    base = bridge_params(interact=True)
+    t = bridge_params(tasks=True)
+    assert sorted(t["client_topic_whitelist"]) == sorted(base["client_topic_whitelist"] + [TASK_TOPIC])
+    assert t["service_whitelist"] == base["service_whitelist"] and t["capabilities"] == base["capabilities"]
+    for prm in (bridge_params(), base, bridge_params(drive=True)):
+        assert not matches(prm["client_topic_whitelist"], "/ob15/task/start")
+    assert not matches(t["client_topic_whitelist"], "/ob15/task/status") and not matches(t["client_topic_whitelist"], "/ob15/task/start2")
+    assert matches(VIEW_TOPICS, "/ob15/task/status") and matches(VIEW_TOPICS, "/ob15/task/list") and not matches(VIEW_TOPICS, "/ob15/task/start")
+    for bad in FORBIDDEN_CLIENT_TOPICS:
+        assert not matches(t["client_topic_whitelist"], bad)
+
+
+def test_tasks_layout_defaults_to_plan_only_and_only_it_has_task_panels():
+    cfg = _cfg("ob15_tasks.json")
+    plan, start = (json.loads(json.loads(cfg[k]["value"])["data"]) for k in ("Publish!taskplan", "Publish!taskstart"))
+    assert plan["dry_run"] is True and start["dry_run"] is False and plan["zone"] == start["zone"]
+    assert parse_request(json.dumps(plan))[1] == "" and parse_request(json.dumps(start))[1] == ""
+    for k in ("Publish!taskplan", "Publish!taskstart"):
+        assert cfg[k]["topicName"] == "/ob15/task/start" and cfg[k]["datatype"] == "std_msgs/msg/String" and matches([TASK_TOPIC], cfg[k]["topicName"])
+    for name in ("ob15_dock.json", "ob15_drive.json"):
+        assert not any("task" in pid.lower() for pid in _cfg(name))
+    d = json.loads((LAYOUTS / "ob15_tasks.json").read_text())
+
+    def leaves(n):
+        return [n] if isinstance(n, str) else leaves(n["first"]) + leaves(n["second"])
+    assert sorted(leaves(d["layout"])) == sorted(d["configById"])
+
+
+def test_task_request_parsing():
+    r, e = parse_request('{"zone": "workroom"}')
+    assert e == "" and r["dry_run"] is True and r["relocalize"] is True and "duration_s" not in r        # forgetting dry_run only plans
+    r, e = parse_request('{"zone": "office", "station": "desk", "policy": "tidy", "task": "tidy the desk", "duration": 40, "return_to": "start", "dry_run": false, "undock": false}')
+    assert e == "" and r == {"zone": "office", "station": "desk", "policy": "tidy", "task": "tidy the desk", "duration_s": 40.0, "return_to": "start",
+                             "relocalize": True, "align": True, "undock": False, "dry_run": False}
+    for bad in ("", "nope", "[]", "{}", '{"zone": ""}', '{"zone": "a b"}', '{"zone": "../x"}', '{"zone": "z", "extra": 1}', '{"zone": "z", "dry_run": "false"}',
+                '{"zone": "z", "dry_run": 0}', '{"zone": "z", "duration": 0}', '{"zone": "z", "duration": 99999}', '{"zone": "z", "duration": true}',
+                '{"zone": "z", "duration": "40"}', '{"zone": "z", "duration": NaN}', '{"zone": "z", "task": "a\\u0000b"}', '{"zone": "z", "task": "' + "x" * 201 + '"}',
+                '{"zone": "z", "extra_args": ["--x"]}', '{"zone": "z", "command": "rm"}'):
+        assert parse_request(bad)[1], bad

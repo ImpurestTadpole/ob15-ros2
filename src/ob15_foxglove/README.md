@@ -50,6 +50,23 @@ map or on an occupied cell, a bad orientation, no `/map` yet, an unknown or latc
 **CANCEL NAV** (service `/ob15/nav_goal/cancel`) cancels it. States: `sending`, `navigating` (with `remaining_m`), `succeeded`, `aborted`, `canceled`, `refused`. It only manages goals sent from Foxglove; a mission or `do_task` that
 is running is not arbitrated (a click while one runs makes Nav2 take the new goal), so use STOP MISSION first.
 
+## Start a task: drive to a zone, dock, run the policy (`tasks:=true`)
+
+```bash
+ros2 launch ob15_foxglove foxglove.launch.py tasks:=true      # interact + /ob15/task/start; separate from drive:=true (use both only if you need both)
+```
+
+Import `layouts/ob15_tasks.json` (the dock layout plus task panels). A task is one that `ros2 run ob15_mission do_task` can run: a zone with a taught station (`teach_station`, still done on the robot)
+and a policy profile. The **tasks** panel lists the zones, stations and policies (`/ob15/task/list`); **task status** shows the state (`/ob15/task/status`).
+
+- **PLAN TASK** (blue) publishes `{"zone": "workroom", "dry_run": true}`: the plan is built and checked exactly as `do_task --dry-run` does, every refusal reason is listed, **nothing moves**.
+- **START TASK** (red) publishes the same with `"dry_run": false`: the graph is written to `~/ob15_missions/graphs` and `mission_runner` runs it (preflight, relocalize, drive to the predock, dock, policy, undock).
+- Optional keys: `station`, `policy`, `task` (text for the policy), `duration` (1-900 s), `return_to` (`start` or a waypoint name), `relocalize`, `align`, `undock` (true/false). Any other key is refused. A request without `dry_run` only plans.
+- Refused while the e-stop is latched (or unknown) and while a mission is already running. The mission's own preflight still refuses before the base moves (arms not stowed, Nav2 missing, stale sensors, a predock taught on another map).
+- **STOP MISSION** stops it (the robot is handed back to ROS and the arms are stowed, as for any mission). If the bridge is stopped while a task runs, the launcher asks the mission to stop and waits up to 20 s instead of killing it.
+- Policy steps need `OB15_POLICY_HOST` in the environment the bridge was launched from.
+- This lets anyone who can reach the (unauthenticated) bridge port start a policy that moves the arms: use it only on a trusted network, with someone watching and a hand on the physical e-stop.
+
 ## Go to a zone, save a waypoint (interact and drive)
 
 Both layouts have these panels (the interact profile must be running; in view mode the buttons do nothing):
@@ -95,8 +112,9 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 ## Files
 
 - `ob15_foxglove/profiles.py`: the allowlists and `bridge_params()` (pure Python, tested).
+- `ob15_foxglove/task_launcher.py`, `task_logic.py`: the task launcher (`tasks:=true`) and its request parsing.
 - `ob15_foxglove/nav_relay.py`, `nav_logic.py`: click-to-navigate (the goal checks are pure and tested).
 - `ob15_foxglove/waypoint_saver.py`, `waypoint_logic.py`: the waypoint save node (started with interact / drive) and its request parsing.
 - `ob15_foxglove/drive_logic.py`, `drive_relay.py`: the drive relay (pure rules, and the ROS node around them).
 - `launch/foxglove.launch.py`: starts the bridge with a profile (and the relay with `drive:=true`).
-- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`: the Foxglove layouts.
+- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`, `layouts/ob15_tasks.json`: the Foxglove layouts.

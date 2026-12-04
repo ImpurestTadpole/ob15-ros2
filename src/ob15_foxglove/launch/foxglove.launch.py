@@ -17,7 +17,8 @@ from ob15_foxglove.profiles import BRIDGE_PORT, bridge_params
 def _bridge(context):
     yes = ("1", "true", "yes", "on")
     drive = LaunchConfiguration("drive").perform(context).strip().lower() in yes
-    interact = drive or LaunchConfiguration("interact").perform(context).strip().lower() in yes
+    tasks = LaunchConfiguration("tasks").perform(context).strip().lower() in yes
+    interact = drive or tasks or LaunchConfiguration("interact").perform(context).strip().lower() in yes
     strafe = LaunchConfiguration("allow_strafe").perform(context).strip().lower() in yes
     ignore_zero = LaunchConfiguration("ignore_other_zero").perform(context).strip().lower() in yes
     port = int(LaunchConfiguration("port").perform(context))
@@ -26,11 +27,13 @@ def _bridge(context):
     actions = [
         LogInfo(msg=f"foxglove_bridge on ws://{address}:{port} ({mode}); no authentication, trusted LAN only"),
         Node(package="foxglove_bridge", executable="foxglove_bridge", name="foxglove_bridge", output="screen",
-             parameters=[bridge_params(interact, port, address, drive)]),
+             parameters=[bridge_params(interact, port, address, drive, tasks)]),
     ]
     if interact:                                    # GO TO ZONE needs nothing of ours; SAVE WAYPOINT and click-to-navigate need their nodes
         actions.append(Node(package="ob15_foxglove", executable="nav_relay", name="foxglove_nav_relay", output="screen"))
         actions.append(Node(package="ob15_foxglove", executable="waypoint_saver", name="foxglove_waypoint_saver", output="screen"))
+    if tasks:
+        actions.append(Node(package="ob15_foxglove", executable="task_launcher", name="foxglove_task_launcher", output="screen"))
     if drive:
         actions.append(Node(package="ob15_foxglove", executable="drive_relay", name="foxglove_drive_relay", output="screen",
                             parameters=[{"allow_strafe": strafe, "ignore_other_zero": ignore_zero}]))
@@ -43,6 +46,7 @@ def generate_launch_description():
         DeclareLaunchArgument("drive", default_value="false", description="interact + the Teleop panel's /foxglove/cmd_vel through drive_relay"),
         DeclareLaunchArgument("ignore_other_zero", default_value="true",
                               description="drive: other publishers streaming exact zeros on /cmd_vel_raw (web panel bridge, velocity smoother at idle) do not block driving"),
+        DeclareLaunchArgument("tasks", default_value="false", description="interact + start taught tasks (zone, dock, policy) from /ob15/task/start via task_launcher"),
         DeclareLaunchArgument("allow_strafe", default_value="false", description="drive: allow sideways speed (+-0.10 m/s)"),
         DeclareLaunchArgument("port", default_value=str(BRIDGE_PORT), description="websocket port (8765 is the inference panel)"),
         DeclareLaunchArgument("address", default_value="0.0.0.0", description="bind address"),
