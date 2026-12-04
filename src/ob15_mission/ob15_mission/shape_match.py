@@ -510,6 +510,10 @@ class Fix:
     height_ok: bool = False
     height_skipped: bool = False
     iters: int = 0
+    n_live_lidar: int = 0              # live points by source and how many of each are inliers (a changed camera view eats the depth ones)
+    n_live_depth: int = 0
+    n_in_lidar: int = 0
+    n_in_depth: int = 0
     timing: dict = field(default_factory=dict)      # seconds per stage of localize()
 
     def summary(self) -> str:
@@ -566,7 +570,7 @@ def _icp(live: np.ndarray, sig: Signature, init: Pose, cfg: ShapeConfig, live_lm
     return tuple(float(v) for v in pose), n_it
 
 
-def _evaluate(live: np.ndarray, sig: Signature, pose: Pose, cfg: ShapeConfig):
+def _evaluate(live: np.ndarray, sig: Signature, pose: Pose, cfg: ShapeConfig, want_mask: bool = False):
     ref, nrm, tree = sig.model(cfg)
     valid = np.linalg.norm(nrm, axis=1) > 0.5
     pw = transform(pose, live)
@@ -588,6 +592,8 @@ def _evaluate(live: np.ndarray, sig: Signature, pose: Pose, cfg: ShapeConfig):
         n = nrm[idx[inl]]
         nl = np.column_stack((c * n[:, 0] + s * n[:, 1], -s * n[:, 0] + c * n[:, 1]))
         info, axis = _information(live[inl], nl)
+    if want_mask:
+        return int(inl.sum()), rms, cov, info, axis, inl
     return int(inl.sum()), rms, cov, info, axis
 
 
@@ -625,21 +631,29 @@ def height_check(depth3d_live: np.ndarray, pose: Pose, sig: Signature, cfg: Shap
     return (abs(med - sig.table_z) <= cfg.height_tol_m and sharp), med, frac, int(near.sum())
 
 
-def live_points(lidar_xy: np.ndarray, depth3d: np.ndarray, cfg: ShapeConfig = ShapeConfig()) -> np.ndarray:
-    """The 2D points ICP registers: lidar returns plus the depth virtual scan (capped, evenly thinned)."""
-    parts = []
+def live_points_src(lidar_xy: np.ndarray, depth3d: np.ndarray, cfg: ShapeConfig = ShapeConfig()) -> tuple[np.ndarray, np.ndarray]:
+    """live_points plus a bool per point: True = lidar return, False = depth virtual-scan point."""
+    parts, src = [], []
     lx = np.asarray(lidar_xy, float).reshape(-1, 2)
     if len(lx):
         parts.append(lx)
+        src.append(np.ones(len(lx), bool))
     ds = depth_to_scan(depth3d, cfg)
     if len(ds):
         parts.append(ds[:, :2])
+        src.append(np.zeros(len(ds), bool))
     if not parts:
-        return np.zeros((0, 2))
-    p = np.vstack(parts)
+        return np.zeros((0, 2)), np.zeros(0, bool)
+    p, s = np.vstack(parts), np.concatenate(src)
     if len(p) > cfg.max_points:
-        p = p[np.linspace(0, len(p) - 1, cfg.max_points).astype(int)]
-    return p
+        idx = np.linspace(0, len(p) - 1, cfg.max_points).astype(int)
+        p, s = p[idx], s[idx]
+    return p, s
+
+
+def live_points(lidar_xy: np.ndarray, depth3d: np.ndarray, cfg: ShapeConfig = ShapeConfig()) -> np.ndarray:
+    """The 2D points ICP registers: lidar returns plus the depth virtual scan (capped, evenly thinned)."""
+    return live_points_src(lidar_xy, depth3d, cfg)[0]
 
 
 def localize(lidar_xy: np.ndarray, depth3d: np.ndarray, sig: Signature, init: Pose = (0.0, 0.0, 0.0),
@@ -654,7 +668,7 @@ def localize(lidar_xy: np.ndarray, depth3d: np.ndarray, sig: Signature, init: Po
     is well observed from the table edge, the lateral position is not: a fit can slide along a flat edge and still look good).
     Never raises on bad data: returns reliable=False with reasons."""
     t0 = time.perf_counter()
-    live = live_points(lidar_xy, depth3d, cfg)
+    live, is_lid = live_points_src(lidar_xy, depth3d, cfg)
     t_live = time.perf_counter() - t0
     reasons: list[str] = []
     if len(live) < cfg.min_pairs:
@@ -674,15 +688,17 @@ def localize(lidar_xy: np.ndarray, depth3d: np.ndarray, sig: Signature, init: Po
         t1 = time.perf_counter()
         pose, n_it = _icp(live, sig, s, cfg, live_lm)
         t2 = time.perf_counter()
-        n_in, rms, cov, info, axis = _evaluate(live, sig, pose, cfg)
+        n_in, rms, cov, info, axis, inl = _evaluate(live, sig, pose, cfg, want_mask=True)
         t_icp += t2 - t1
         t_eval += time.perf_counter() - t2
         score = n_in - 400.0 * (rms if math.isfinite(rms) else 1.0)
         if best is None or score > best[0]:
-            best = (score, pose, n_it, n_in, rms, cov, info, axis)
-    _, pose, n_it, n_in, rms, cov, info, axis = best
+            best = (score, pose, n_it, n_in, rms, cov, info, axis, inl)
+    _, pose, n_it, n_in, rms, cov, info, axis, inl = best
     fix = Fix(pose, True, reasons, n_live=len(live), n_inliers=n_in, inlier_ratio=n_in / len(live), rms_m=rms,
-              coverage=cov, min_eig=info, weak_axis=axis, iters=n_it)
+              coverage=cov, min_eig=info, weak_axis=axis, iters=n_it,
+              n_live_lidar=int(is_lid.sum()), n_live_depth=int((~is_lid).sum()),
+              n_in_lidar=int((inl & is_lid).sum()), n_in_depth=int((inl & ~is_lid).sum()))
     if n_in < cfg.min_pairs:
         reasons.append(f"only {n_in} inlier points")
     if fix.inlier_ratio < cfg.min_inlier_ratio:

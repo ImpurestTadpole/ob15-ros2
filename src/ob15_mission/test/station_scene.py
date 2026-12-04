@@ -29,6 +29,9 @@ class Scene:
     cam_h_fov_deg: float = 43.0
     cam_min_x: float = 0.10
     noise_m: float = 0.003
+    cam_pitch_offset_deg: float = 0.0   # the camera is really pitched this much (+ = down) from the angle its TF assumes (a changed head tilt)
+    cam_x: float = 0.05                 # the camera's position in base_link (the pitch axis)
+    cam_z: float = 1.0
 
 
 def _box_points(x0, x1, y0, y1, z0, z1, step=0.02):
@@ -82,6 +85,10 @@ def observe(s: Scene, pose, rng: np.random.Generator | None = None):
     rng_m = np.hypot(loc[:, 0], loc[:, 1])
     vis = (np.abs(ang) <= s.cam_h_fov_deg) & (loc[:, 0] >= s.cam_min_x) & (rng_m <= 2.5)
     depth = loc[vis] + rng.normal(0, s.noise_m, (int(vis.sum()), 3))
+    if s.cam_pitch_offset_deg:
+        a = math.radians(s.cam_pitch_offset_deg)
+        dx, dz = depth[:, 0] - s.cam_x, depth[:, 2] - s.cam_z
+        depth = np.column_stack((s.cam_x + dx * math.cos(a) + dz * math.sin(a), depth[:, 1], s.cam_z - dx * math.sin(a) + dz * math.cos(a)))
 
     # lidar: 1 degree rays over the front 180 degrees, hits on the leg circles, the wall and low boxes
     lid = []
