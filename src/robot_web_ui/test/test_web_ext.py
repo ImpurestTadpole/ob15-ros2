@@ -672,6 +672,12 @@ def test_set_predock_button_runs_the_measure_only_mission(env):
     assert started[0][:5] == ["ros2", "run", "ob15_mission", "set_predock", "t1"]
     bridge.missing = [not_ready_item("tf_odom", ("drive", "nav", "mission", "pose"))]       # a broken base frame still blocks it
     assert call(port, "/api/stations/set_predock", {"station": "t1"}, token="s3cret")[0] == 409
+    bridge.missing = []
+    started.clear()
+    assert call(port, "/api/stations/set_station", {"station": "t1"})[0] == 401                  # SET STATION FROM HERE: same rules plus --from-here
+    assert call(port, "/api/stations/set_station", {"station": "ghost"}, token="s3cret")[0] == 404
+    assert call(port, "/api/stations/set_station", {"station": "t1"}, token="s3cret")[0] == 200
+    assert started[0][:5] == ["ros2", "run", "ob15_mission", "set_predock", "t1"] and started[0][-1] == "--from-here"
 
 
 # ── self-test ─────────────────────────────────────────────────────────────────

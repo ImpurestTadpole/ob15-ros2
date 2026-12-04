@@ -1023,6 +1023,8 @@ class MissionNode(Node):
         if self._cloud is None or self._scan is None:
             return Outcome(False, "no_sensor", "no depth cloud / lidar scan received", data)
 
+        if prm.get("from_here"):
+            return self._station_from_here(st, data, prm)
         if prm.get("measure_only"):
             return self._station_measure(loc, st, scfg, data, prm)
 
@@ -1162,6 +1164,17 @@ class MissionNode(Node):
                 data["retreat"] = {"ok": False, "reason": "exception", "message": repr(exc)}
         return Outcome(False, action.reason, action.message, data)
 
+    def _measure_seed(self, st):
+        """Where the map pose says the robot is, in the station's target frame (same rules as the dock's seed), or (None, why)."""
+        from ob15_mission.mapid import LIVE, check as map_check
+        from ob15_mission.tasks import amcl_is_poor
+        poor, why_poor = amcl_is_poor(self._amcl_cov)
+        if poor and self._relocalized_recently():
+            poor, why_poor = False, f"{why_poor}; but relocalized from a trusted scan match and not moved since"
+        mid = self._current_map_id()
+        verdict = map_check((st.predock or {}).get("map_id"), mid)[0]
+        return seed_rel(st.predock or {}, st.predock_offset, self.robot_pose("map"), verdict, poor and mid != LIVE, why_poor)
+
     def _station_measure(self, loc: StationLocalizer, st, scfg: StationConfig, data: dict, prm: Mapping[str, Any] | None = None) -> Outcome:
         """measure_only: localise a few times without moving and report the pose error to the taught target.
         With params.set_predock the measurement is also used to re-derive the station's predock pose on the loaded map
@@ -1169,6 +1182,11 @@ class MissionNode(Node):
         fixes = []
         t_end = time.monotonic() + 8.0
         last = None
+        # plain measure_only (checking a taught predock) searches around where the map pose says the robot is, like the dock does.
+        # set_predock must not: it is writing that very pose, so a seed from the old (maybe wrong) one would only confirm it.
+        seed, seed_why = (None, "set_predock: measured without a map seed") if (prm or {}).get("set_predock") else self._measure_seed(st)
+        data["seed"] = list(seed) if seed else None
+        data["seed_why"] = seed_why
         while time.monotonic() < t_end and len(fixes) < 5:
             self._check_stop()
             cloud = self._cloud
@@ -1181,9 +1199,11 @@ class MissionNode(Node):
             t_depth = time.perf_counter() - t_d
             if depth is None or lid is None:
                 continue
-            guess = fixes[-1].pose if fixes and fixes[-1].reliable else st.predock_offset
+            first = not (fixes and fixes[-1].reliable)
+            guess = fixes[-1].pose if not first else (seed or st.predock_offset)
             t_f = time.perf_counter()
-            fx = loc.fix(lid, depth, guess, search=not (fixes and fixes[-1].reliable))      # search: first fix only
+            fx = loc.fix(lid, depth, guess, search=first, wide=first and not seed,
+                         gate=(scfg.seed_gate_along_m, scfg.seed_gate_across_m, scfg.seed_gate_yaw_deg) if (first and seed) else None)      # search: first fix only
             tm = fx.timing
             self.get_logger().info(f"[station measure] fix {len(fixes) + 1}: {time.perf_counter() - t_f:.2f} s (depth "
                                    f"conversion {t_depth*1000:.0f} ms, icp {tm.get('icp', 0)*1000:.0f} ms, "
@@ -1205,12 +1225,29 @@ class MissionNode(Node):
         return Outcome(True, "measured", f"robot is ({pose[0]*1000:+.0f}, {pose[1]*1000:+.0f}) mm, "
                        f"{math.degrees(pose[2]):+.1f} deg from the taught pose ({len(good)}/{len(fixes)} fixes reliable)", data)
 
-    def _set_predock(self, st, rel, n_good: int, n_fix: int, data: dict) -> Outcome:
-        """Write the predock pose derived from this measurement (see _station_measure). Refuses unless the map pose is trustworthy."""
+    def _station_from_here(self, st, data: dict, prm: Mapping[str, Any]) -> Outcome:
+        """SET STATION FROM HERE: the robot stands ON the working spot (arms as in the recording). The target is where AMCL says it is, so
+        rel = (0, 0, 0) and predock = target o predock_offset. Needs a trusted relocalize within the last 60 s with no movement since:
+        the graph runs one right before (set_predock --from-here); a lone AMCL pose is not accepted."""
+        if not self._relocalized_recently(max_age_s=60.0):
+            return Outcome(False, "relocalize_first", "SET STATION FROM HERE needs a trusted relocalize within the last 60 s and no movement "
+                           "since (use AUTO-LOCALIZE, then try again)", data)
+        data["from_here"] = True
+        return self._set_predock(st, (0.0, 0.0, 0.0), 1, 1, data, from_here=True)
+
+    def _set_predock(self, st, rel, n_good: int, n_fix: int, data: dict, allow_far: bool = False, from_here: bool = False) -> Outcome:
+        """Write the predock pose derived from this measurement (see _station_measure). Refuses unless the map pose is trustworthy and
+        the measurement was taken within 0.30 m of the target (or from_here: the robot is on the spot, rel = 0)."""
         from ob15_mission.landmarks import rederive_predock
         from ob15_mission.mapid import LIVE
         from ob15_mission.tasks import amcl_is_poor
+        from ob15_mission.landmarks import measure_is_usable
+        usable, why_far = measure_is_usable(rel)
+        if not usable and not allow_far:
+            return Outcome(False, "measure_far", f"not written: {why_far}", data)
         poor, why = amcl_is_poor(self._amcl_cov)
+        if poor and getattr(self, "_relocalized_recently", lambda **k: False)(max_age_s=120.0):
+            poor = False                                   # a trusted scan match just fixed the pose; AMCL's sigma lags behind it
         if poor and self._current_map_id() != LIVE:
             return Outcome(False, "localization_poor", f"cannot set the predock from the map pose: {why} (AUTO-LOCALIZE first)", data)
         here = self.robot_pose("map")
@@ -1240,7 +1277,10 @@ class MissionNode(Node):
         now = time.monotonic()
         facts = {
             "estop": self._estop, "arms_ok": arms_ok, "arms_why": arms_why,
-            "nav2": self.nav.wait_for_server(timeout_sec=3.0), "tf_map": self.robot_pose("map") is not None,
+            "nav2": self.nav.wait_for_server(timeout_sec=3.0),
+            "relocalize_needed": bool(prm.get("relocalize_needed")),
+            "relocalize_ok": self.reloc_cli.wait_for_service(timeout_sec=2.0) if prm.get("relocalize_needed") else None,
+            "tf_map": self.robot_pose("map") is not None,
             "scan_age_s": None if self._scan is None else now - getattr(self, "_scan_t", now),
             "cloud_age_s": None if self._cloud is None else now - self._cloud_t,
             "map_current": self._current_map_id(), "predock_map_id": str(prm.get("predock_map_id") or ""),
@@ -1252,10 +1292,10 @@ class MissionNode(Node):
             return Outcome(False, "preflight", "; ".join(problems), {"facts": facts, "problems": problems})
         return Outcome(True, "ready", "all preflight checks passed", {"facts": facts})
 
-    def _relocalized_recently(self) -> bool:
+    def _relocalized_recently(self, max_age_s: float = 180.0) -> bool:
         """A trusted scan-match relocalize ran lately and the robot has not moved since (see tasks.reloc_still_valid)."""
         from ob15_mission.tasks import reloc_still_valid
-        return reloc_still_valid(getattr(self, "_reloc_done", None), self.robot_pose("map"), time.monotonic())
+        return reloc_still_valid(getattr(self, "_reloc_done", None), self.robot_pose("map"), time.monotonic(), max_age_s=max_age_s)
 
     def run_relocalize(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         """If AMCL's pose is uncertain, ask /ob15/relocalize (lidar scan vs the loaded map) to fix it. An untrusted result fails

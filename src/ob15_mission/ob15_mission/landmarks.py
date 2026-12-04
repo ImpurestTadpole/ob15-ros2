@@ -19,6 +19,19 @@ from ob15_mission.shape_match import compose, inverse
 Pose = tuple
 
 
+MAX_MEASURE_X_M = 0.30
+
+
+def measure_is_usable(rel: Pose, max_x_m: float = MAX_MEASURE_X_M) -> tuple[bool, str]:
+    """Is a station measurement good enough to write a map pose from? Far from the target the sideways reading is not observable on a
+    flat table edge (the fit slides along it): two independent measures at 0.68 m and 0.47 m both read y = -0.157 m while the
+    robot was centred, and the stored target ended up 16.8 cm off. Only a measure taken within max_x_m of the target is trusted."""
+    if abs(rel[0]) > max_x_m:
+        return False, (f"the measurement was taken {abs(rel[0]):.2f} m from the target (limit {max_x_m:.2f} m): its sideways value is "
+                       f"unreliable on a flat edge. Stand ON the working spot and use SET STATION FROM HERE instead")
+    return True, ""
+
+
 def predock_from_measure(robot_in_map: Pose, rel: Pose, predock_offset: Pose = (-0.70, 0.0, 0.0)) -> tuple[Pose, Pose]:
     """(target_in_map, predock_in_map).
 
@@ -75,8 +88,12 @@ def retag(waypoints_file: str | Path | None, stations_file: str | Path | None, n
 
 
 def rederive_predock(stations_file: str | Path, name: str, robot_in_map: Pose, rel: Pose, map_id: str,
-                     waypoints_file: str | Path | None = None, dry_run: bool = False) -> dict[str, Any]:
-    """Write the station's predock map pose (and its predock waypoint, if it names one) from a measure_only result."""
+                     waypoints_file: str | Path | None = None, dry_run: bool = False, allow_far: bool = False) -> dict[str, Any]:
+    """Write the station's predock map pose (and its predock waypoint, if it names one) from a measure_only result.
+    Raises ValueError for a measurement taken far from the target unless allow_far (see measure_is_usable)."""
+    ok, why = measure_is_usable(rel)
+    if not ok and not allow_far:
+        raise ValueError(why)
     from ob15_mission.station import resolve_station, upsert_station
     from ob15_mission.waypoints import NavPose, upsert_waypoint
     st = resolve_station(name, stations_file)

@@ -298,7 +298,7 @@ def test_set_predock_writes_the_measured_pose_tagged_with_the_map(tmp_path):
     f = Fake()
     f._amcl_cov[0] = f._amcl_cov[7] = 0.01 ** 2
     f._amcl_cov[35] = math.radians(1.0) ** 2
-    rel = (-0.678, -0.157, math.radians(9.1))                             # the robot's own measure_only on 2026-12-04
+    rel = (-0.178, -0.057, math.radians(9.1))                             # a measure within 0.30 m of the target
     st = resolve_station("tbl", stations)
     out = MissionNode._set_predock(f, st, rel, 5, 5, {})
     assert out.ok and out.reason == "predock_set" and out.data["previous_predock"]["map_id"] == "live"
@@ -314,6 +314,37 @@ def test_set_predock_writes_the_measured_pose_tagged_with_the_map(tmp_path):
     f._amcl_cov[0] = 0.0001
     f.mid = None
     assert MissionNode._set_predock(f, st, rel, 5, 5, {}).reason == "no_map"
+    # far measure (the 2026-12-04 reading at 0.68 m was 16.8 cm off): refused before anything is written
+    f.mid = "workroom_v2@dbe6f5cae870"
+    before = stations.read_text()
+    far = MissionNode._set_predock(f, st, (-0.678, -0.157, math.radians(9.1)), 5, 5, {})
+    assert not far.ok and far.reason == "measure_far" and "SET STATION FROM HERE" in far.message and stations.read_text() == before
+    # from the working spot: rel = 0, target = the map pose
+    here = MissionNode._set_predock(f, st, (0.0, 0.0, 0.0), 1, 1, {}, from_here=True)
+    assert here.ok
+    got = resolve_station("tbl", stations).predock
+    _t, want = predock_from_measure(f.here, (0.0, 0.0, 0.0), (-0.7, 0.0, 0.0))
+    assert abs(got["x"] - want[0]) < 1e-3 and abs(got["y"] - want[1]) < 1e-3
+
+
+def test_from_here_needs_a_fresh_trusted_relocalize():
+    pytest.importorskip("rclpy")
+    from ob15_mission.mission_node import MissionNode
+
+    class Fake:
+        def __init__(self, ok):
+            self.ok, self.calls = ok, []
+
+        def _relocalized_recently(self, max_age_s=180.0):
+            self.calls.append(max_age_s)
+            return self.ok
+
+        def _set_predock(self, st, rel, n_good, n_fix, data, allow_far=False, from_here=False):
+            return ("written", rel, from_here)
+    f = Fake(False)
+    out = MissionNode._station_from_here(f, None, {}, {})
+    assert not out.ok and out.reason == "relocalize_first" and f.calls == [60.0]
+    assert MissionNode._station_from_here(Fake(True), None, {}, {}) == ("written", (0.0, 0.0, 0.0), True)
 
 
 def test_set_predock_graph_and_refusal(files, capsys):
@@ -326,6 +357,13 @@ def test_set_predock_graph_and_refusal(files, capsys):
     assert "unknown station" in str(e.value)
     set_predock.main(["tbl", "--stations-file", str(files["stations_file"]), "--dry-run"])
     assert "set_predock" in capsys.readouterr().out
+    h = set_predock.build_graph("tbl", from_here=True)
+    load_graph(h)
+    assert [(t["id"], t["backend"]) for t in h["subtasks"]] == [("relocalize", "relocalize"), ("set-station", "station")]
+    assert h["subtasks"][0]["params"] == {"only_if_poor": False}                                   # a fresh scan match every time
+    assert h["subtasks"][1]["params"] == {"station": "tbl", "from_here": True, "set_predock": True}
+    set_predock.main(["tbl", "--from-here", "--stations-file", str(files["stations_file"]), "--dry-run"])
+    assert "set_station" in capsys.readouterr().out
 
 
 def test_already_there_needs_the_lateral_offset_small_too():
@@ -349,3 +387,15 @@ def test_a_recent_relocalize_vouches_for_a_wide_amcl_until_the_robot_moves():
     assert not reloc_still_valid(done, (1.0, 2.0, 0.5 + math.radians(20)), 130.0)  # turned 20 deg
     assert not reloc_still_valid(done, (1.0, 2.0, 0.5), 400.0)                     # too old
     assert not reloc_still_valid(None, (1.0, 2.0, 0.5), 130.0) and not reloc_still_valid(done, None, 130.0)
+
+
+def test_preflight_needs_the_relocalize_service_only_when_the_plan_uses_it():
+    assert "/ob15/relocalize is not running" in "; ".join(preflight_problems({**GOOD, "relocalize_needed": True, "relocalize_ok": False}))
+    assert "/ob15/relocalize is not running" in "; ".join(preflight_problems({**GOOD, "relocalize_needed": True}))
+    assert preflight_problems({**GOOD, "relocalize_needed": True, "relocalize_ok": True}) == []
+    assert preflight_problems({**GOOD, "relocalize_needed": False, "relocalize_ok": None}) == []
+
+
+def test_the_plan_tells_preflight_whether_relocalize_is_needed(files):
+    assert plan_task("workroom", **files).graph["subtasks"][0]["params"]["relocalize_needed"] is True
+    assert plan_task("workroom", relocalize=False, **files).graph["subtasks"][0]["params"]["relocalize_needed"] is False

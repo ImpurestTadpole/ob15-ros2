@@ -47,6 +47,25 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
+def relocalize_actions(map_mode, map_file, enabled, package_present):
+    """The /ob15/relocalize service (lidar scan against the loaded map) that do_task, the panel's AUTO-LOCALIZE and the dock's seed rely on.
+    Started with the nav stack in localize mode, on the same map file; it publishes /initialpose only for a trusted match."""
+    if not enabled or map_mode != "localize" or not map_file:
+        return []
+    if not package_present:
+        return [LogInfo(msg="[ob15] ob15_mission is not installed: /ob15/relocalize is NOT started (do_task and AUTO-LOCALIZE need it)")]
+    return [Node(package="ob15_mission", executable="relocalize", name="relocalize", output="log",
+                 parameters=[{"map_yaml": map_file, "publish": True}])]
+
+
+def _package_present(name):
+    try:
+        get_package_share_directory(name)
+        return True
+    except Exception:
+        return False
+
+
 def generate_launch_description():
     ob15_share = get_package_share_directory("ob15_description")
     safety_share = get_package_share_directory("robot_safety")
@@ -297,6 +316,10 @@ def generate_launch_description():
                 )
             )
 
+            actions.extend(relocalize_actions(
+                map_mode, map_file, LaunchConfiguration("use_relocalize").perform(context).strip().lower() in ("true", "1", "yes"),
+                _package_present("ob15_mission")))
+
             use_go_home = LaunchConfiguration("use_go_home").perform(context).strip().lower() in (
                 "true",
                 "1",
@@ -426,6 +449,11 @@ def generate_launch_description():
             DeclareLaunchArgument("rtabmap_start_delay", default_value="2.0"),
             DeclareLaunchArgument("rtabmap_wait_for_transform", default_value="1.0"),
             DeclareLaunchArgument("launch_navigation", default_value="true"),
+            DeclareLaunchArgument(
+                "use_relocalize",
+                default_value="true",
+                description="localize mode: also start ob15_mission's relocalize node (/ob15/relocalize) on the same map",
+            ),
             DeclareLaunchArgument(
                 "slam_params",
                 default_value="",

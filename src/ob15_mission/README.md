@@ -242,7 +242,13 @@ Graph: `preflight -> relocalize -> go-predock (nav2) -> dock (station) -> policy
 
 * `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the
   map id it was drawn on); an overlay zone replaces a file zone of the same name, and may list `stations: [..]`.
-* `ros2 run ob15_mission set_predock STATION`: stand the robot where the table is in view (arms stowed, AMCL sure of its pose: AUTO-LOCALIZE first).
+* `ros2 run ob15_mission set_predock STATION --from-here` (the panel's SET STATION FROM HERE, recommended): the robot stands ON the working spot.
+  It runs a trusted `relocalize`, then target = the map pose and predock = target o predock_offset (nothing moves; refused if the relocalize was not
+  trusted or is older than 60 s).
+* `ros2 run ob15_mission set_predock STATION` (the panel's RE-MEASURE PREDOCK) is accepted only for a measurement taken within 0.30 m of the target: far out
+  the sideways reading slides along a flat table edge (two measures at 0.68 m and 0.47 m both read y = -0.157 m while the robot was centred, so the target
+  was 16.8 cm off). `measure_only` without `set_predock` is now seeded from the map pose like the dock. The older description follows:
+  stand the robot where the table is in view (arms stowed, AMCL sure of its pose: AUTO-LOCALIZE first).
   It runs the station's `measure_only`, derives target = AMCL pose o inverse(measure) and predock = target o predock_offset, and writes the predock
   (and the predock waypoint, if the station names one) tagged with the loaded map's id. It moves nothing, and writes nothing if AMCL is unsure,
   the map is unknown or the measurement is not reliable (3 of the fixes must be). The panel button runs exactly this.

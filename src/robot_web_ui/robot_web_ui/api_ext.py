@@ -263,7 +263,8 @@ class Ext:
         if path == "/api/zones/delete":
             ok = jobs.delete_zone(str(p.get("name", "")), self.zones_overlay)
             return _j(200 if ok else 404, {"ok": ok, "detail": "" if ok else "only zones drawn in the panel can be deleted here"})
-        if path == "/api/stations/set_predock":
+        if path in ("/api/stations/set_predock", "/api/stations/set_station"):
+            from_here = path.endswith("set_station")
             if not b.available:
                 return _j(503, {"error": b.error})
             if self.mission.running() or self.teach.running() or self.explore.running() or b._drive_active:
@@ -279,6 +280,8 @@ class Ext:
             if self.current_map_id() in (None,):
                 return _j(409, {"error": "cannot tell which map is loaded: the predock would not be tagged"})
             cmd = ["ros2", "run", "ob15_mission", "set_predock", name, "--stations-file", str(self.missions_dir / "stations.yaml")]
+            if from_here:
+                cmd.append("--from-here")          # relocalize, then target = the map pose (the robot stands ON the working spot)
             try:
                 self.mission.start(cmd)
             except (RuntimeError, OSError) as exc:

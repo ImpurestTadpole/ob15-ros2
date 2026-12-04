@@ -8,7 +8,7 @@ import yaml
 from PIL import Image
 
 from ob15_mission import mapid
-from ob15_mission.landmarks import predock_from_measure, rederive_predock, retag
+from ob15_mission.landmarks import measure_is_usable, predock_from_measure, rederive_predock, retag
 from ob15_mission.shape_match import compose
 from ob15_mission.station import load_stations, upsert_station
 from ob15_mission.waypoints import NavGoalError, NavPose, load_waypoints, resolve_nav_goal, upsert_waypoint
@@ -120,7 +120,7 @@ def test_rederive_writes_the_station_and_its_waypoint(tmp_path):
     sf, wf = tmp_path / "stations.yaml", tmp_path / "waypoints.yaml"
     upsert_station(sf, "t1", predock={"waypoint": "t1_predock", "x": 9.0, "y": 9.0, "yaw_deg": 0.0}, predock_offset={"x": -0.7, "y": 0.0, "yaw_deg": 0.0})
     target = (2.0, 1.0, math.radians(90))
-    rel = (-0.60, 0.02, math.radians(-1.0))
+    rel = (-0.20, 0.02, math.radians(-1.0))
     out = rederive_predock(sf, "t1", compose(target, rel), rel, "new@abcabcabcabc", wf)
     st = load_stations(sf)["t1"]
     exp = compose(target, (-0.70, 0.0, 0.0))
@@ -129,5 +129,18 @@ def test_rederive_writes_the_station_and_its_waypoint(tmp_path):
     wp = load_waypoints(wf)["t1_predock"]
     assert abs(wp.x - exp[0]) < 6e-4 and wp.map_id == "new@abcabcabcabc" and out["entry"]["frame_id"] == "map"
     before = (st.predock["x"], st.predock["y"])
-    rederive_predock(sf, "t1", (0, 0, 0), (-1, 0, 0), "x@y", wf, dry_run=True)                  # dry run changes nothing
+    rederive_predock(sf, "t1", (0, 0, 0), (-0.1, 0, 0), "x@y", wf, dry_run=True)                  # dry run changes nothing
     assert (load_stations(sf)["t1"].predock["x"], load_stations(sf)["t1"].predock["y"]) == before
+
+
+def test_a_measure_taken_far_from_the_target_is_refused(tmp_path):
+    assert measure_is_usable((-0.20, 0.1, 0.0))[0] and measure_is_usable((0.0, 0.0, 0.0))[0]
+    ok, why = measure_is_usable((-0.678, -0.157, 0.1))                      # the 2026-12-04 measure that put the target 16.8 cm off
+    assert not ok and "SET STATION FROM HERE" in why
+    sf, wf = tmp_path / "stations.yaml", tmp_path / "waypoints.yaml"
+    upsert_station(sf, "t1", predock={"x": 9.0, "y": 9.0, "yaw_deg": 0.0}, predock_offset={"x": -0.7, "y": 0.0, "yaw_deg": 0.0})
+    with pytest.raises(ValueError, match="unreliable"):
+        rederive_predock(sf, "t1", (1, 1, 0), (-0.678, -0.157, 0.1), "m@abcabcabcabc", wf)
+    assert load_stations(sf)["t1"].predock["x"] == 9.0                       # nothing was written
+    rederive_predock(sf, "t1", (1, 1, 0), (-0.678, -0.157, 0.1), "m@abcabcabcabc", wf, allow_far=True)
+    assert load_stations(sf)["t1"].predock["x"] != 9.0

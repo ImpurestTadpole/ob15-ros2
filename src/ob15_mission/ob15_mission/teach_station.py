@@ -157,22 +157,12 @@ def main() -> None:
     except Exception as exc:
         print(f"cross-check skipped ({exc}); using --back {a.back}")
     try:
-        from rclpy.duration import Duration
-        from rclpy.time import Time
-        t0 = time.monotonic()
-        tf = None
-        while time.monotonic() - t0 < 3.0 and tf is None:
-            rclpy.spin_once(node, timeout_sec=0.1)
-            try:
-                tf = node.tf.lookup_transform("map", "base_link", Time(), Duration(seconds=0.1)).transform
-            except Exception:
-                tf = None
+        from ob15_mission.map_pose import wait_pose
+        here = wait_pose(node, node.tf, "map")
         pre = {}
-        if tf is not None:
-            q = tf.rotation
-            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-            pre.update({"x": round(tf.translation.x, 3), "y": round(tf.translation.y, 3),
-                        "yaw_deg": round(math.degrees(yaw), 1), "frame_id": "map"})
+        if here is not None:
+            pre.update({"x": round(here[0], 3), "y": round(here[1], 3),
+                        "yaw_deg": round(math.degrees(here[2]), 1), "frame_id": "map"})
             from ob15_mission.mapid import fetch_current_map_id
             mid = fetch_current_map_id(node, spin=True)
             if mid:

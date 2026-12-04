@@ -114,6 +114,8 @@ def preflight_problems(f: Mapping[str, Any]) -> list[str]:
         out.append(f"arms not stowed: {f.get('arms_why') or 'unknown'}")
     if not f.get("nav2"):
         out.append("Nav2 navigate_to_pose server not available")
+    if f.get("relocalize_needed") and not f.get("relocalize_ok"):
+        out.append("/ob15/relocalize is not running (it starts with nav_bringup in localize mode; or: ros2 run ob15_mission relocalize)")
     if not f.get("tf_map"):
         out.append("no map->base_link transform (AMCL has no pose: relocalize or set the initial pose)")
     for key, label in (("scan_age_s", "/scan"), ("cloud_age_s", "self-filtered depth cloud")):
@@ -249,7 +251,7 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
         sub.append({"id": i, "depends_on": [sub[-1]["id"]] if sub else [], "backend": backend, "params": params})
         return i
 
-    add("preflight", "preflight", station=chosen, predock_map_id=str((st.predock or {}).get("map_id") or ""))
+    add("preflight", "preflight", station=chosen, predock_map_id=str((st.predock or {}).get("map_id") or ""), relocalize_needed=bool(relocalize))
     if relocalize:
         add("relocalize", "relocalize", only_if_poor=True)
     add("go-predock", "nav2", x=round(pose[0], 3), y=round(pose[1], 3), yaw_deg=round(pose[2], 1), label=f"{chosen}_predock", yaw_mode="travel",

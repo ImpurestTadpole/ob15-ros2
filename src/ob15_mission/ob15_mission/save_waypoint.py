@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import math
 import os
-import time
 
 DEFAULT_FILE = os.path.expanduser("~/ob15_missions/waypoints.yaml")
 
@@ -38,28 +37,19 @@ def main() -> None:
             return
 
     import rclpy
-    from rclpy.duration import Duration
-    from rclpy.time import Time
     from tf2_ros import Buffer, TransformListener
+    from ob15_mission.map_pose import wait_pose
     rclpy.init()
     node = rclpy.create_node("ob15_save_waypoint")
     buf = Buffer()
     TransformListener(buf, node)
-    t0 = time.monotonic()
-    tf = None
-    while time.monotonic() - t0 < 5.0 and tf is None:
-        rclpy.spin_once(node, timeout_sec=0.1)
-        try:
-            tf = buf.lookup_transform(a.frame, "base_link", Time(), Duration(seconds=0.1)).transform
-        except Exception:
-            tf = None
-    if tf is None:
+    here = wait_pose(node, buf, a.frame)
+    if here is None:
         raise SystemExit(f"No {a.frame} -> base_link transform. Is nav_bringup (SLAM or AMCL) running?")
-    q = tf.rotation
-    yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+    yaw = here[2]
     from ob15_mission.mapid import fetch_current_map_id
     mid = fetch_current_map_id(node, spin=True) or ""
-    pose = NavPose(a.name, tf.translation.x, tf.translation.y, yaw, a.frame, mid)
+    pose = NavPose(a.name, here[0], here[1], yaw, a.frame, mid)
     upsert_waypoint(a.file, pose, a.note)
     print(f"saved {a.name}: x={pose.x:+.3f} y={pose.y:+.3f} yaw={math.degrees(yaw):+.1f} deg on map {mid or '(unknown: not tagged)'} -> {a.file}")
     node.destroy_node()
