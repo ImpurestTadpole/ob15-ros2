@@ -343,7 +343,7 @@ def _biased_while_settling(dx, n=3):
 
 def test_final_check_short_of_the_target_reapproaches_once():
     fn, box = _biased_while_settling(-0.025, n=6)          # the first fixes at the end read 2.5 cm short
-    w = World((-0.70, 0.0, 0.0), fix_fn=fn)
+    w = World((-0.70, 0.0, 0.0), fix_fn=fn, cfg=StationConfig(freeze_m=0.0))        # (freeze off: the fixes steer to the end)
     box["w"] = w
     a = w.run()
     assert a.ok and a.data["reapproach"] == 1, (a.reason, a.message, a.data)
@@ -352,7 +352,7 @@ def test_final_check_short_of_the_target_reapproaches_once():
 
 def test_past_the_target_is_overshoot_and_the_robot_never_reverses():
     fn, box = _biased_while_settling(+0.025, n=6)
-    w = World((-0.70, 0.0, 0.0), fix_fn=fn)
+    w = World((-0.70, 0.0, 0.0), fix_fn=fn, cfg=StationConfig(freeze_m=0.0))
     box["w"] = w
     a = w.run()
     assert not a.ok and a.reason == "overshoot"
@@ -363,7 +363,7 @@ def test_lateral_error_at_the_end_cannot_be_strafed_out():
     def lateral(t, true):
         return good((true[0], true[1] + 0.03, true[2])) if true[0] > -0.06 else good(true)
 
-    w = World((-0.70, 0.0, 0.0), fix_fn=lateral)
+    w = World((-0.70, 0.0, 0.0), fix_fn=lateral, cfg=StationConfig(freeze_m=0.0))
     a = w.run()
     assert not a.ok and a.reason == "lateral_error"
     assert w.driven <= 0.75 + 1e-6 and all(act.v >= 0.0 for _t, act in w.trace)
@@ -533,3 +533,45 @@ def test_check_stops_reports_the_sweep_limits():
     sig, _ = build_signature([f[0] for f in fr], [f[1] for f in fr])
     sc = check_stops(np.array([[0.37, 0.30]]), np.zeros((0, 3)), (-0.5, 0.0, 0.0), sig, ShapeConfig())
     assert sc.sweep_cw_deg < sc.sweep_ccw_deg
+
+
+# ── close-range fixes drift: freeze the target and dead-reckon ─────────────────
+def _sliding_closeup(true):
+    """The fit slides inside ~0.2 m (2026-12-04 fix_log): reported x stuck, +5 deg of yaw, +1.5 cm sideways, while the robot is really straight."""
+    x, y, th = true
+    d = max(0.0, min(1.0, (x + 0.20) / 0.06))
+    return (x + 0.03 * d, y + 0.015 * d, th + math.radians(5.0) * d)
+
+
+def test_closeup_fixes_that_slide_in_yaw_and_x_do_not_cause_a_turn_in_place():
+    w = World((-0.70, 0.0, 0.0), fix_fn=lambda t, true: good(_sliding_closeup(true)))
+    a = w.run()
+    assert a.ok, (a.reason, a.message, a.data)
+    assert a.data["turn_fixes"] == 0 and a.data["reapproach"] == 0 and a.data["frozen"] is True
+    assert a.data["closeup"]["n"] > 3 and a.data["closeup"]["max_yaw_deg"] > 3.0       # they were seen, compared and ignored
+    assert abs(math.degrees(w.true[2])) < 0.5 and abs(w.true[0]) < 0.02 and "frozen" in a.data["plan"]
+    # without the freeze the same fixes abort the approach and order a turn in place against the table (what the robot did)
+    w2 = World((-0.70, 0.0, 0.0), fix_fn=lambda t, true: good(_sliding_closeup(true)), cfg=StationConfig(freeze_m=0.0))
+    try:
+        a2 = w2.run()
+        turned = a2.data.get("turn_fixes", 0) >= 1 or not a2.ok
+    except AssertionError:
+        turned = True
+    assert turned
+
+
+def test_a_closeup_fix_far_from_the_odometry_prediction_is_a_localization_failure():
+    def wild(t, true):
+        return good((true[0] + 0.09, true[1], true[2])) if true[0] > -0.15 else good(true)
+    w = World((-0.70, 0.0, 0.0), fix_fn=wild)
+    a = w.run()
+    assert not a.ok and a.reason == "localization" and "odometry prediction" in a.message
+
+
+def test_the_final_decision_inside_the_freeze_distance_uses_the_odometry_pose():
+    fn, box = _biased_while_settling(-0.025, n=6)          # the end fixes read 2.5 cm short: advisory now, no re-approach
+    w = World((-0.70, 0.0, 0.0), fix_fn=fn)
+    box["w"] = w
+    a = w.run()
+    assert a.ok and a.data["reapproach"] == 0 and abs(w.true[0]) < 0.02
+

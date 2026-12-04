@@ -195,6 +195,13 @@ class StationConfig:
     strafe_deadband_m: float = 0.004
     strafe_widen_m: float = 0.05            # lidar corridor widening on the strafe side (the node uses it)
     strafe_reserve_factor: float = 1.3      # forward distance needed to converge is padded by this
+    # close to the table the fit slides (the edge leaves the camera's view and goes under the arms): on the robot, 3.7 cm of real advance read as
+    # x stuck at -0.13 m and +4 deg of yaw while the odometry yaw was flat, which aborted the approach and ordered a turn in place against the
+    # table. Inside freeze_m the target is FROZEN in odom (from the last consistent fix) and the rest is dead-reckoned; fixes there are advisory.
+    freeze_m: float = 0.18
+    freeze_turn_deg: float = 2.0            # inside the freeze distance, a turn in place only for an odom-propagated heading error above this
+    closeup_hard_xy_m: float = 0.06         # an advisory fix this far from the odom prediction is a localisation failure ...
+    closeup_hard_yaw_deg: float = 8.0       # ... (the soft 3 cm / 3 deg disagreements are only logged)
     # first fix seeded from the map pose (AMCL): search only a tight window around where the map says the robot is
     seed_gate_along_m: float = 0.10
     seed_gate_across_m: float = 0.10
@@ -309,6 +316,9 @@ class StationPlanner:
         self.strafe_y0 = 0.0
         self.strafe_side = 0                         # sign of the last vy command (+1 left): the node widens the lidar corridor there
         self._t_prev: float | None = None
+        self.frozen = False                          # inside freeze_m: target fixed in odom, fixes advisory only
+        self.closeup: dict[str, Any] = {"n": 0, "max_xy_m": 0.0, "max_yaw_deg": 0.0}
+        self.closeup_fail = ""
         self.hold_i = 0.0                            # integral of the heading hold (reset when a driving phase starts)
         self.psi_max = 0.0                           # largest |heading error| seen while driving (deg), for the post-mortem
         self.dt = 0.05
@@ -323,6 +333,7 @@ class StationPlanner:
                              "advance_m": round(self.advance(), 4),
                              "corrections": self.corrections, "turn_fixes": self.turn_fixes, "reapproach": self.reapproach,
                              "strafe_m": round(self.strafe_used, 4), "psi_max_deg": round(self.psi_max, 2),
+                             "frozen": self.frozen, "closeup": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.closeup.items()},
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
                              "plan": self.plan_note}
@@ -380,15 +391,29 @@ class StationPlanner:
             return self._hold("paused_stale_cloud")
         self.stale_since = None
 
+        # close to the table the fits slide: freeze the target in odom and dead-reckon the rest (fixes become advisory)
+        if (not self.frozen and cfg.freeze_m > 0 and self.rel is not None and self.phase == "approach" and -self.rel[0] < cfg.freeze_m):
+            self.frozen = True
+            self.bad_since = None
+            self.plan_note += f" | target frozen at {-self.rel[0]*1000:.0f} mm: dead-reckoning the rest"
         # localisation fix
         stationary = self.phase in ("acquire", "wait_fix", "settle")
         ready = False
         if o.fix is not None:
-            if stationary:
+            if self.frozen:
+                self._advisory_fix(o.fix)
+                if self.closeup_fail:
+                    return self._fail("localization", self.closeup_fail)
+                ready = stationary and o.t >= self.fresh_after            # settled: decide on the odometry-propagated pose
+            elif stationary:
                 ready = self._take_stationary(o.fix, o.t)
             else:
                 self._take_fix(o.fix)
-        if stationary:
+        elif self.frozen and stationary:
+            ready = o.t >= self.fresh_after
+        if stationary and self.frozen:
+            pass                                                         # no fix is required any more
+        elif stationary:
             if not ready and o.t - self.stat_start > cfg.acq_window_s:
                 return self._fail("localization", f"no {cfg.acq_n} mutually consistent reliable fixes within "
                                   f"{cfg.acq_window_s:.0f} s: {self.bad_reason or 'no fix'}")
@@ -472,6 +497,24 @@ class StationPlanner:
         self.last_fix_t = fo.t
         return True
 
+    def _advisory_fix(self, fo: FixObs) -> None:
+        """Inside the freeze distance: compare the fix with the odometry prediction, log it, never steer on it."""
+        f = fo.fix
+        pred = compose(inverse(self.target_in_odom), fo.odom)
+        if not f.reliable:
+            self._log_fix(fo, "closeup", False, "advisory: unreliable fix ignored")
+            return
+        dxy = math.hypot(f.pose[0] - pred[0], f.pose[1] - pred[1])
+        dyaw = abs(math.degrees(wrap(f.pose[2] - pred[2])))
+        c = self.closeup
+        c["n"] += 1
+        c["max_xy_m"], c["max_yaw_deg"] = max(c["max_xy_m"], dxy), max(c["max_yaw_deg"], dyaw)
+        soft = dxy > 0.03 or dyaw > 3.0
+        self._log_fix(fo, "closeup", True, f"advisory: {dxy*1000:.0f} mm / {dyaw:.1f} deg from the odometry prediction" + (" (ignored)" if soft else ""))
+        if dxy > self.cfg.closeup_hard_xy_m or dyaw > self.cfg.closeup_hard_yaw_deg:
+            self.closeup_fail = (f"a close-up fix disagrees with the odometry prediction by {dxy*100:.1f} cm / {dyaw:.1f} deg "
+                                 f"(limit {self.cfg.closeup_hard_xy_m*100:.0f} cm / {self.cfg.closeup_hard_yaw_deg:.0f} deg)")
+
     def _take_stationary(self, fo: FixObs, t: float) -> bool:
         n0 = len(self.buf)
         stale = fo.t < self.fresh_after
@@ -550,7 +593,8 @@ class StationPlanner:
             self.final = False
         if x > cfg.tol_xy_m:
             return self._fail("overshoot", f"{x*1000:.0f} mm past the target; the base never reverses here (undock instead)")
-        lat_bad, yaw_bad = abs(y) > cfg.lat_ok_m, abs(psi) > math.radians(cfg.yaw_ok_deg)
+        lat_bad = abs(y) > cfg.lat_ok_m
+        yaw_bad = abs(psi) > math.radians(cfg.freeze_turn_deg if self.frozen else cfg.yaw_ok_deg)
         self.strafe_on, self.strafe_y0 = False, abs(y)
         if lat_bad:
             can, sw = self._can_strafe(y, rem)
