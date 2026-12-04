@@ -155,7 +155,7 @@
       "layout": "vertical",
       "timeoutSeconds": 5,
       "buttonText": "ASSERT E-STOP",
-      "buttonTooltip": "Latches the software e-stop (clear it on the web panel)",
+      "buttonTooltip": "Latches the software e-stop. Clearing it is deliberately not possible from Foxglove.",
       "buttonColor": "#b30000"
     },
     "Publish!goto": {
@@ -273,6 +273,206 @@
         "field": "angular-z",
         "value": -0.2
       }
+    },
+    "3D!drive": {
+      "followTf": "map",
+      "scene": {
+        "backgroundColor": "#1b1b1f",
+        "renderStats": false
+      },
+      "cameraState": {
+        "perspective": true,
+        "distance": 4,
+        "phi": 55,
+        "thetaOffset": 0,
+        "targetOffset": [
+          0,
+          0,
+          0
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "layers": {
+        "grid": {
+          "layerId": "foxglove.Grid",
+          "visible": true,
+          "frameId": "map",
+          "size": 20,
+          "divisions": 20,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "order": 1
+        },
+        "urdf": {
+          "layerId": "foxglove.Urdf",
+          "visible": true,
+          "sourceType": "topic",
+          "topic": "/robot_description",
+          "order": 2
+        }
+      },
+      "topics": {
+        "/map": {
+          "visible": true
+        },
+        "/scan": {
+          "visible": true,
+          "pointSize": 4,
+          "colorMode": "flat",
+          "flatColor": "#ff4444ff"
+        },
+        "/plan": {
+          "visible": true,
+          "lineWidth": 0.05,
+          "gradient": [
+            "#6bff89ff",
+            "#6bff89ff"
+          ]
+        },
+        "/local_plan": {
+          "visible": false
+        },
+        "/local_costmap/costmap": {
+          "visible": false
+        },
+        "/global_costmap/costmap": {
+          "visible": false
+        },
+        "/amcl_pose": {
+          "visible": true
+        },
+        "/ob15/station/detected_pose": {
+          "visible": true,
+          "type": "arrow",
+          "arrowScale": [
+            0.4,
+            0.05,
+            0.05
+          ],
+          "color": "#ffd400ff"
+        },
+        "/camera/camera/depth/color/points_self_filtered": {
+          "visible": false,
+          "pointSize": 2,
+          "colorField": "z",
+          "colorMode": "colormap"
+        }
+      },
+      "transforms": {},
+      "publish": {
+        "type": "pose",
+        "poseTopic": "/ob15/nav_goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26
+      },
+      "imageMode": {}
+    },
+    "Tab!main": {
+      "activeTabIdx": 0,
+      "tabs": [
+        {
+          "title": "Drive",
+          "layout": {
+            "direction": "row",
+            "splitPercentage": 62.0,
+            "first": "3D!drive",
+            "second": {
+              "direction": "column",
+              "splitPercentage": 55.0,
+              "first": "Image!ob15",
+              "second": "Teleop!drive"
+            }
+          }
+        },
+        {
+          "title": "Navigate",
+          "layout": {
+            "direction": "row",
+            "splitPercentage": 62.0,
+            "first": "3D!ob15",
+            "second": {
+              "direction": "column",
+              "splitPercentage": 16.0,
+              "first": "RawMessages!zones",
+              "second": {
+                "direction": "column",
+                "splitPercentage": 19.0,
+                "first": "Publish!goto",
+                "second": {
+                  "direction": "column",
+                  "splitPercentage": 14.7,
+                  "first": {
+                    "direction": "row",
+                    "splitPercentage": 50.0,
+                    "first": "CallService!gocancel",
+                    "second": "CallService!navcancel"
+                  },
+                  "second": {
+                    "direction": "column",
+                    "splitPercentage": 24.1,
+                    "first": "RawMessages!gostatus",
+                    "second": {
+                      "direction": "column",
+                      "splitPercentage": 31.8,
+                      "first": "RawMessages!navstatus",
+                      "second": {
+                        "direction": "column",
+                        "splitPercentage": 53.3,
+                        "first": "Publish!wp",
+                        "second": "RawMessages!wpsaved"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "title": "Tasks",
+          "layout": {
+            "direction": "row",
+            "splitPercentage": 55.0,
+            "first": {
+              "direction": "column",
+              "splitPercentage": 40.0,
+              "first": "RawMessages!tasklist",
+              "second": {
+                "direction": "column",
+                "splitPercentage": 50.0,
+                "first": "Publish!taskplan",
+                "second": "Publish!taskstart"
+              }
+            },
+            "second": "RawMessages!taskstatus"
+          }
+        }
+      ]
     }
   },
   "globalVariables": {},
@@ -281,92 +481,22 @@
     "speed": 1
   },
   "layout": {
-    "direction": "column",
-    "splitPercentage": 70,
-    "first": {
-      "direction": "row",
-      "splitPercentage": 58,
-      "first": {
-        "direction": "row",
-        "splitPercentage": 62,
-        "first": "3D!ob15",
-        "second": {
-          "direction": "column",
-          "splitPercentage": 40,
-          "first": "Image!ob15",
-          "second": {
-            "direction": "column",
-            "splitPercentage": 62,
-            "first": "RawMessages!events",
-            "second": {
-              "direction": "row",
-              "splitPercentage": 38,
-              "first": "Teleop!drive",
-              "second": {
-                "direction": "row",
-                "splitPercentage": 34,
-                "first": "Publish!stop",
-                "second": {
-                  "direction": "row",
-                  "splitPercentage": 50,
-                  "first": "CallService!reloc",
-                  "second": "CallService!estop"
-                }
-              }
-            }
-          }
-        }
-      },
+    "direction": "row",
+    "splitPercentage": 80.0,
+    "first": "Tab!main",
+    "second": {
+      "direction": "column",
+      "splitPercentage": 14.0,
+      "first": "CallService!estop",
       "second": {
         "direction": "column",
-        "splitPercentage": 22,
-        "first": "RawMessages!zones",
+        "splitPercentage": 14.0,
+        "first": "Publish!stop",
         "second": {
           "direction": "column",
-          "splitPercentage": 22,
-          "first": {
-            "direction": "row",
-            "splitPercentage": 50,
-            "first": "RawMessages!gostatus",
-            "second": "RawMessages!navstatus"
-          },
-          "second": {
-            "direction": "column",
-            "splitPercentage": 34,
-            "first": "Publish!goto",
-            "second": {
-              "direction": "column",
-              "splitPercentage": 34,
-              "first": {
-                "direction": "row",
-                "splitPercentage": 50,
-                "first": "CallService!gocancel",
-                "second": "CallService!navcancel"
-              },
-              "second": {
-                "direction": "column",
-                "splitPercentage": 55,
-                "first": "Publish!wp",
-                "second": "RawMessages!wpsaved"
-              }
-            }
-          }
-        }
-      }
-    },
-    "second": {
-      "direction": "row",
-      "splitPercentage": 30,
-      "first": "RawMessages!tasklist",
-      "second": {
-        "direction": "row",
-        "splitPercentage": 40,
-        "first": "RawMessages!taskstatus",
-        "second": {
-          "direction": "column",
-          "splitPercentage": 50,
-          "first": "Publish!taskplan",
-          "second": "Publish!taskstart"
+          "splitPercentage": 16.2,
+          "first": "CallService!reloc",
+          "second": "RawMessages!events"
         }
       }
     }
