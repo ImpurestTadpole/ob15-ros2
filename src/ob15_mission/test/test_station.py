@@ -107,7 +107,9 @@ def test_target_never_grows_gradual_drift_hits_the_travel_cap():
 
     w = World((-0.70, 0.0, 0.0), fix_fn=drifting)
     a = w.run()
-    assert not a.ok and a.reason == "travel_cap", (a.reason, a.message)
+    # the fixes say the table never gets closer while the odometry advances: stopped for the stall (or, failing that, by the travel cap), never docked
+    assert not a.ok and a.reason in ("travel_cap", "wheel_slip"), (a.reason, a.message)
+    assert w.driven <= 0.75 + 1e-6
     assert w.driven <= 0.75 + 0.02            # never drives further than first distance + 5 cm
     assert w.true[0] < 0.0                    # and never reached/overshot the target
 
@@ -568,10 +570,162 @@ def test_a_closeup_fix_far_from_the_odometry_prediction_is_a_localization_failur
     assert not a.ok and a.reason == "localization" and "odometry prediction" in a.message
 
 
-def test_the_final_decision_inside_the_freeze_distance_uses_the_odometry_pose():
-    fn, box = _biased_while_settling(-0.025, n=6)          # the end fixes read 2.5 cm short: advisory now, no re-approach
+def test_a_few_odd_close_up_fixes_do_not_move_the_target_but_consistent_ones_do():
+    # two odd fixes (fewer than closeup_corr_n): advisory only, no re-approach (the old rule)
+    fn, box = _biased_while_settling(-0.025, n=2)
     w = World((-0.70, 0.0, 0.0), fix_fn=fn)
     box["w"] = w
     a = w.run()
-    assert a.ok and a.data["reapproach"] == 0 and abs(w.true[0]) < 0.02
+    assert a.ok and a.data["reapproach"] == 0 and abs(w.true[0]) < 0.02 and a.data["closeup_correction"]["events"] == []
+    # six consistent fixes that all read 2.5 cm short are evidence, no longer ignored: the target is moved by their median (within the travel cap)
+    fn, box = _biased_while_settling(-0.025, n=6)
+    w = World((-0.70, 0.0, 0.0), fix_fn=fn)
+    box["w"] = w
+    a = w.run()
+    ev = a.data["closeup_correction"]["events"]
+    assert ev and ev[0]["applied_mm"] == pytest.approx(-25.0, abs=1.0) and a.data["closeup_correction"]["total_m"] >= -0.06
+    assert w.driven <= 0.75 + 1e-6
 
+
+
+# ── close-up evidence: slip, correction, verdict (2026-12-04: docked "within (-1,-1) mm" by odometry, ~10 cm short in fact) ──────────────
+class SlipWorld(World):
+    """Odometry counts the commanded motion; inside `slip_from` only `keep` of it really happens (a slipping wheel / the mains cable pulling)."""
+
+    def __init__(self, start, keep=0.0, slip_from=-0.14, noise=0.0, **kw):
+        self.slip_x = 0.0
+        self.keep, self.slip_from, self.noise = keep, slip_from, noise
+        self.rng = __import__("random").Random(3)
+        super().__init__(start, **kw)
+
+    @property
+    def odom(self):
+        return compose(self.odom0, (self.true[0] + self.slip_x, self.true[1], self.true[2]))
+
+    def step(self):
+        x0 = self.true[0]
+        a = super().step()
+        if a.phase == "approach" and a.v > 0 and self.true[0] > self.slip_from:
+            lost = (self.true[0] - max(x0, self.slip_from)) * (1.0 - self.keep)
+            self.true = (self.true[0] - lost, self.true[1], self.true[2])
+            self.slip_x += lost
+        return a
+
+
+def _noisy(w, sigma):
+    base = w.fix_fn
+    return lambda t, true: (lambda f: good((f.pose[0] + w.rng.gauss(0, sigma), f.pose[1], f.pose[2])))(base(t, true))
+
+
+def test_the_log_case_a_stalled_base_is_stopped_and_reported_not_docked():
+    # predock-to-target 0.382 m; the base stops moving 14 cm out while the odometry keeps counting (matches plateau, gaps grow 1 -> 41 mm)
+    w = SlipWorld((-0.382, 0.0, 0.0), keep=0.0, slip_from=-0.14)
+    a = w.run()
+    assert not a.ok and a.reason == "wheel_slip" and "odometry advanced" in a.message and "moved only" in a.message
+    assert w.trace[-1][1].v == 0.0 and w.true[0] < -0.10                       # stopped, and never reported "docked"
+    assert w.slip_x < 0.07                                                     # the odometry had not run on for long
+
+
+def test_partial_slip_is_corrected_from_the_matches_and_ends_within_tolerance():
+    # a wheel that gives 85% of the commanded motion over the last 18 cm: the gap grows slowly, the matches still move (no stall)
+    w = SlipWorld((-0.382, 0.0, 0.0), keep=0.85, slip_from=-0.18)
+    a = w.run()
+    assert a.ok and abs(w.true[0]) <= 0.02, (a.reason, a.message, w.true)
+    ev = a.data["closeup_correction"]["events"]
+    assert ev and all(e["applied_mm"] < 0 for e in ev) and w.driven <= 0.382 + 0.05 + 1e-6
+    assert a.data["verdict"] is not None and a.data["verdict"]["ok"] and "shape matches say" in a.message
+    # the same slip with the correction and the verdict switched off ends short (what happened on the robot)
+    off = StationConfig(closeup_corr_n=10**6, final_verify_n=10**6)
+    w2 = SlipWorld((-0.382, 0.0, 0.0), keep=0.85, slip_from=-0.18, cfg=off)
+    a2 = w2.run()
+    assert a2.ok and w2.true[0] < -0.025 and abs(w.true[0]) < abs(w2.true[0])
+
+
+def test_an_honest_run_is_untouched_by_the_new_rules():
+    w = World((-0.382, 0.0, 0.0))
+    a = w.run()
+    assert a.ok and a.data["closeup_correction"]["events"] == [] and a.data["verdict"]["ok"]
+    assert "odometry within" in a.message and "shape matches say" in a.message and abs(w.true[0]) < 0.02
+
+
+def test_noisy_matches_neither_trigger_a_stall_nor_a_correction():
+    for seed_sigma in (0.002, 0.004):
+        w = World((-0.382, 0.0, 0.0))
+        w.rng = __import__("random").Random(11)
+        w.fix_fn = _noisy(w, seed_sigma)
+        a = w.run()
+        assert a.ok, (seed_sigma, a.reason, a.message)
+        assert a.data["closeup_correction"]["events"] == [] and abs(w.true[0]) < 0.02
+
+
+def test_noisy_matches_do_not_hide_a_stall():
+    w = SlipWorld((-0.382, 0.0, 0.0), keep=0.0, slip_from=-0.14)
+    w.rng = __import__("random").Random(5)
+    w.fix_fn = _noisy(w, 0.002)
+    a = w.run()
+    assert not a.ok and a.reason == "wheel_slip"
+
+
+def test_a_wheel_slip_failure_is_not_retried():
+    from ob15_mission.station import should_retry
+    assert should_retry("wheel_slip", {}, 0, 1)[0] is False
+
+
+def test_never_docked_while_really_short_or_past_over_slip_levels_and_match_noise():
+    """Sweep: whatever the slip and the (realistic, <= 3 mm) match noise, "docked" is only claimed when the robot really is within 3.5 cm short / 2.5 cm past;
+    a mild slip is never mistaken for a stall."""
+    import random
+    for keep in (0.0, 0.3, 0.5, 0.7, 0.85, 0.95, 1.0):
+        for sigma in (0.0, 0.003):
+            for seed in range(4):
+                w = SlipWorld((-0.382, 0.0, 0.0), keep=keep, slip_from=-0.18)
+                w.rng = random.Random(seed)
+                w.fix_fn = _noisy(w, sigma)
+                a = w.run()
+                if a.ok:
+                    assert -0.035 <= w.true[0] <= 0.025, (keep, sigma, seed, w.true, a.message)
+                if keep >= 0.85:
+                    assert a.ok or a.reason != "wheel_slip", (keep, sigma, seed, a.message)
+                assert w.driven <= 0.382 + 0.05 + 1e-6 and all(act.v >= 0.0 for _t, act in w.trace)
+
+
+def test_the_verdict_passes_matches_inside_tol_plus_10_mm_and_reports_both_numbers():
+    def fn(t, true):
+        return good((true[0] - 0.012, true[1], true[2])) if true[0] > -0.012 else good(true)      # a constant 12 mm short reading at the end: below every threshold
+    w = World((-0.382, 0.0, 0.0), fix_fn=fn)
+    a = w.run()
+    assert a.ok and a.data["verdict"]["ok"] and "by odometry within" in a.message and "shape matches say" in a.message
+
+
+def test_verdict_failure_branch_re_approaches_once_then_fails_with_both_numbers():
+    # drive the planner directly: odometry says docked, the last 3 matches (consistent in spread? no: scattered) say 3.3 cm short
+    p = StationPlanner(StationConfig(), 0.0)
+    p.target_in_odom = (2.0, 1.0, 0.4)
+    p.d0, p.cap, p.axis, p.start_odom = 0.38, 0.43, 0.4, compose((2.0, 1.0, 0.4), (-0.38, 0.0, 0.0))
+    odom = compose(p.target_in_odom, (-0.003, 0.0, 0.0))
+    p.last_odom = odom
+    p.rel = (-0.003, 0.0, 0.0)
+    p.final, p.phase, p.handover_done, p.frozen = True, "settle", True, True
+    for k, dx in enumerate((-0.031, -0.045, -0.033)):
+        p.matches.append((9.0 + 0.3 * k, odom, (-0.003 + dx, 0.0, 0.0)))
+    a = p.step(Obs(10.5, odom, None, 0.1))
+    assert not a.done and p.reapproach == 1 and p.phase == "approach" and p.closeup_events[-1]["why"] == "final verdict", (a.reason, a.message, p.phase)
+    assert p.rel[0] == pytest.approx(-0.036, abs=0.003) and a.v > 0
+    # the same evidence again after the re-approach: failed, with both residuals in the message
+    p.final, p.phase = True, "settle"
+    p.last_odom = odom
+    p.matches[:] = [(9.5 + 0.3 * k, odom, (-0.003 + dx, 0.0, 0.0)) for k, dx in enumerate((-0.031, -0.045, -0.033))]
+    p.rel = (-0.003, 0.0, 0.0)
+    p.target_in_odom = (2.0, 1.0, 0.4)
+    a = p.step(Obs(11.0, odom, None, 0.1))
+    assert a.done and not a.ok and a.reason == "final_error" and "shape matches say" in a.message and "after a re-approach" in a.message, (a.reason, a.message)
+    assert "odometry" in a.message
+
+
+def test_correction_never_exceeds_the_travel_cap_or_the_closeup_limit():
+    def far(t, true):
+        return good((true[0] - 0.05, true[1], true[2])) if true[0] > -0.16 else good(true)        # a constant 5 cm "short" reading
+    w = World((-0.382, 0.0, 0.0), fix_fn=far, cfg=StationConfig(cap_extra_m=0.02))
+    a = w.run()
+    assert w.driven <= 0.382 + 0.02 + 1e-6
+    assert abs(a.data["closeup_correction"]["total_m"]) <= 0.06 + 1e-9
