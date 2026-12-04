@@ -616,3 +616,56 @@ def test_pose_need_covers_base_items_and_not_the_estop():
     snap = good(estop_latched=True, estop_present=False)
     assert ids(snap, "pose") == set() and ids(snap, "drive") == {"estop_up", "estop_clear"}
     assert ids(good(odom_age=None), "pose") == {"odom"} and ids(good(tf_odom_age=None), "pose") == {"tf_odom"}
+
+
+# ── piece 5: zones drawn on the map, set predock from here ───────────────────
+SQUARE = [[0, 0], [1.5, 0], [1.5, 1.2], [0, 1.2]]
+
+
+def test_polygon_checks():
+    assert jobs.polygon_problems(SQUARE) == []
+    assert jobs.polygon_problems([[0, 0], [1, 1]])                                 # too few corners
+    assert "crosses itself" in "; ".join(jobs.polygon_problems([[0, 0], [1, 1], [1, 0], [0, 1]]))     # bow tie
+    assert "too small" in "; ".join(jobs.polygon_problems([[0, 0], [0.1, 0], [0.1, 0.1]]))
+    assert jobs.polygon_problems([[0, 0], [float("nan"), 1], [1, 0]]) and jobs.polygon_problems("x")
+
+
+def test_zones_are_saved_on_the_loaded_map_and_never_into_the_zones_file(env, tmp_path):
+    port, bridge, ext, d = env
+    base = d / "apartment_zones.yaml"
+    base.write_text("# keep this comment\nzones:\n- name: kitchen\n  type: navigation_only\n  region_polygon: [[0, 0], [2, 0], [2, 2]]\n")
+    ext.zones_file = base
+    a = make_pgm_map(d, "a", 0)
+    bridge.map_source = {"source": "saved", "yaml": a}
+    body = {"name": "desk_area", "polygon": SQUARE, "type": "manipulation"}
+    assert call(port, "/api/zones/save", body)[0] == 401
+    code, raw = call(port, "/api/zones/save", body, token="s3cret")
+    assert code == 200 and "a@" in json.loads(raw)["detail"]
+    assert base.read_text().startswith("# keep this comment")                       # untouched, comment and all
+    zs = {z["name"]: z for z in json.loads(call(port, "/api/zones")[1])["zones"]}
+    assert zs["kitchen"]["source"] == "base" and zs["desk_area"]["map_status"] == "ok" and zs["desk_area"]["polygon"][2] == [1.5, 1.2]
+    assert call(port, "/api/zones/save", {**body, "name": "bad name"}, token="s3cret")[0] == 400
+    assert call(port, "/api/zones/save", {**body, "polygon": [[0, 0], [1, 1], [1, 0], [0, 1]]}, token="s3cret")[0] == 400
+    bridge.map_source = {"source": "saved", "yaml": make_pgm_map(d, "b", 100)}           # another map: the zone is flagged, not deleted
+    zs = {z["name"]: z for z in json.loads(call(port, "/api/zones")[1])["zones"]}
+    assert zs["desk_area"]["map_status"] == "mismatch"
+    bridge.map_source = {"source": None}
+    assert call(port, "/api/zones/save", body, token="s3cret")[0] == 409                  # unknown map: nothing is saved
+    assert call(port, "/api/zones/delete", {"name": "kitchen"}, token="s3cret")[0] == 404  # file zones are not deletable here
+    assert call(port, "/api/zones/delete", {"name": "desk_area"}, token="s3cret")[0] == 200
+
+
+def test_set_predock_button_runs_the_measure_only_mission(env):
+    port, bridge, ext, d = env
+    (d / "stations.yaml").write_text(yaml.safe_dump({"stations": [{"name": "t1", "region": "workroom"}]}))
+    bridge.map_source = {"source": "saved", "yaml": make_pgm_map(d, "a", 0)}
+    started = []
+    ext.mission.start = lambda cmd, cwd=None: started.append(cmd)
+    assert call(port, "/api/stations/set_predock", {"station": "t1"})[0] == 401
+    assert call(port, "/api/stations/set_predock", {"station": "ghost"}, token="s3cret")[0] == 404
+    assert call(port, "/api/stations/set_predock", {"station": "x;y"}, token="s3cret")[0] == 400
+    bridge.missing = [not_ready_item("estop_clear", ("drive", "nav", "mission"))]           # a latched e-stop does not matter: nothing moves
+    assert call(port, "/api/stations/set_predock", {"station": "t1"}, token="s3cret")[0] == 200
+    assert started[0][:5] == ["ros2", "run", "ob15_mission", "set_predock", "t1"]
+    bridge.missing = [not_ready_item("tf_odom", ("drive", "nav", "mission", "pose"))]       # a broken base frame still blocks it
+    assert call(port, "/api/stations/set_predock", {"station": "t1"}, token="s3cret")[0] == 409

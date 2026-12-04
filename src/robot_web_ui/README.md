@@ -185,3 +185,10 @@ workspace before starting it); otherwise the card reports that.
 latched e-stop does not block them. "AMCL: pose set" is true when an `/initialpose` was seen (from anyone) OR AMCL published an `/amcl_pose`
 after the panel first saw it (an `/initialpose` can be missed while the DDS match is still being made). The pose is forgotten only when
 AMCL has been absent from the graph for more than 5 s (graph lookups flicker under load).
+
+### Zones and predock poses on the map
+
+DRIVE > map: tick EDIT ZONE, click corners (3-64, no self-crossing, >= 0.1 m2), name it, SAVE ZONE. Zones are saved on the loaded map into
+`~/ob15_missions/zones.yaml` (an overlay; `apartment_zones.yaml` is never rewritten, comments and all). A zone drawn on another map is not drawn
+and is marked "(other map)". EDIT SELECTED loads one to adjust. Stations > SET PREDOCK FROM HERE runs `ros2 run ob15_mission set_predock STATION`
+(measure_only + rederive on the loaded map; needs only the odometry/TF readiness, not the e-stop, because nothing moves).

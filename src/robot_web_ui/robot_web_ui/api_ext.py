@@ -30,7 +30,8 @@ class Ext:
         self.teach = jobs.JobProcess("teach_station")
         self.stack = jobs.JobProcess("nav_stack")
         self.explore = jobs.JobProcess("explore")
-        self.zones_file: str | Path | None = None       # default: robot_zones/config/apartment_zones.yaml
+        self.zones_file: str | Path | None = None       # default: robot_zones/config/apartment_zones.yaml (read only)
+        self.zones_overlay = self.missions_dir / "zones.yaml"     # zones drawn in the panel
         self.maps_dir = Path(maps_dir or jobs.MAPS_DIR).expanduser()
         self.started = time.time()
         if hasattr(bridge, "profile_fn"):
@@ -138,6 +139,8 @@ class Ext:
             return _j(200, {"stations": stations, "current_map": cur,
                             "waypoints": [w["name"] for w in jobs.read_waypoints(self.missions_dir / "waypoints.yaml")],
                             "teach_job": self.teach.status(), "mission_job": self.mission.status()})
+        if path == "/api/zones":
+            return _j(200, self._zones())
         if path == "/api/tasks":
             mods = self._tasks()
             if mods is None:
@@ -145,7 +148,7 @@ class Ext:
             tasks, do_task = mods
             try:
                 return _j(200, tasks.registry(self.missions_dir / "stations.yaml", self.zones_file or tasks.ZONES_FILE,
-                                                    do_task._share_policies(), current_map=self.current_map_id()))
+                                                    do_task._share_policies(), current_map=self.current_map_id(), zones_overlay=self.zones_overlay))
             except Exception as exc:        # a broken yaml must show as an error, not a dead panel
                 return _j(500, {"error": f"{type(exc).__name__}: {exc}"})
         if path == "/api/explore":
@@ -240,6 +243,39 @@ class Ext:
         if path == "/api/waypoints/delete":
             ok = jobs.delete_waypoint(str(p.get("name", "")), self.missions_dir / "waypoints.yaml")
             return _j(200 if ok else 404, {"ok": ok})
+        if path == "/api/zones/save":
+            cur = self.current_map_id()
+            if not cur:
+                return _j(409, {"error": "cannot tell which map is loaded: a zone is only meaningful on its map"})
+            try:
+                jobs.save_zone(str(p.get("name", "")).strip(), p.get("polygon"), str(p.get("type") or "manipulation"), cur, self.zones_overlay)
+            except (ValueError, OSError) as exc:
+                return _j(400, {"error": str(exc)})
+            return _j(200, {"ok": True, "detail": f"saved zone {p.get('name')} on map {cur}"})
+        if path == "/api/zones/delete":
+            ok = jobs.delete_zone(str(p.get("name", "")), self.zones_overlay)
+            return _j(200 if ok else 404, {"ok": ok, "detail": "" if ok else "only zones drawn in the panel can be deleted here"})
+        if path == "/api/stations/set_predock":
+            if not b.available:
+                return _j(503, {"error": b.error})
+            if self.mission.running() or self.teach.running() or self.explore.running() or b._drive_active:
+                return _j(409, {"error": "something else is running or moving the robot"})
+            blocked = self.gate("pose")
+            if blocked:
+                return blocked
+            name = str(p.get("station", "")).strip()
+            if not jobs.NAME_RE.match(name):
+                return _j(400, {"error": "bad station name"})
+            if not any(s["name"] == name for s in jobs.read_stations(self.missions_dir / "stations.yaml")):
+                return _j(404, {"error": f"unknown station {name!r}"})
+            if self.current_map_id() in (None,):
+                return _j(409, {"error": "cannot tell which map is loaded: the predock would not be tagged"})
+            cmd = ["ros2", "run", "ob15_mission", "set_predock", name, "--stations-file", str(self.missions_dir / "stations.yaml")]
+            try:
+                self.mission.start(cmd)
+            except (RuntimeError, OSError) as exc:
+                return _j(400, {"error": str(exc)})
+            return _j(200, {"ok": True, "cmd": " ".join(cmd)})
         if path == "/api/task/plan":
             plan, err = self._plan(p)
             return _j(200, plan.to_dict()) if plan else _j(503, {"error": err})
@@ -370,6 +406,33 @@ class Ext:
         return None
 
     # ── do_task: zone -> station -> policy ───────────────────────────────
+    def _zones(self) -> dict:
+        """Zones for the map: the zones file (read only) + the panel's overlay, each with its polygon, map id and whether that is the loaded map."""
+        import yaml
+        cur = self.current_map_id()
+        try:
+            base = yaml.safe_load(Path(self.zones_file or self._default_zones_file()).expanduser().read_text()) or {}
+        except (OSError, yaml.YAMLError, TypeError):
+            base = {}
+        over = {str(z["name"]): z for z in jobs.read_overlay_zones(self.zones_overlay)}
+        out = []
+        for z in (base.get("zones") or []):
+            if isinstance(z, dict) and z.get("name") and str(z["name"]) not in over and z.get("region_polygon"):
+                out.append({"name": str(z["name"]), "type": z.get("type", ""), "polygon": z["region_polygon"], "map_id": "", "source": "base"})
+        for z in over.values():
+            out.append({"name": str(z["name"]), "type": z.get("type", ""), "polygon": z.get("region_polygon") or [], "map_id": str(z.get("map_id") or ""), "source": "overlay"})
+        stations = {}
+        for s in jobs.read_stations(self.missions_dir / "stations.yaml"):
+            stations.setdefault(s.get("region") or "", []).append(s["name"])
+        for z in out:
+            z["map_status"] = jobs.check_map(z["map_id"], cur)[0] if z["map_id"] else "untagged"
+            z["stations"] = stations.get(z["name"], [])
+        return {"zones": out, "current_map": cur}
+
+    def _default_zones_file(self):
+        mods = self._tasks()
+        return mods[0].ZONES_FILE if mods else "~/ros2_ws/src/robot_zones/config/apartment_zones.yaml"
+
     def _tasks(self):
         """ob15_mission's pure planner (importable once the workspace is sourced), or None."""
         try:
@@ -390,7 +453,7 @@ class Ext:
                 task_text=str(p["task"]) if p.get("task") else None, duration_s=float(dur) if dur not in (None, "") else None,
                 return_to=str(p.get("return_to") or "") or None, relocalize=bool(p.get("relocalize", True)), undock=bool(p.get("undock", True)),
                 stations_file=self.missions_dir / "stations.yaml", zones_file=self.zones_file or tasks.ZONES_FILE,
-                policies_file=do_task._share_policies())
+                zones_overlay=self.zones_overlay, policies_file=do_task._share_policies())
         except (ValueError, TypeError) as exc:
             return None, str(exc)
         return plan, ""

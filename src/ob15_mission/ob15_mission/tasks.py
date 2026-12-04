@@ -51,8 +51,17 @@ def _yaml(path: str | Path) -> dict[str, Any]:
     return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 
 
-def load_zones(path: str | Path = ZONES_FILE) -> dict[str, dict[str, Any]]:
-    return {str(z["name"]): dict(z) for z in (_yaml(path).get("zones") or []) if isinstance(z, Mapping) and z.get("name")}
+ZONES_OVERLAY = os.path.expanduser("~/ob15_missions/zones.yaml")     # zones drawn in the web panel: same format, tagged with a map id
+
+
+def load_zones(path: str | Path = ZONES_FILE, overlay: str | Path | None = ZONES_OVERLAY) -> dict[str, dict[str, Any]]:
+    """The zones file plus the panel's overlay (an overlay zone replaces a zone of the same name; the commented base file is never written)."""
+    out = {str(z["name"]): dict(z) for z in (_yaml(path).get("zones") or []) if isinstance(z, Mapping) and z.get("name")}
+    if overlay:
+        for z in _yaml(overlay).get("zones") or []:
+            if isinstance(z, Mapping) and z.get("name"):
+                out[str(z["name"])] = {**dict(z), "source": "overlay"}
+    return out
 
 
 def zone_names(zones: Mapping[str, Any], stations: Mapping[str, Any]) -> list[str]:
@@ -142,7 +151,7 @@ def _predock_pose(entry: Mapping[str, Any]) -> tuple[float, float, float] | None
 def plan_task(zone: str, *, station: str | None = None, policy: str | None = None, task_text: str | None = None,
               duration_s: float | None = None, return_to: str | None = None, relocalize: bool = True, undock: bool = True,
               stations_file: str | Path = STATIONS_FILE, zones_file: str | Path = ZONES_FILE, policies_file: str | Path | None = None,
-              profiles: Mapping[str, Any] | None = None) -> TaskPlan:
+              profiles: Mapping[str, Any] | None = None, zones_overlay: str | Path | None = ZONES_OVERLAY) -> TaskPlan:
     """Resolve ZONE to a station and a policy and build the mission graph. Never raises for a bad task: see TaskPlan.reasons."""
     plan = TaskPlan(zone=zone)
     stations = {}
@@ -151,7 +160,7 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
     except (StationError, OSError, ValueError, yaml.YAMLError) as exc:
         plan.reasons.append(f"cannot read {stations_file}: {exc}")
         return plan
-    zones = load_zones(zones_file)
+    zones = load_zones(zones_file, zones_overlay)
     known = zone_names(zones, stations)
     if zone not in known:
         plan.reasons.append(f"unknown zone {zone!r}; known: {', '.join(known) or '(none)'}")
@@ -252,10 +261,10 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
 
 
 def registry(stations_file: str | Path = STATIONS_FILE, zones_file: str | Path = ZONES_FILE, policies_file: str | Path | None = None,
-             current_map: str | None = None) -> dict[str, Any]:
+             current_map: str | None = None, zones_overlay: str | Path | None = ZONES_OVERLAY) -> dict[str, Any]:
     """Everything the panel / `do_task --list` shows: zones with their stations, and per station whether it can run."""
     stations = load_stations(stations_file)
-    zones = load_zones(zones_file)
+    zones = load_zones(zones_file, zones_overlay)
     prof = None
     if policies_file:
         try:

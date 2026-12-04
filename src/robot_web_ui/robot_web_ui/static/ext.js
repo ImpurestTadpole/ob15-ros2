@@ -44,7 +44,12 @@
          <button class="xbtn" id="initBtn" disabled>SET AS INITIAL POSE</button>
          <button class="xbtn go" id="relocBtn">AUTO-LOCALIZE (match scan to map)</button>
          <input type="text" id="wpName" placeholder="waypoint name"><button class="xbtn" id="saveWp">SAVE HERE AS WAYPOINT</button></div>
-       <div class="xrow"><select id="wpSel"></select><button class="xbtn go" id="gotoWp">GO TO WAYPOINT</button><button class="xbtn" id="delWp">DELETE</button></div></div></div>`;
+       <div class="xrow"><select id="wpSel"></select><button class="xbtn go" id="gotoWp">GO TO WAYPOINT</button><button class="xbtn" id="delWp">DELETE</button></div>
+       <div class="xrow" id="zoneRow"><label><input type="checkbox" id="zEdit"> EDIT ZONE (map clicks add corners)</label><input type="text" id="zName" placeholder="zone name">
+         <select id="zType"><option>manipulation</option><option>navigation_only</option><option>passage</option><option>charging</option></select>
+         <button class="xbtn" id="zUndo">UNDO CORNER</button><button class="xbtn" id="zClear">CLEAR</button><button class="xbtn go" id="zSave">SAVE ZONE</button>
+         <select id="zSel"></select><button class="xbtn" id="zLoad">EDIT SELECTED</button><button class="xbtn" id="zDel">DELETE SELECTED</button></div>
+       <div class="muted" id="zInfo">zones are saved on the loaded map (an overlay file; apartment_zones.yaml is never rewritten)</div></div></div>`;
     const keyMap = { fwd: () => [drv.speed, 0, 0], back: () => [-Math.min(drv.speed, 0.08), 0, 0], left: () => [0, 0, drv.turn], right: () => [0, 0, -drv.turn],
                      strafeL: () => [0, drv.speed, 0], strafeR: () => [0, -drv.speed, 0] };
     $$("#pad button").forEach(b => {
@@ -73,7 +78,9 @@
     const cv = $("#map");
     const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
     const scale = () => { const m = ST.state && ST.state.map; if (!m) return null; return Math.min(cv.width / m.width, cv.height / m.height); };
-    cv.onpointerdown = e => { const s = scale(); if (!s) return; ST.dragging = { a: pos(e), b: pos(e) }; cv.setPointerCapture(e.pointerId); };
+    cv.onpointerdown = e => { const s = scale(); if (!s) return;
+      if ($("#zEdit").checked) { const m = ST.state.map, p = pos(e); ST.zdraft = (ST.zdraft || []).concat([pxToWorld(m, p[0] / s, p[1] / s).map(v => Math.round(v * 1000) / 1000)]); $("#zInfo").textContent = `${ST.zdraft.length} corner(s)`; return; }
+      ST.dragging = { a: pos(e), b: pos(e) }; cv.setPointerCapture(e.pointerId); };
     cv.onpointermove = e => { if (ST.dragging) ST.dragging.b = pos(e); };
     cv.onpointerup = e => {
       const d = ST.dragging; ST.dragging = null; const s = scale(); if (!d || !s) return; const m = ST.state.map;
@@ -98,11 +105,24 @@
         toast(r.trusted ? "localized" : "ambiguous: not published", !r.trusted);
       } catch (e) { $("#navinfo").textContent = e.message; toast(e.message, true); } finally { $("#relocBtn").disabled = false; }
     };
+    $("#zUndo").onclick = () => { ST.zdraft = (ST.zdraft || []).slice(0, -1); };
+    $("#zClear").onclick = () => { ST.zdraft = []; };
+    $("#zSave").onclick = async () => { const n = $("#zName").value.trim(); if (!n) return toast("name the zone", true);
+      if (!(await confirmModal(`Save zone ${n} (${(ST.zdraft || []).length} corners) on the loaded map?`, "SAVE ZONE"))) return;
+      try { const r = await post("/api/zones/save", { name: n, polygon: ST.zdraft || [], type: $("#zType").value }); $("#zInfo").textContent = r.detail; ST.zdraft = []; loadZones(); }
+      catch (e) { toast(e.message, true); $("#zInfo").textContent = e.message; } };
+    $("#zLoad").onclick = () => { const z = (ST.zones || []).find(q => q.name === $("#zSel").value); if (!z) return; ST.zdraft = z.polygon.map(p => p.slice()); $("#zName").value = z.name; $("#zType").value = z.type || "manipulation"; $("#zEdit").checked = true; };
+    $("#zDel").onclick = async () => { const n = $("#zSel").value; if (!n || !(await confirmModal(`Delete zone ${n}?`, "DELETE"))) return;
+      try { await post("/api/zones/delete", { name: n }); loadZones(); } catch (e) { toast(e.message, true); } };
     $("#saveWp").onclick = async () => { try { await post("/api/waypoints/save", { name: $("#wpName").value.trim() }); toast("waypoint saved"); loadWps(); } catch (e) { toast(e.message, true); } };
     $("#gotoWp").onclick = async () => { const n = $("#wpSel").value; if (!n || !(await confirmModal(`Navigate to waypoint ${n}?`, "GO"))) return;
       try { await post("/api/goto", { waypoint: n }); toast("goal sent"); } catch (e) { toast(e.message, true); } };
     $("#delWp").onclick = async () => { const n = $("#wpSel").value; if (!n || !(await confirmModal(`Delete waypoint ${n}?`, "DELETE"))) return;
       try { await post("/api/waypoints/delete", { name: n }); loadWps(); } catch (e) { toast(e.message, true); } };
+  }
+  async function loadZones() {
+    try { const r = await api("/api/zones"); ST.zones = r.zones; } catch (e) { return; }
+    const sel = $("#zSel"); if (sel) sel.innerHTML = ST.zones.map(z => `<option value="${esc(z.name)}">${esc(z.name)}${z.source === "base" ? " (file)" : z.map_status === "mismatch" ? " (other map)" : ""}</option>`).join("");
   }
   async function loadWps() {
     try { ST.wps = (await api("/api/waypoints")).waypoints; } catch (e) { return; }
@@ -123,6 +143,11 @@
     const arrow = (x, y, yaw, col, r) => { const [a, b] = P(x, y); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(a, b, r, 0, 7); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(a + Math.cos(yaw) * r * 2, b - Math.sin(yaw) * r * 2); ctx.stroke(); };
     if (s.pose) arrow(s.pose.x, s.pose.y, s.pose.yaw, "#131313", 7);
+    (ST.zones || []).filter(z => z.map_status !== "mismatch" && z.polygon.length > 2).forEach(z => { ctx.beginPath(); z.polygon.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); }); ctx.closePath();
+      ctx.fillStyle = z.type === "manipulation" ? "rgba(255,91,23,.14)" : "rgba(60,90,200,.10)"; ctx.fill(); ctx.strokeStyle = z.type === "manipulation" ? "#ff5b17" : "#3c5ac8"; ctx.lineWidth = 1.5; ctx.stroke();
+      const [a, b] = P(z.polygon[0][0], z.polygon[0][1]); ctx.fillStyle = "#131313"; ctx.font = "11px monospace"; ctx.fillText(z.name, a + 4, b - 4); });
+    if (ST.zdraft && ST.zdraft.length) { ctx.strokeStyle = "#e8341a"; ctx.fillStyle = "#e8341a"; ctx.lineWidth = 2; ctx.beginPath(); ST.zdraft.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); });
+      if (ST.zdraft.length > 2) ctx.closePath(); ctx.stroke(); ST.zdraft.forEach(([x, y]) => { const [a, b] = P(x, y); ctx.fillRect(a - 3, b - 3, 6, 6); }); }
     if (ST.pending) arrow(ST.pending.x, ST.pending.y, ST.pending.yaw, "#ff5b17", 6);
     if (s.goal) arrow(s.goal.x, s.goal.y, s.goal.yaw, "#2fae53", 6);
     if (ST.dragging) { ctx.strokeStyle = "#ff5b17"; ctx.beginPath(); ctx.moveTo(...ST.dragging.a); ctx.lineTo(...ST.dragging.b); ctx.stroke(); }
@@ -198,7 +223,10 @@
         if (!(await confirmModal(`Run mission "${mm.name}"? The robot will move on its own; stay at the e-stop.`, "RUN"))) return;
         try { await post("/api/mission/run", { file: mm.file }); toast("mission started"); } catch (e) { toast(e.message, true); } });
       $("#mlog").textContent = (m.job.running ? `[running] ${m.job.cmd}\n` : (m.job.exit_code != null ? `[exited ${m.job.exit_code}]\n` : "")) + m.job.log.slice(-40).join("\n");
-      $("#slist").innerHTML = s.stations.length ? `<table class="xtable"><tr><th>name</th><th>signature</th><th>predock</th><th>predock pose</th><th>profile</th></tr>${s.stations.map(x => `<tr><td>${esc(x.name)}</td><td>${x.has_signature ? '<span class="badge ok">taught</span>' : '<span class="badge bad">missing</span>'}</td><td>${x.has_predock_signature ? '<span class="badge ok">taught</span>' : '-'}</td><td>${{ok: '<span class="badge ok">this map</span>', mismatch: '<span class="badge bad">other map</span>', unknown: '<span class="badge">?</span>', untagged: '<span class="badge">untagged</span>', none: '-'}[x.predock_map_status] || '-'}</td><td>${esc(x.policy_profile)}</td></tr>`).join("")}</table>` : "no stations taught yet";
+      $("#slist").innerHTML = s.stations.length ? `<table class="xtable"><tr><th>name</th><th>signature</th><th>predock</th><th>predock pose</th><th>profile</th><th></th></tr>${s.stations.map(x => `<tr><td>${esc(x.name)}</td><td>${x.has_signature ? '<span class="badge ok">taught</span>' : '<span class="badge bad">missing</span>'}</td><td>${x.has_predock_signature ? '<span class="badge ok">taught</span>' : '-'}</td><td>${{ok: '<span class="badge ok">this map</span>', mismatch: '<span class="badge bad">other map</span>', unknown: '<span class="badge">?</span>', untagged: '<span class="badge">untagged</span>', none: '-'}[x.predock_map_status] || '-'}</td><td>${esc(x.policy_profile)}</td><td><button class="xbtn" data-setpre="${esc(x.name)}">SET PREDOCK FROM HERE</button></td></tr>`).join("")}</table>` : "no stations taught yet";
+      $$("[data-setpre]").forEach(b => b.onclick = async () => { const n = b.dataset.setpre;
+        if (!(await confirmModal(`Measure station ${n} from where the robot stands now and re-derive its predock pose on the loaded map? The robot does not move; arms stowed, table in view, AMCL sure of its pose.`, "SET PREDOCK"))) return;
+        try { await post("/api/stations/set_predock", { station: n }); toast("measuring… see the mission log"); } catch (e) { toast(e.message, true); } });
       const sel = $("#sSel"), cur = sel.value; sel.innerHTML = s.stations.map(x => `<option>${esc(x.name)}</option>`).join(""); if (cur) sel.value = cur;
       const wsel = $("#sWp"), wc = wsel.value; wsel.innerHTML = `<option value="">(no nav: already at the predock)</option>` + s.waypoints.map(n => `<option>${esc(n)}</option>`).join(""); wsel.value = wc;
       if (!ST.tasks || !ST.tasksT || Date.now() - ST.tasksT > 15000) { try { ST.tasks = await api("/api/tasks"); ST.tasksT = Date.now();
@@ -322,6 +350,6 @@
     busy = false;
   }
   document.addEventListener("click", e => { if (e.target.closest(".tab") && !active("drive")) stopDrive(); });
-  buildDrive(); buildMissions(); buildBody(); buildSystem(); addTokenCard(); loadWps();
+  buildDrive(); buildMissions(); buildBody(); buildSystem(); addTokenCard(); loadWps(); loadZones();
   setInterval(poll, 700);
 })();

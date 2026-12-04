@@ -256,3 +256,71 @@ def test_run_station_retries_once_then_reports_every_attempt():
     f = Fake([Outcome(False, "localization", "a", {})])
     MissionNode.run_station(f, {"params": {}}, lambda p: None)
     assert f.calls == 1                                                                                          # default: no retry
+
+
+# ── piece 5: panel-drawn zones and "set predock from here" ───────────────────
+def test_overlay_zones_replace_base_zones_and_reach_the_planner(files, tmp_path):
+    from ob15_mission.tasks import load_zones
+    overlay = tmp_path / "overlay.yaml"
+    overlay.write_text(yaml.safe_dump({"zones": [{"name": "office", "type": "manipulation", "region_polygon": [[0, 0], [1, 0], [1, 1]], "map_id": "wr@abc"},
+                                                  {"name": "garage", "region_polygon": [[0, 0], [2, 0], [2, 2]], "stations": ["tbl"]}]}))
+    z = load_zones(files["zones_file"], overlay)
+    assert z["office"]["source"] == "overlay" and z["office"]["map_id"] == "wr@abc" and "hall" in z and z["garage"]["stations"] == ["tbl"]
+    assert plan_task("garage", zones_overlay=overlay, **files).station == "tbl"                    # an overlay zone can own a station
+    assert "garage" not in [q["name"] for q in registry(files["stations_file"], files["zones_file"], None, zones_overlay=None)["zones"]]
+
+
+def test_set_predock_writes_the_measured_pose_tagged_with_the_map(tmp_path):
+    pytest.importorskip("rclpy")
+    import math
+    from ob15_mission.landmarks import predock_from_measure
+    from ob15_mission.mission_node import MissionNode
+    from ob15_mission.station import resolve_station
+    stations = tmp_path / "stations.yaml"
+    stations.write_text(yaml.safe_dump({"stations": [{"name": "tbl", "region": "workroom", "predock_offset": {"x": -0.7, "y": 0.0, "yaw_deg": 0.0},
+                                                      "predock": {"x": 9.0, "y": 9.0, "yaw_deg": 0.0, "map_id": "live", "waypoint": "tbl_predock"}}]}))
+    wps = tmp_path / "waypoints.yaml"
+
+    class Fake:
+        cfg = {"stations_file": str(stations), "waypoints_file": str(wps)}
+        _amcl_cov = [0.0] * 36
+        here = (0.236, 0.258, math.radians(-95.0))
+        mid = "workroom_v2@dbe6f5cae870"
+
+        def robot_pose(self, frame="map"):
+            return self.here
+
+        def _current_map_id(self):
+            return self.mid
+
+    f = Fake()
+    f._amcl_cov[0] = f._amcl_cov[7] = 0.01 ** 2
+    f._amcl_cov[35] = math.radians(1.0) ** 2
+    rel = (-0.678, -0.157, math.radians(9.1))                             # the robot's own measure_only on 2026-12-04
+    st = resolve_station("tbl", stations)
+    out = MissionNode._set_predock(f, st, rel, 5, 5, {})
+    assert out.ok and out.reason == "predock_set" and out.data["previous_predock"]["map_id"] == "live"
+    _t, want = predock_from_measure(f.here, rel, (-0.7, 0.0, 0.0))
+    got = resolve_station("tbl", stations).predock
+    assert abs(got["x"] - want[0]) < 1e-3 and abs(got["y"] - want[1]) < 1e-3 and got["map_id"] == f.mid and got["waypoint"] == "tbl_predock"
+    assert yaml.safe_load(wps.read_text())["waypoints"][0]["map_id"] == f.mid                     # the predock waypoint follows
+    # an unsure AMCL pose must not be written into the file
+    f._amcl_cov[0] = 1.0
+    stations_before = stations.read_text()
+    bad = MissionNode._set_predock(f, st, rel, 5, 5, {})
+    assert not bad.ok and bad.reason == "localization_poor" and stations.read_text() == stations_before
+    f._amcl_cov[0] = 0.0001
+    f.mid = None
+    assert MissionNode._set_predock(f, st, rel, 5, 5, {}).reason == "no_map"
+
+
+def test_set_predock_graph_and_refusal(files, capsys):
+    from ob15_mission import set_predock
+    g = set_predock.build_graph("tbl")
+    load_graph(g)
+    assert g["subtasks"][0]["params"] == {"station": "tbl", "measure_only": True, "set_predock": True}
+    with pytest.raises(SystemExit) as e:
+        set_predock.main(["ghost", "--stations-file", str(files["stations_file"]), "--dry-run"])
+    assert "unknown station" in str(e.value)
+    set_predock.main(["tbl", "--stations-file", str(files["stations_file"]), "--dry-run"])
+    assert "set_predock" in capsys.readouterr().out

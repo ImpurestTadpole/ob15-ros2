@@ -325,6 +325,82 @@ def stack_cmd(mode: str, map_path: str = "", maps: list[dict] | None = None, imu
     raise ValueError("mode must be slam or localize")
 
 
+# ── zones drawn in the panel (an overlay file: the commented apartment_zones.yaml is never rewritten) ──
+ZONES_OVERLAY = MISSIONS_DIR / "zones.yaml"
+
+
+def polygon_problems(poly) -> list[str]:
+    """Reasons a zone polygon (list of [x, y] map metres) is not usable: < 3 points, not finite, self-crossing, tiny."""
+    import math
+    out: list[str] = []
+    try:
+        pts = [(float(p[0]), float(p[1])) for p in poly]
+    except (TypeError, ValueError, IndexError):
+        return ["polygon must be a list of [x, y] numbers"]
+    if len(pts) < 3 or len(pts) > 64:
+        return ["a zone needs 3 to 64 corner points"]
+    if not all(math.isfinite(v) for p in pts for v in p):
+        return ["polygon points must be finite"]
+    area = abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))) / 2
+    if area < 0.1:
+        out.append(f"the zone is only {area:.2f} m2: too small (min 0.1 m2)")
+
+    def ccw(a, b, c):
+        return (c[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - a[0])
+    n = len(pts)
+    for i in range(n):
+        for j in range(i + 1, n):
+            if j == i + 1 or (i == 0 and j == n - 1):
+                continue
+            a, b, c, d = pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n]
+            if ccw(a, b, c) * ccw(a, b, d) < 0 and ccw(c, d, a) * ccw(c, d, b) < 0:
+                out.append("the polygon crosses itself")
+                return out
+    return out
+
+
+def read_overlay_zones(path: Path | None = None) -> list[dict]:
+    p = Path(path or ZONES_OVERLAY).expanduser()
+    try:
+        data = yaml.safe_load(p.read_text()) or {} if p.exists() else {}
+    except (OSError, yaml.YAMLError):
+        return []
+    return [z for z in data.get("zones") or [] if isinstance(z, dict) and z.get("name")]
+
+
+def save_zone(name: str, polygon, ztype: str, map_id: str, path: Path | None = None) -> None:
+    import tempfile
+    if not NAME_RE.match(name):
+        raise ValueError("zone names are letters, digits, _ and - (starting with a letter)")
+    bad = polygon_problems(polygon)
+    if bad:
+        raise ValueError("; ".join(bad))
+    if ztype not in ("manipulation", "navigation_only", "passage", "charging"):
+        raise ValueError("type must be manipulation, navigation_only, passage or charging")
+    p = Path(path or ZONES_OVERLAY).expanduser()
+    zones = [z for z in read_overlay_zones(p) if str(z.get("name")) != name]
+    zones.append({"name": name, "type": ztype, "region_polygon": [[round(float(x), 3), round(float(y), 3)] for x, y in polygon], "map_id": map_id})
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
+    with os.fdopen(fd, "w") as fh:
+        yaml.safe_dump({"zones": zones}, fh, sort_keys=False)
+    os.replace(tmp, p)
+
+
+def delete_zone(name: str, path: Path | None = None) -> bool:
+    import tempfile
+    p = Path(path or ZONES_OVERLAY).expanduser()
+    zones = read_overlay_zones(p)
+    kept = [z for z in zones if str(z.get("name")) != name]
+    if len(kept) == len(zones):
+        return False
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
+    with os.fdopen(fd, "w") as fh:
+        yaml.safe_dump({"zones": kept}, fh, sort_keys=False)
+    os.replace(tmp, p)
+    return True
+
+
 # ── exploring and saving maps ─────────────────────────────────────────────────
 MAPS_DIR = Path("~/maps").expanduser()
 

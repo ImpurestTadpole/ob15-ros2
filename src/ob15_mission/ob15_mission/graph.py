@@ -8,7 +8,8 @@ Format follows ohho-omnibot's ``ohho.taskgraph/v1`` (subtasks with ``id``, ``dep
   wait    params: {"seconds": ..}
   dock    params: {"gap_m": .., "speed": .., "max_travel_m": .., "measure_only": false}
   undock  params: {"distance_m": .., "speed": ..}
-  station params: {"station": "<name in stations.yaml>", "measure_only": false, "undock_on_fail": true, "retries": 0}
+  station params: {"station": "<name in stations.yaml>", "measure_only": false, "set_predock": false, "undock_on_fail": true, "retries": 0}
+          (measure_only + set_predock: also write the station's predock pose on the loaded map from the measurement and AMCL's pose)
           (retries: after a failure whose retreat confirmed, run the dock again from where the retreat left the robot; not after a
           stop rule or an e-stop reason)
           tagless table docking from the predock pose by shape matching (see station.py); the robot must

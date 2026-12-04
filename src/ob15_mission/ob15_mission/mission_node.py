@@ -1022,7 +1022,7 @@ class MissionNode(Node):
             return Outcome(False, "no_sensor", "no depth cloud / lidar scan received", data)
 
         if prm.get("measure_only"):
-            return self._station_measure(loc, st, scfg, data)
+            return self._station_measure(loc, st, scfg, data, prm)
 
         # the very first fix (robot just stopped by Nav2, maybe 0.35 m short / 25 deg off its predock pose) uses the wide capture
         work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3],
@@ -1128,8 +1128,10 @@ class MissionNode(Node):
                 data["retreat"] = {"ok": False, "reason": "exception", "message": repr(exc)}
         return Outcome(False, action.reason, action.message, data)
 
-    def _station_measure(self, loc: StationLocalizer, st, scfg: StationConfig, data: dict) -> Outcome:
-        """measure_only: localise a few times without moving and report the pose error to the taught target."""
+    def _station_measure(self, loc: StationLocalizer, st, scfg: StationConfig, data: dict, prm: Mapping[str, Any] | None = None) -> Outcome:
+        """measure_only: localise a few times without moving and report the pose error to the taught target.
+        With params.set_predock the measurement is also used to re-derive the station's predock pose on the loaded map
+        (target = AMCL pose o inverse(measure); predock = target o predock_offset), tagged with the map id."""
         fixes = []
         t_end = time.monotonic() + 8.0
         last = None
@@ -1164,8 +1166,33 @@ class MissionNode(Node):
         th = [f.pose[2] for f in good]
         pose = (float(np.median(xs)), float(np.median(ys)), float(np.median(th)))
         data["pose_in_target_frame"] = pose
+        if (prm or {}).get("set_predock"):
+            return self._set_predock(st, pose, len(good), len(fixes), data)
         return Outcome(True, "measured", f"robot is ({pose[0]*1000:+.0f}, {pose[1]*1000:+.0f}) mm, "
                        f"{math.degrees(pose[2]):+.1f} deg from the taught pose ({len(good)}/{len(fixes)} fixes reliable)", data)
+
+    def _set_predock(self, st, rel, n_good: int, n_fix: int, data: dict) -> Outcome:
+        """Write the predock pose derived from this measurement (see _station_measure). Refuses unless the map pose is trustworthy."""
+        from ob15_mission.landmarks import rederive_predock
+        from ob15_mission.mapid import LIVE
+        from ob15_mission.tasks import amcl_is_poor
+        poor, why = amcl_is_poor(self._amcl_cov)
+        if poor and self._current_map_id() != LIVE:
+            return Outcome(False, "localization_poor", f"cannot set the predock from the map pose: {why} (AUTO-LOCALIZE first)", data)
+        here = self.robot_pose("map")
+        mid = self._current_map_id()
+        if here is None or not mid:
+            return Outcome(False, "no_map", "need a map->base_link pose and an identifiable map to tag the predock with", data)
+        old = dict(st.predock)
+        try:
+            out = rederive_predock(self.cfg["stations_file"], st.name, here, rel, mid, self.cfg["waypoints_file"])
+        except (OSError, ValueError) as exc:
+            return Outcome(False, "write_failed", f"could not write the station file: {exc}", data)
+        p = out["predock"]
+        data.update({"predock": {"x": round(p[0], 3), "y": round(p[1], 3), "yaw_deg": round(math.degrees(p[2]), 1), "map_id": mid},
+                     "previous_predock": {k: old.get(k) for k in ("x", "y", "yaw_deg", "map_id")}})
+        return Outcome(True, "predock_set", f"{st.name}: predock ({p[0]:+.3f}, {p[1]:+.3f}, {math.degrees(p[2]):+.1f} deg) on {mid} "
+                       f"from {n_good}/{n_fix} reliable fixes (the robot is {rel[0]*1000:+.0f}, {rel[1]*1000:+.0f} mm, {math.degrees(rel[2]):+.1f} deg from the target)", data)
 
     def run_preflight(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         """Refuse before any motion. See tasks.preflight_problems for the rules; every problem found is listed."""

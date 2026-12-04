@@ -31,6 +31,7 @@ setup(
             "tag_map = ob15_mission.tag_map:main",
             "rederive_predock = ob15_mission.rederive_predock:main",
             "do_task = ob15_mission.do_task:main",
+            "set_predock = ob15_mission.set_predock:main",
         ],
     },
 )

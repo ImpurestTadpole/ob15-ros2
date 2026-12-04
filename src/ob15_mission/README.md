@@ -237,3 +237,12 @@ Graph: `preflight -> relocalize -> go-predock (nav2) -> dock (station) -> policy
 * The dock step carries `retries: 1`: after a failure whose retreat confirmed (or that never moved), the dock runs once more from where the
   retreat left the robot, with fresh fixes. Never after a stop rule (lidar/camera: something is in the way), an e-stop reason (travel cap,
   overshoot) or a retreat that did not confirm. The failed attempts are listed in the step's `attempts`.
+
+### Zones drawn in the panel, and "set predock from here"
+
+* `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the
+  map id it was drawn on); an overlay zone replaces a file zone of the same name, and may list `stations: [..]`.
+* `ros2 run ob15_mission set_predock STATION`: stand the robot where the table is in view (arms stowed, AMCL sure of its pose: AUTO-LOCALIZE first).
+  It runs the station's `measure_only`, derives target = AMCL pose o inverse(measure) and predock = target o predock_offset, and writes the predock
+  (and the predock waypoint, if the station names one) tagged with the loaded map's id. It moves nothing, and writes nothing if AMCL is unsure,
+  the map is unknown or the measurement is not reliable (3 of the fixes must be). The panel button runs exactly this.
