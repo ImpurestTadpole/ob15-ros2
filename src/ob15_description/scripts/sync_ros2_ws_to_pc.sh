@@ -3,11 +3,11 @@
 #
 # Usage:
 #   ./sync_ros2_ws_to_pc.sh
-#   PC1_HOST=owen@192.168.0.201 ./sync_ros2_ws_to_pc.sh
+#   PC1_HOST=<user>@<pc1-host> ./sync_ros2_ws_to_pc.sh
 #
 set -eo pipefail
 
-PC1_HOST="${PC1_HOST:-owen@192.168.0.201}"
+PC1_HOST="${PC1_HOST:?set PC1_HOST=<user>@<pc1-host>}"
 REMOTE_DIR="${REMOTE_DIR:-~/ros2_ws/src/}"
 
 echo "Syncing ${HOME}/ros2_ws/src/ -> ${PC1_HOST}:${REMOTE_DIR}"

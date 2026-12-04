@@ -133,7 +133,8 @@ def test_resolve_nav_goal():
 
 
 # ── profiles ──────────────────────────────────────────────────────────────────
-def test_shipped_profiles_build():
+def test_shipped_profiles_build(monkeypatch):
+    monkeypatch.setenv("OB15_POLICY_HOST", "policy.example")
     data = load_profiles(PKG / "config/policies.yaml")
     for name in data["profiles"]:
         run = build_run(data, {"profile": name})
@@ -143,6 +144,20 @@ def test_shipped_profiles_build():
     assert "--interactive=false" in script and "--duration=45" in script and "'--task=do x'" in script
     assert "--robot.type=ob15_arms" in script and "--return_to_initial_position=true" in script
     assert "unset PYTHONPATH" in script and "cam_check.py tune" in script
+    assert "--inference.endpoint=tcp/policy.example:7447" in script and "${" not in script
+
+
+def test_policy_host_comes_from_the_environment_and_is_never_empty(monkeypatch):
+    from ob15_mission.profiles import expand_env
+    data = load_profiles(PKG / "config/policies.yaml")
+    monkeypatch.delenv("OB15_POLICY_HOST", raising=False)
+    with pytest.raises(ProfileError, match="OB15_POLICY_HOST is not set"):
+        build_run(data, {"profile": "blockpass_pi05"})
+    monkeypatch.setenv("OB15_POLICY_HOST", "")
+    with pytest.raises(ProfileError, match="OB15_POLICY_HOST is not set"):
+        build_run(data, {"profile": "blockpass_pi05"})
+    assert expand_env("tcp/${H}:1", {"H": "h"}) == "tcp/h:1" and expand_env("no refs $H {H}", {}) == "no refs $H {H}"
+    assert "10.0." not in (PKG / "config/policies.yaml").read_text()
 
 
 def test_profile_errors():

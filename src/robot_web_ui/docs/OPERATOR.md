@@ -3,7 +3,7 @@
 Short and practical. Written against the code as committed on the Jetson (2026-12-05, `fa5980d`).
 Things marked **(ask the maintainer)** are facts nobody has written down yet.
 
-Panel: `http://10.0.0.79:8080` (the robot's current LAN IP, it may change: `hostname -I` on the robot).
+Panel: `http://<jetson-ip>:8080` (the robot's current LAN IP, it may change: `hostname -I` on the robot).
 Everything that moves something needs the **token**: `~/.config/robot_web_ui/token`, also printed when the panel starts. Paste it in SETUP > ACCESS TOKEN. Latching the e-stop never needs it.
 
 ## The rules
