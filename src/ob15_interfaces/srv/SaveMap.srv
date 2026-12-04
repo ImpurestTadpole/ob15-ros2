@@ -1,0 +1,8 @@
+# /ob15/save_map: save the map being built (SLAM mode only) as ~/maps/<name>.yaml/.pgm/.posegraph. It never switches the stack mode.
+string name          # letters, digits, _ and - (1-40 characters)
+bool overwrite       # true: replace a saved map of that name; false: refuse if it exists
+---
+bool ok
+string message       # what was saved, or why not
+string map_id        # the id of the saved map (name@hash) when ok
+string path          # the saved yaml file when ok

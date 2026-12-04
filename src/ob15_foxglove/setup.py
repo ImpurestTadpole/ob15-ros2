@@ -24,5 +24,6 @@ setup(
                                          "waypoint_saver = ob15_foxglove.waypoint_saver:main",
                                          "nav_relay = ob15_foxglove.nav_relay:main",
                                          "task_launcher = ob15_foxglove.task_launcher:main",
-                                         "ob15_api = ob15_foxglove.ob15_api:main"]},
+                                         "ob15_api = ob15_foxglove.ob15_api:main",
+                                         "map_saver = ob15_foxglove.map_saver:main"]},
 )
