@@ -6,14 +6,15 @@ Started by the launch file in every profile; the services are only reachable by 
 
 import json
 import math
+import os
 import threading
 import time
 
 import rclpy
 from action_msgs.srv import CancelGoal
 from builtin_interfaces.msg import Time as TimeMsg
-from geometry_msgs.msg import Twist
-from ob15_interfaces.msg import Status, TaskInfo, Tasks, Zones
+from geometry_msgs.msg import PoseStamped, Twist
+from ob15_interfaces.msg import Position, Positions, Status, TaskInfo, Tasks, Zones
 from ob15_interfaces.srv import DoTask
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -23,6 +24,7 @@ from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
 
 from ob15_foxglove.api_logic import check_zone, merge_status, resolve_do_task, task_rows, zone_lists
+from ob15_foxglove.position_logic import check_go_to_position, position_rows
 
 
 def _loads(s: str):
@@ -38,6 +40,8 @@ class Api(Node):
         self.declare_parameter("allow_policy", False)       # launch: tasks:=true. Without it do_task only drives to a zone (skip_policy: true)
         self.declare_parameter("status_hz", 2.0)
         self.declare_parameter("reply_wait_s", 8.0)
+        self.declare_parameter("waypoints_file", "~/ob15_missions/waypoints.yaml")
+        self.declare_parameter("mission_node_name", "ob15_mission_runner")
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
@@ -50,7 +54,10 @@ class Api(Node):
         self.task_reg: dict = {}
         self.last_error = ""
         self.stopping_until = 0.0
-        self.seq = {"goto": 0, "task": 0}
+        self.seq = {"goto": 0, "task": 0, "nav": 0}
+        self.map_id: str | None = None
+        self.wp_label: tuple[str, float, float] | None = None       # the saved position GO TO POSITION last sent: (name, x, y)
+        self.wp_file = os.path.expanduser(str(self.get_parameter("waypoints_file").value))
         cb = ReentrantCallbackGroup()
         self.create_subscription(Bool, "/e_stop", self._on_estop, 10, callback_group=cb)
         for topic, key in (("/go_to_zone/status", "goto"), ("/ob15/nav_goal/status", "nav"), ("/ob15/task/status", "task")):
@@ -61,6 +68,8 @@ class Api(Node):
         self.status_pub = self.create_publisher(Status, "/ob15/status", latched)
         self.zones_pub = self.create_publisher(Zones, "/ob15/zones", latched)
         self.tasks_pub = self.create_publisher(Tasks, "/ob15/tasks", latched)
+        self.positions_pub = self.create_publisher(Positions, "/ob15/positions", latched)
+        self.nav_goal_pub = self.create_publisher(PoseStamped, "/ob15/nav_goal", 10)
         self.goal_pub = self.create_publisher(String, "/go_to_zone/goal", 10)
         self.task_pub = self.create_publisher(String, "/ob15/task/start", 10)
         self.stop_pub = self.create_publisher(Empty, "/ob15/mission/stop", 10)
@@ -72,6 +81,7 @@ class Api(Node):
         self.nav2_cancel = self.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal", callback_group=cb)
         self.create_timer(1.0 / float(self.get_parameter("status_hz").value), self._publish_status, callback_group=cb)
         self._last_key = None
+        threading.Thread(target=self._positions_loop, daemon=True, name="positions").start()
         self.get_logger().info(f"ob15 api: /ob15/do_task /ob15/stop /ob15/status /ob15/zones (policy runs {'enabled' if self.get_parameter('allow_policy').value else 'NOT enabled'})")
 
     # -- inputs ---------------------------------------------------------------
@@ -115,6 +125,51 @@ class Api(Node):
             zones, tasks = zone_lists(self.goto_zones, self.task_reg)
         self.zones_pub.publish(Zones(zones=zones, tasks=tasks))
 
+    # -- saved positions ---------------------------------------------------------
+    def _refresh_map(self) -> None:
+        try:
+            from ob15_mission.mapid import fetch_current_map_id
+            self.map_id = fetch_current_map_id(self, timeout=2.0, spin=False, wait_s=2.0)
+        except Exception:
+            self.map_id = None
+
+    def _load_positions(self) -> dict:
+        try:
+            from ob15_mission.waypoints import load_waypoints
+            return load_waypoints(self.wp_file)
+        except Exception:
+            return {}
+
+    def _publish_positions(self) -> None:
+        from ob15_mission.mapid import check
+        rows = position_rows(self._load_positions(), self.map_id, check)
+        self.positions_pub.publish(Positions(positions=[Position(**r) for r in rows], current_map=self.map_id or ""))
+
+    def _positions_loop(self) -> None:
+        """Publish /ob15/positions, and again when waypoints.yaml changes or another map is loaded."""
+        last, t_map = None, -1e9
+        while rclpy.ok():
+            if time.monotonic() - t_map > 10.0:
+                self._refresh_map()
+                t_map = time.monotonic()
+            try:
+                st = os.stat(self.wp_file)
+                stamp = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                stamp = None
+            if (stamp, self.map_id) != last:
+                try:
+                    self._publish_positions()
+                    last = (stamp, self.map_id)
+                except Exception as exc:
+                    self.get_logger().warn(f"positions: {type(exc).__name__}: {exc}")
+            time.sleep(1.0)
+
+    def _mission_running(self) -> bool:
+        names = {n for n, _ns in self.get_node_names_and_namespaces()}
+        with self.lock:
+            return self.task.get("state") == "running" or str(self.get_parameter("mission_node_name").value) in names
+
     def _publish_tasks(self) -> None:
         with self.lock:
             rows, cur, problems = task_rows(self.task_reg)
@@ -122,7 +177,7 @@ class Api(Node):
 
     def _snapshot(self) -> dict:
         with self.lock:
-            d = merge_status(self.estop, self.goto, self.nav, self.task, self.event, self.last_error, time.monotonic() < self.stopping_until)
+            d = merge_status(self.estop, self.goto, self.nav, self.task, self.event, self.last_error, time.monotonic() < self.stopping_until, self.wp_label)
             if d["last_error"] != self.last_error and d["last_error"]:
                 self.last_error = d["last_error"]
         return d
@@ -152,7 +207,7 @@ class Api(Node):
         res.accepted, res.steps = False, []
         with self.lock:
             names = [t["name"] for t in task_rows(self.task_reg)[0]]
-        kind, name, err = resolve_do_task(req.task, req.zone, bool(req.skip_policy), names)
+        kind, name, err = resolve_do_task(req.task, req.zone, bool(req.skip_policy), names, req.waypoint)
         if err:
             res.message = err
             return res
@@ -165,9 +220,45 @@ class Api(Node):
             return res
         with self.lock:
             self.last_error = "" if not req.dry_run else self.last_error
+        if kind == "waypoint":
+            return self._go_to_position(req, res, name)
         if kind == "zone" and req.skip_policy:
             return self._go_to_zone(req, res)
         return self._full_task(req, res, kind, name)
+
+    def _go_to_position(self, req, res, name: str):
+        """Drive to a saved position (waypoints.yaml) with Nav2 through the click-to-navigate relay (which also checks the goal against the map and the e-stop)."""
+        from ob15_mission.mapid import check
+        if self.map_id is None:
+            self._refresh_map()
+        with self.lock:
+            estop, seq0 = self.estop, self.seq["nav"]
+        w, why = check_go_to_position(name, self._load_positions(), self.map_id, estop, self._mission_running(), check, bool(req.dry_run))
+        if why:
+            res.message = why
+            return res
+        res.steps = [f"nav2: drive to saved position '{name}' (x {w.x:.2f}, y {w.y:.2f}, yaw {math.degrees(w.yaw):.0f} deg)"]
+        if req.dry_run:
+            res.accepted, res.message = True, f"PLAN ONLY: would drive to '{name}'; nothing moved"
+            return res
+        m = PoseStamped()
+        m.header.frame_id = "map"
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.pose.position.x, m.pose.position.y = float(w.x), float(w.y)
+        m.pose.orientation.z, m.pose.orientation.w = math.sin(w.yaw / 2.0), math.cos(w.yaw / 2.0)
+        with self.lock:
+            self.wp_label = (name, float(w.x), float(w.y))
+        self.nav_goal_pub.publish(m)
+        self._wait_for(lambda: self.seq["nav"] > seq0 and self.nav.get("state") in ("navigating", "refused", "aborted"), 4.0)
+        with self.lock:
+            n, fresh = dict(self.nav), self.seq["nav"] > seq0
+        if not fresh or n.get("state") not in ("navigating", "succeeded"):
+            with self.lock:
+                self.wp_label = None
+            res.message = str(n.get("reason") or "no answer from the navigation relay in time (is Nav2 running?)") if fresh else "no answer from the navigation relay in time (is Nav2 running?)"
+        else:
+            res.accepted, res.message = True, f"driving to saved position '{name}'"
+        return res
 
     def _go_to_zone(self, req, res):
         with self.lock:

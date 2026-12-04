@@ -7,9 +7,9 @@
         "renderStats": false
       },
       "cameraState": {
-        "perspective": true,
-        "distance": 6,
-        "phi": 55,
+        "perspective": false,
+        "distance": 12,
+        "phi": 0,
         "thetaOffset": 0,
         "targetOffset": [
           0,
@@ -116,7 +116,8 @@
         "poseEstimateYDeviation": 0.5,
         "poseEstimateThetaDeviation": 0.26
       },
-      "imageMode": {}
+      "imageMode": {},
+      "followMode": "follow-none"
     },
     "Image!ob15": {
       "cameraTopic": "/camera/camera/color/image_raw/compressed",
@@ -158,102 +159,6 @@
       "buttonTooltip": "Latches the software e-stop. Clearing it is deliberately not possible from Foxglove.",
       "buttonColor": "#b30000"
     },
-    "Publish!goto": {
-      "topicName": "/go_to_zone/goal",
-      "datatype": "std_msgs/msg/String",
-      "buttonText": "GO TO ZONE",
-      "buttonTooltip": "Edit the zone name in the box (names are listed in the panel above), then press. Interact profile only.",
-      "buttonColor": "#2f9e44",
-      "advancedView": true,
-      "value": "{\"data\": \"kitchen\"}"
-    },
-    "Publish!wp": {
-      "topicName": "/ob15/waypoint/save",
-      "datatype": "std_msgs/msg/String",
-      "buttonText": "SAVE WAYPOINT HERE",
-      "buttonTooltip": "Edit the name in the box, then press: saves the robot's current map pose. \"overwrite:name\" replaces an existing one. Interact profile only.",
-      "buttonColor": "#1c7ed6",
-      "advancedView": true,
-      "value": "{\"data\": \"my_spot\"}"
-    },
-    "CallService!gocancel": {
-      "serviceName": "/go_to_zone/cancel",
-      "requestPayload": "{}",
-      "layout": "vertical",
-      "buttonText": "CANCEL GO TO",
-      "buttonTooltip": "Cancels the GO TO ZONE goal",
-      "buttonColor": "#f08c00",
-      "timeoutSeconds": 20
-    },
-    "RawMessages!zones": {
-      "topicPath": "/go_to_zone/zones",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
-    },
-    "RawMessages!gostatus": {
-      "topicPath": "/go_to_zone/status",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
-    },
-    "RawMessages!wpsaved": {
-      "topicPath": "/ob15/waypoint/saved",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
-    },
-    "CallService!navcancel": {
-      "serviceName": "/ob15/nav_goal/cancel",
-      "requestPayload": "{}",
-      "layout": "vertical",
-      "buttonText": "CANCEL NAV",
-      "buttonTooltip": "Cancels the click-to-navigate goal",
-      "buttonColor": "#f08c00",
-      "timeoutSeconds": 20
-    },
-    "RawMessages!navstatus": {
-      "topicPath": "/ob15/nav_goal/status",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
-    },
-    "Publish!taskplan": {
-      "topicName": "/ob15/task/start",
-      "datatype": "std_msgs/msg/String",
-      "buttonText": "PLAN TASK (moves nothing)",
-      "buttonTooltip": "Edit the JSON (zone, optional station / policy / task / duration), press: checks the plan and shows the steps. Moves nothing.",
-      "buttonColor": "#1c7ed6",
-      "advancedView": true,
-      "value": "{\"data\": \"{\\\"zone\\\": \\\"workroom\\\", \\\"dry_run\\\": true}\"}"
-    },
-    "Publish!taskstart": {
-      "topicName": "/ob15/task/start",
-      "datatype": "std_msgs/msg/String",
-      "buttonText": "START TASK (robot moves)",
-      "buttonTooltip": "Same JSON with dry_run false: drives to the zone, docks and runs the policy. Hand on the physical e-stop. STOP MISSION stops it.",
-      "buttonColor": "#d9534f",
-      "advancedView": true,
-      "value": "{\"data\": \"{\\\"zone\\\": \\\"workroom\\\", \\\"dry_run\\\": false}\"}"
-    },
-    "RawMessages!tasklist": {
-      "topicPath": "/ob15/task/list",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
-    },
-    "RawMessages!taskstatus": {
-      "topicPath": "/ob15/task/status",
-      "diffEnabled": false,
-      "diffMethod": "custom",
-      "diffTopicPath": "",
-      "showFullMessageForDiff": false
-    },
     "Teleop!drive": {
       "topic": "/foxglove/cmd_vel",
       "publishRate": 15,
@@ -267,15 +172,15 @@
       },
       "leftButton": {
         "field": "angular-z",
-        "value": 0.2
+        "value": 0.4
       },
       "rightButton": {
         "field": "angular-z",
-        "value": -0.2
+        "value": -0.4
       }
     },
     "3D!drive": {
-      "followTf": "map",
+      "followTf": "base_link",
       "scene": {
         "backgroundColor": "#1b1b1f",
         "renderStats": false
@@ -390,7 +295,8 @@
         "poseEstimateYDeviation": 0.5,
         "poseEstimateThetaDeviation": 0.26
       },
-      "imageMode": {}
+      "imageMode": {},
+      "followMode": "follow-position"
     },
     "Tab!main": {
       "activeTabIdx": 0,
@@ -410,41 +316,46 @@
           }
         },
         {
-          "title": "Navigate",
+          "title": "Navigate & Tasks",
           "layout": {
             "direction": "row",
-            "splitPercentage": 62.0,
+            "splitPercentage": 55.0,
             "first": "3D!ob15",
             "second": {
               "direction": "column",
-              "splitPercentage": 16.0,
-              "first": "RawMessages!zones",
+              "splitPercentage": 12.5,
+              "first": "RawMessages!status",
               "second": {
                 "direction": "column",
-                "splitPercentage": 19.0,
-                "first": "Publish!goto",
+                "splitPercentage": 21.4,
+                "first": "RawMessages!positions",
                 "second": {
                   "direction": "column",
-                  "splitPercentage": 14.7,
+                  "splitPercentage": 27.3,
                   "first": {
                     "direction": "row",
                     "splitPercentage": 50.0,
-                    "first": "CallService!gocancel",
-                    "second": "CallService!navcancel"
+                    "first": "CallService!savepos",
+                    "second": "CallService!gopos"
                   },
                   "second": {
                     "direction": "column",
-                    "splitPercentage": 24.1,
-                    "first": "RawMessages!gostatus",
+                    "splitPercentage": 29.2,
+                    "first": {
+                      "direction": "row",
+                      "splitPercentage": 50.0,
+                      "first": "CallService!savemap",
+                      "second": "CallService!stop"
+                    },
                     "second": {
                       "direction": "column",
-                      "splitPercentage": 31.8,
-                      "first": "RawMessages!navstatus",
+                      "splitPercentage": 47.1,
+                      "first": "RawMessages!tasks",
                       "second": {
-                        "direction": "column",
-                        "splitPercentage": 53.3,
-                        "first": "Publish!wp",
-                        "second": "RawMessages!wpsaved"
+                        "direction": "row",
+                        "splitPercentage": 50.0,
+                        "first": "CallService!taskplan",
+                        "second": "CallService!taskstart"
                       }
                     }
                   }
@@ -452,27 +363,83 @@
               }
             }
           }
-        },
-        {
-          "title": "Tasks",
-          "layout": {
-            "direction": "row",
-            "splitPercentage": 55.0,
-            "first": {
-              "direction": "column",
-              "splitPercentage": 40.0,
-              "first": "RawMessages!tasklist",
-              "second": {
-                "direction": "column",
-                "splitPercentage": 50.0,
-                "first": "Publish!taskplan",
-                "second": "Publish!taskstart"
-              }
-            },
-            "second": "RawMessages!taskstatus"
-          }
         }
       ]
+    },
+    "RawMessages!status": {
+      "topicPath": "/ob15/status",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!positions": {
+      "topicPath": "/ob15/positions",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!tasks": {
+      "topicPath": "/ob15/tasks",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "CallService!savepos": {
+      "serviceName": "/ob15/save_position",
+      "requestPayload": "{\"name\": \"my_spot\", \"overwrite\": false}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "buttonText": "SAVE POSITION HERE",
+      "buttonTooltip": "Edit \"name\" in the box, then press: saves where the robot is now (map frame, tagged with the loaded map). Set \"overwrite\": true to replace one. Saved positions are listed above.",
+      "buttonColor": "#1c7ed6"
+    },
+    "CallService!gopos": {
+      "serviceName": "/ob15/do_task",
+      "requestPayload": "{\"waypoint\": \"my_spot\", \"dry_run\": false}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "buttonText": "GO TO POSITION (robot moves)",
+      "buttonTooltip": "Edit \"waypoint\" to a name from the saved positions list, then press: Nav2 drives there. Refused on another map, while e-stopped, during a mission or without Nav2. \"dry_run\": true only checks.",
+      "buttonColor": "#2f9e44"
+    },
+    "CallService!savemap": {
+      "serviceName": "/ob15/save_map",
+      "requestPayload": "{\"name\": \"map1\", \"overwrite\": false}",
+      "layout": "vertical",
+      "timeoutSeconds": 120,
+      "buttonText": "SAVE MAP",
+      "buttonTooltip": "Saves the map being built (mapping mode only) as ~/maps/<name>. Refuses to overwrite unless \"overwrite\": true. Does not change the stack mode.",
+      "buttonColor": "#7048e8"
+    },
+    "CallService!stop": {
+      "serviceName": "/ob15/stop",
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "timeoutSeconds": 10,
+      "buttonText": "STOP / CANCEL (nav, dock, policy)",
+      "buttonTooltip": "Cancels Nav2 goals, the dock and the policy and zeroes the base.",
+      "buttonColor": "#d9534f"
+    },
+    "CallService!taskplan": {
+      "serviceName": "/ob15/do_task",
+      "requestPayload": "{\"task\": \"blockpass\", \"dry_run\": true}",
+      "layout": "vertical",
+      "timeoutSeconds": 15,
+      "buttonText": "PLAN TASK (moves nothing)",
+      "buttonTooltip": "Edit \"task\" to a name from the tasks list, press: checks the plan and shows the steps.",
+      "buttonColor": "#1c7ed6"
+    },
+    "CallService!taskstart": {
+      "serviceName": "/ob15/do_task",
+      "requestPayload": "{\"task\": \"blockpass\", \"dry_run\": false}",
+      "layout": "vertical",
+      "timeoutSeconds": 15,
+      "buttonText": "START TASK (robot moves)",
+      "buttonTooltip": "Same request with dry_run false: drives to the task's location, docks and runs its policy. Hand on the physical e-stop.",
+      "buttonColor": "#2f9e44"
     }
   },
   "globalVariables": {},

@@ -116,7 +116,8 @@
         "poseEstimateYDeviation": 0.5,
         "poseEstimateThetaDeviation": 0.26
       },
-      "imageMode": {}
+      "imageMode": {},
+      "followMode": "follow-none"
     },
     "Image!ob15": {
       "cameraTopic": "/camera/camera/color/image_raw/compressed",
@@ -171,11 +172,11 @@
       },
       "leftButton": {
         "field": "angular-z",
-        "value": 0.2
+        "value": 0.4
       },
       "rightButton": {
         "field": "angular-z",
-        "value": -0.2
+        "value": -0.4
       }
     },
     "Publish!goto": {

@@ -18,15 +18,22 @@ def check_zone(zone: str) -> str:
     return "" if isinstance(zone, str) and NAME_RE.match(zone or "") else "zone must be a name (letters, digits, _ . -, up to 60 characters)"
 
 
-def resolve_do_task(task: str, zone: str, skip_policy: bool, task_names) -> tuple[str, str, str]:
-    """What a do_task request asks for: (kind, name, error). kind is "task" or "zone".
+def resolve_do_task(task: str, zone: str, skip_policy: bool, task_names, waypoint: str = "") -> tuple[str, str, str]:
+    """What a do_task request asks for: (kind, name, error). kind is "task", "zone" or "waypoint" (drive to a saved position).
     A task is named in `task`; a plain name in `zone` is a task if one has that name (a task wins over a zone), unless skip_policy says to only drive there."""
+    if waypoint:
+        if task or zone:
+            return "", "", "give a saved position, a task or a zone: only one"
+        if skip_policy:
+            return "", "", "skip_policy only applies to going to a zone (a saved position is always navigation only)"
+        err = check_zone(waypoint)
+        return ("", "", err.replace("zone must be", "position must be")) if err else ("waypoint", waypoint, "")
     if task and zone:
         return "", "", "give a task or a zone, not both"
     if task and skip_policy:
         return "", "", "a task runs its policy: skip_policy only applies to going to a zone"
     if not task and not zone:
-        return "", "", "give a task (or a zone to drive to)"
+        return "", "", "give a task, a saved position or a zone to drive to"
     err = check_zone(task or zone)
     if err:
         return "", "", err.replace("zone must be", "task or zone must be")
@@ -70,7 +77,8 @@ def mission_phase(ev: Mapping[str, Any] | None) -> tuple[str, str]:
 
 
 def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mapping[str, Any] | None, task: Mapping[str, Any] | None,
-                 event: Mapping[str, Any] | None, last_error: str = "", stopping: bool = False) -> dict[str, Any]:
+                 event: Mapping[str, Any] | None, last_error: str = "", stopping: bool = False,
+                 waypoint: tuple[str, float, float] | None = None) -> dict[str, Any]:
     """The one status. Priority: a running task, then go-to-zone, then a click-to-navigate goal. Failures become last_error (the caller keeps it)."""
     goto, nav, task = goto or {}, nav or {}, task or {}
     out: dict[str, Any] = {"mode": "idle", "phase": "", "zone": "", "detail": "", "remaining_m": math.nan, "last_error": last_error,
@@ -97,7 +105,10 @@ def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mappin
         except (TypeError, ValueError):
             pass
     elif nav.get("state") in ("sending", "navigating"):
-        out.update(mode="navigating", phase="driving", detail="click-to-navigate goal")
+        label = "click-to-navigate goal"
+        if waypoint and all(isinstance(nav.get(k), (int, float)) for k in ("x", "y")) and abs(nav["x"] - waypoint[1]) < 0.01 and abs(nav["y"] - waypoint[2]) < 0.01:
+            label = f"saved position {waypoint[0]}"                     # the goal that is running is the one GO TO POSITION sent
+        out.update(mode="navigating", phase="driving", detail=label)
         try:
             out["remaining_m"] = float(nav.get("remaining_m"))
         except (TypeError, ValueError):

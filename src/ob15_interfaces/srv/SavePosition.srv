@@ -1,0 +1,7 @@
+# /ob15/save_position: save where the robot is now (map frame) as a named position (~/ob15_missions/waypoints.yaml), tagged with the loaded map.
+string name          # letters, digits, _ and - (1-40 characters)
+bool overwrite       # true: replace an existing position of that name; false: refuse if it exists
+---
+bool ok
+string message       # what was saved, or why not
+string map_id        # the map the position was tagged with

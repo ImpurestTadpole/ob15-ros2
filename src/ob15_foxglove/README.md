@@ -63,6 +63,21 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 - Try it from the Jetson: `ros2 service call /ob15/do_task ob15_interfaces/srv/DoTask "{task: blockpass, dry_run: true}"`, `ros2 topic echo /ob15/status`, `ros2 service call /ob15/stop std_srvs/srv/Trigger`.
 - The software stop over a WebSocket can be delayed: keep the hardware e-stop within reach.
 
+## One page: Navigate & Tasks (`layouts/ob15_all.json`)
+
+`ob15_all.json` has two tabs, **Drive** and **Navigate & Tasks**, and the sidebar (ASSERT E-STOP, STOP MISSION, RELOCALIZE, events). The Navigate & Tasks tab:
+
+- the **3D view** (top-down, fixed on the map: a click sets a goal in the map frame, drag for the heading), one **/ob15/status** panel (mode, phase, task, last error, e-stop), the **/ob15/positions** list (saved positions, `usable` and why not on the loaded map) and the **/ob15/tasks** list;
+- **SAVE POSITION HERE** (`/ob15/save_position`, edit `name`; `overwrite` false by default), **GO TO POSITION** (`/ob15/do_task {"waypoint": name}`), **SAVE MAP** (`/ob15/save_map`), **STOP / CANCEL** (`/ob15/stop`: Nav2, dock, policy, base zeroed), **PLAN TASK** and **START TASK** (`/ob15/do_task {"task": name}`).
+  A Foxglove button sends the request text in its box, so choosing a name means editing that text; a dropdown needs the extension panel (next step).
+- The old per-feature panels (GO TO ZONE, the JSON-in-JSON task buttons, the raw go_to_zone / nav_goal / task status panels) are gone from this layout; the topics and services behind them still exist.
+
+**GO TO POSITION** (`do_task` with `waypoint`) sends Nav2 to a position saved in `~/ob15_missions/waypoints.yaml` through the click-to-navigate relay (so the goal is also checked against the loaded map and the e-stop). It is refused when the position was saved on another map (or on an unsaved live map, or with no map id), when the e-stop is latched or unknown, when a mission or task is running, when the map in use cannot be told, or when Nav2 is not available. `/ob15/status` shows `navigating`, `detail: saved position NAME` and the distance left. `/ob15/stop` and CANCEL stop it. `dry_run: true` checks everything and moves nothing. Positions are typed on `/ob15/positions` (latched, re-published when the file or the loaded map changes).
+
+**SAVE MAP** (`/ob15/save_map`, `map_saver` node) saves the map being built with slam_toolbox's `save_map` + `serialize_map` as `~/maps/NAME.yaml/.pgm/.posegraph` (what the web panel does), then re-tags positions and stations saved on the unsaved `live` map with the new map's id. The name is letters / digits / `_` / `-`; an existing map is only replaced with `overwrite: true`. In localize mode (no slam_toolbox) it refuses: "no SLAM session running: maps are saved while mapping". It does **not** switch the stack mode (that is still the web panel's NAV STACK).
+
+**z is always up.** Every 3D panel has an explicit `followMode`: the Navigate view is top-down on the map frame (`follow-none`; poses it publishes are in `map`, which `nav_relay` requires); the Drive view follows `base_link` by **position only** (`follow-position`), so the camera never takes the robot's roll / pitch / yaw. No layout uses `follow-pose` or `follow-heading`. Because a click in the Drive tab's 3D view would be in the display frame `base_link`, `nav_relay` refuses it with "goal frame is 'base_link', not 'map'": click goals on the Navigate tab.
+
 ## Click to navigate (interact and drive)
 
 In the 3D panel pick the **Publish pose** tool (toolbar, top right of the panel), click the goal on the map and drag to set the heading. The pose goes to `/ob15/nav_goal`; `nav_relay` checks it and sends it to Nav2's
@@ -108,7 +123,7 @@ Teaching a station (`teach_station`) and running `do_task` are not in Foxglove.
 `drive:=true` starts the bridge in the interact profile plus ONE more client topic, `/foxglove/cmd_vel` (a `geometry_msgs/Twist`), and the `drive_relay` node. The relay is the only thing
 that publishes to `/cmd_vel_raw`, so the velocity limiter's acceleration caps and the safety monitor's e-stop still apply. `/cmd_vel*` itself is never reachable from a client.
 
-Import `layouts/ob15_drive.json` (the dock layout plus a **Teleop** panel). Hold the arrow buttons: 0.08 m/s forward / backward, 0.2 rad/s turning, published at 15 Hz while held.
+Import `layouts/ob15_drive.json` (the dock layout plus a **Teleop** panel). Hold the arrow buttons: 0.08 m/s forward / backward, 0.4 rad/s turning (the relay's own clamp: the panel can never ask for more), published at 15 Hz while held.
 
 The relay's rules (`ob15_foxglove/drive_logic.py`, tested):
 - **Deadman**: if the last command is older than 0.3 s (button released, network hiccup, Foxglove closed) it publishes zeros for 1 s and then goes quiet.
@@ -142,4 +157,5 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 - `ob15_foxglove/waypoint_saver.py`, `waypoint_logic.py`: the waypoint save node (started with interact / drive) and its request parsing.
 - `ob15_foxglove/drive_logic.py`, `drive_relay.py`: the drive relay (pure rules, and the ROS node around them).
 - `launch/foxglove.launch.py`: starts the bridge with a profile (and the relay with `drive:=true`).
-- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`, `layouts/ob15_tasks.json`: the Foxglove layouts; `layouts/ob15_all.json` has all of them in one (launch with `tasks:=true drive:=true`).
+- `layouts/ob15_dock.json`, `layouts/ob15_drive.json`, `layouts/ob15_tasks.json`: the Foxglove layouts; `layouts/ob15_all.json` has all of them in one (launch with `tasks:=true drive:=true`): see "One page" below.
+- `ob15_foxglove/map_saver.py`, `position_logic.py`: SAVE MAP and the saved-position rules.

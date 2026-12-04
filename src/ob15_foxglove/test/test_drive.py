@@ -175,7 +175,7 @@ def test_the_drive_layout_has_a_teleop_panel_with_the_default_speeds_and_only_it
     t = tele[0]
     assert t["topic"] == "/foxglove/cmd_vel" and 10 <= t["publishRate"] <= 20
     assert t["upButton"] == {"field": "linear-x", "value": 0.08} and t["downButton"] == {"field": "linear-x", "value": -0.08}
-    assert abs(t["leftButton"]["value"]) == 0.2 and abs(t["rightButton"]["value"]) == 0.2 and t["leftButton"]["field"] == "angular-z"
+    assert t["leftButton"]["value"] == 0.4 and t["rightButton"]["value"] == -0.4 and t["leftButton"]["field"] == "angular-z"      # = the relay clamp, never above it
     assert t["upButton"]["value"] <= 0.15 and abs(t["downButton"]["value"]) <= 0.08 and abs(t["leftButton"]["value"]) <= 0.40
     assert not any(pid.startswith("Teleop!") for pid in _cfg("ob15_dock.json"))      # the dock layout cannot drive
     for pid, c in cfg.items():
@@ -463,3 +463,176 @@ def test_task_request_by_name():
     assert parse_request('{"task_name": "blockpass"}')[0]["dry_run"] is True                  # plan only unless asked
     assert "not both" in parse_request('{"task_name": "a", "zone": "b"}')[1]
     assert "required" in parse_request('{"dry_run": true}')[1] and parse_request('{"task_name": "a b"}')[1]
+
+
+# ── ONE Navigate & Tasks page: saved positions, SAVE MAP, z always up, faster turning ─────────────────────────────
+import copy   # noqa: E402
+
+from ob15_foxglove.position_logic import check_go_to_position, check_save_map, check_save_position, position_rows   # noqa: E402
+
+
+def _leaves(n):
+    return [n] if isinstance(n, str) else _leaves(n["first"]) + _leaves(n["second"])
+
+
+class W:                                       # a waypoint as ob15_mission.waypoints.NavPose
+    def __init__(self, x, y, yaw, map_id): self.x, self.y, self.yaw, self.map_id = x, y, yaw, map_id
+
+
+def _check(entry, current):                    # the real rule is ob15_mission.mapid.check; this mirrors its verdicts
+    if not entry:
+        return "untagged", "no map id recorded"
+    if not current:
+        return "unknown", "cannot tell which map is loaded"
+    return ("ok", "") if entry == current else ("mismatch", f"recorded on map {entry}, but {current} is loaded")
+
+
+WPS = {"a": W(1.0, 2.0, math.pi / 2, "m@1"), "old": W(0.0, 0.0, 0.0, "n@2"), "raw": W(0.0, 0.0, 0.0, "")}
+
+
+def test_positions_list_says_which_can_be_used_on_the_loaded_map():
+    rows = {r["name"]: r for r in position_rows(WPS, "m@1", _check)}
+    assert rows["a"]["usable"] and rows["a"]["yaw_deg"] == 90.0 and rows["a"]["reason"] == ""
+    assert not rows["old"]["usable"] and "n@2" in rows["old"]["reason"] and not rows["raw"]["usable"]
+    assert not any(r["usable"] for r in position_rows(WPS, None, _check))
+    assert [r["name"] for r in position_rows(WPS, "m@1", _check)] == ["a", "old", "raw"]
+
+
+@pytest.mark.parametrize("kw,text", [
+    (dict(name="nope"), "no saved position called 'nope'"),
+    (dict(name="a b"), "must be a name"),
+    (dict(name="old"), "cannot be used on this map"),
+    (dict(name="raw"), "cannot be used on this map"),
+    (dict(name="a", cur=None), "cannot tell which map"),
+    (dict(name="a", estop=True), "e-stop is latched"),
+    (dict(name="a", estop=None), "no /e_stop state"),
+    (dict(name="a", mission=True), "mission is running"),
+])
+def test_go_to_position_refusals_say_why(kw, text):
+    kw = {"cur": "m@1", "estop": False, "mission": False, **kw}
+    w, why = check_go_to_position(kw["name"], WPS, kw["cur"], kw["estop"], kw["mission"], _check)
+    assert w is None and text in why
+
+
+def test_go_to_position_ok_and_a_dry_run_ignores_the_estop_and_mission():
+    assert check_go_to_position("a", WPS, "m@1", False, False, _check) == (WPS["a"], "")
+    assert check_go_to_position("a", WPS, "m@1", True, True, _check, dry_run=True) == (WPS["a"], "")
+    assert check_go_to_position("old", WPS, "m@1", False, False, _check, dry_run=True)[0] is None          # the map rule applies to a dry run too
+
+
+def test_save_position_and_save_map_rules():
+    assert check_save_position("spot", False, set(), True) == ""
+    assert "already exists" in check_save_position("spot", False, {"spot"}, True) and check_save_position("spot", True, {"spot"}, True) == ""
+    assert "no position called" in check_save_position("spot", True, set(), True) and "pose" in check_save_position("spot", False, set(), False)
+    for bad in ("", "a b", "../x", "x" * 41, "-a", "a.b"):
+        assert check_save_position(bad, False, set(), True), bad
+        assert check_save_map(bad, False, False, True, False), bad
+    assert check_save_map("m1", False, False, True, False) == ""
+    assert "already exists" in check_save_map("m1", False, True, True, False) and check_save_map("m1", True, True, True, False) == ""
+    assert "no SLAM session running" in check_save_map("m1", False, False, False, True) and "localize mode" in check_save_map("m1", False, False, False, True)
+    assert "no SLAM session running" in check_save_map("m1", False, False, False, False) and "slam_toolbox is not up" in check_save_map("m1", False, False, False, False)
+
+
+def test_do_task_waypoint_requests():
+    assert resolve_do_task("", "", False, [], "a") == ("waypoint", "a", "")
+    assert resolve_do_task("t", "", False, ["t"], "a")[2] and resolve_do_task("", "z", False, [], "a")[2] and resolve_do_task("", "", True, [], "a")[2]
+    assert "position must be" in resolve_do_task("", "", False, [], "a b")[2]
+    assert resolve_do_task("", "", False, ["t"], "")[2]
+
+
+def test_status_names_the_saved_position_being_driven_to():
+    nav = {"state": "navigating", "x": 1.0, "y": 2.0, "remaining_m": 1.2}
+    s = merge_status(False, None, nav, None, None, waypoint=("a", 1.0, 2.0))
+    assert s["mode"] == "navigating" and s["detail"] == "saved position a" and s["remaining_m"] == 1.2
+    assert merge_status(False, None, {**nav, "x": 3.0}, None, None, waypoint=("a", 1.0, 2.0))["detail"] == "click-to-navigate goal"        # a new click replaced it
+    assert merge_status(False, None, nav, None, None)["detail"] == "click-to-navigate goal"
+
+
+def test_new_services_and_topics_are_in_the_right_profiles():
+    assert matches(VIEW_TOPICS, "/ob15/positions") and not matches(VIEW_TOPICS, "/ob15/positions2")
+    assert not matches(bridge_params()["service_whitelist"], "/ob15/save_map") and not matches(bridge_params()["service_whitelist"], "/ob15/save_position")
+    for prm in (bridge_params(interact=True), bridge_params(drive=True), bridge_params(tasks=True)):
+        for svc in ("/ob15/save_map", "/ob15/save_position"):
+            assert matches(prm["service_whitelist"], svc) and not matches(prm["service_whitelist"], svc + "x")
+        assert not matches(prm["client_topic_whitelist"], "/ob15/positions")
+        for bad in FORBIDDEN_SERVICES + ("/slam_toolbox/save_map", "/slam_toolbox/serialize_map", "/map_server/load_map"):
+            assert not matches(prm["service_whitelist"], bad), bad
+
+
+def test_navigate_and_tasks_is_one_page_with_the_buttons():
+    d = json.loads((LAYOUTS / "ob15_all.json").read_text())
+    cfg = d["configById"]
+    tabs = cfg["Tab!main"]["tabs"]
+    assert [t["title"] for t in tabs] == ["Drive", "Navigate & Tasks"]
+    nav = _leaves(tabs[1]["layout"])
+    assert "3D!ob15" in nav and len(nav) == len(set(nav))
+    calls = {pid: c for pid, c in cfg.items() if pid.startswith("CallService!")}
+    by_service = {}
+    for pid in nav:
+        if pid.startswith("CallService!"):
+            by_service.setdefault(calls[pid]["serviceName"], []).append(json.loads(calls[pid]["requestPayload"]))
+    assert {"/ob15/save_position", "/ob15/save_map", "/ob15/stop"} <= set(by_service) and len(by_service["/ob15/do_task"]) == 3
+    assert {"waypoint", "task"} <= {k for p in by_service["/ob15/do_task"] for k in p}
+    assert any(p.get("dry_run") is True and "task" in p for p in by_service["/ob15/do_task"])                       # a plan-only button
+    assert by_service["/ob15/save_position"][0]["overwrite"] is False and by_service["/ob15/save_map"][0]["overwrite"] is False   # never overwrites by default
+    for pid in nav:                                                      # no raw JSON-in-JSON publish panels on the page, and the status panels read the typed topics
+        assert not pid.startswith("Publish!")
+    topics = {cfg[p]["topicPath"] for p in nav if p.startswith("RawMessages!")}
+    assert topics == {"/ob15/status", "/ob15/positions", "/ob15/tasks"}
+    for old in ("Publish!goto", "Publish!wp", "Publish!taskplan", "Publish!taskstart", "RawMessages!tasklist"):
+        assert old not in cfg
+
+
+def test_ob15_all_places_every_panel_once_and_only_uses_allowed_names():
+    d = json.loads((LAYOUTS / "ob15_all.json").read_text())
+    cfg = d["configById"]
+    placed = [p for t in cfg["Tab!main"]["tabs"] for p in _leaves(t["layout"])] + [p for p in _leaves(d["layout"]) if p != "Tab!main"]
+    assert sorted(placed) == sorted(p for p in cfg if p != "Tab!main") and len(set(placed)) == len(placed)
+    prm = bridge_params(drive=True, tasks=True)
+    for pid, c in cfg.items():
+        if pid.startswith("CallService!"):
+            assert matches(prm["service_whitelist"], c["serviceName"]), pid
+            json.loads(c["requestPayload"])
+        elif pid.startswith("Publish!"):
+            assert matches(prm["client_topic_whitelist"], c["topicName"]), pid
+        elif pid.startswith("RawMessages!"):
+            assert matches(VIEW_TOPICS, c["topicPath"]), pid
+        elif pid.startswith("3D!"):
+            assert all(matches(VIEW_TOPICS, t) for t in c["topics"]) and matches(prm["client_topic_whitelist"], c["publish"]["poseTopic"])
+    assert not any(c.get("serviceName", "").endswith(("reset_estop", "set_estop")) for c in cfg.values())
+
+
+ALL_LAYOUTS = ["ob15_all.json", "ob15_dock.json", "ob15_drive.json", "ob15_tasks.json"]
+
+
+@pytest.mark.parametrize("name", ALL_LAYOUTS)
+def test_z_is_always_up_no_3d_panel_follows_the_robots_attitude(name):
+    n3d = 0
+    for pid, c in _cfg(name).items():
+        if not pid.startswith("3D!"):
+            continue
+        n3d += 1
+        assert c.get("followMode") in ("follow-position", "follow-none"), (pid, c.get("followMode"))      # never follow-pose / follow-heading
+        assert c["cameraState"]["targetOrientation"] == [0, 0, 0, 1]
+        phi = c["cameraState"]["phi"]
+        assert (30 <= phi <= 60 and c["cameraState"]["perspective"]) or (phi == 0 and not c["cameraState"]["perspective"])   # tilted-down or top-down, z up
+        if c["followTf"] != "map":                                            # a view that follows the robot tracks its position only
+            assert c["followMode"] == "follow-position" and c["followTf"] == "base_link"
+    assert n3d
+
+
+@pytest.mark.parametrize("name", ALL_LAYOUTS)
+def test_the_click_to_navigate_view_displays_in_the_map_frame(name):
+    cfg = _cfg(name)
+    assert cfg["3D!ob15"]["followTf"] == "map" and cfg["3D!ob15"]["publish"]["poseTopic"] == "/ob15/nav_goal" and cfg["3D!ob15"]["followMode"] == "follow-none"
+    if name == "ob15_all.json":
+        assert cfg["3D!drive"]["followTf"] == "base_link" and cfg["3D!drive"]["followMode"] == "follow-position"
+        assert cfg["3D!ob15"]["cameraState"]["phi"] == 0 and cfg["3D!ob15"]["cameraState"]["perspective"] is False       # top-down for clicking goals
+
+
+def test_turning_is_faster_but_never_above_the_relay_clamp():
+    from ob15_foxglove.drive_logic import DriveLimits
+    clamp = DriveLimits().wz_max
+    for name in ("ob15_drive.json", "ob15_all.json"):
+        t = _cfg(name)["Teleop!drive"]
+        assert t["leftButton"]["value"] == 0.4 == -t["rightButton"]["value"] <= clamp + 1e-9, name

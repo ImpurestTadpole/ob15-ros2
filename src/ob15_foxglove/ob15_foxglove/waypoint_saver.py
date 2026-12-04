@@ -7,10 +7,13 @@ import math
 import os
 import queue
 import threading
+from concurrent.futures import Future
 import time
 
 import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped
+from ob15_interfaces.srv import SavePosition
+from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -19,6 +22,7 @@ from rclpy.time import Time
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 
+from ob15_foxglove.position_logic import check_save_position
 from ob15_foxglove.waypoint_logic import parse_request
 
 
@@ -40,6 +44,7 @@ class WaypointSaver(Node):
         self.pub = self.create_publisher(String, "/ob15/waypoint/saved", latched)
         self.q: queue.Queue = queue.Queue(maxsize=4)
         self.create_subscription(String, "/ob15/waypoint/save", self._on_save, 10)
+        self.create_service(SavePosition, "/ob15/save_position", self._on_service, callback_group=ReentrantCallbackGroup())
         threading.Thread(target=self._worker, daemon=True, name="waypoint_worker").start()
         self.get_logger().info(f"waypoint saver: /ob15/waypoint/save -> {self.file}")
 
@@ -49,9 +54,26 @@ class WaypointSaver(Node):
 
     def _on_save(self, m: String) -> None:
         try:
-            self.q.put_nowait(m.data)
+            self.q.put_nowait((m.data, None))
         except queue.Full:
             self._reply({"ok": False, "error": "busy saving another waypoint: try again"})
+
+    def _on_service(self, req: SavePosition.Request, res: SavePosition.Response) -> SavePosition.Response:
+        """SAVE POSITION button: the same save as the topic, typed (name, overwrite) -> (ok, message, map_id). Runs in the worker so the TF / map-id calls never block this callback."""
+        box: Future = Future()
+        try:
+            self.q.put_nowait(((req.name.strip(), bool(req.overwrite)), box))
+        except queue.Full:
+            res.ok, res.message = False, "busy saving another position: try again"
+            return res
+        try:
+            d = box.result(timeout=15.0)
+        except Exception as exc:
+            d = {"ok": False, "error": f"no answer from the saver: {type(exc).__name__}"}
+        res.ok = bool(d.get("ok"))
+        res.message = (f"saved '{d['name']}' at x {d['x']}, y {d['y']}, yaw {d['yaw_deg']} deg on {d['map_id']}" if res.ok else str(d.get("error", "failed")))
+        res.map_id = str(d.get("map_id", "")) if res.ok else ""
+        return res
 
     def _reply(self, d: dict) -> None:
         self.get_logger().info(f"waypoint: {d}")
@@ -69,29 +91,36 @@ class WaypointSaver(Node):
 
     def _worker(self) -> None:
         while True:
-            text = self.q.get()
+            payload, box = self.q.get()
             try:
-                self._save(text)
+                d = self._save(payload)
             except Exception as exc:                                  # never let one bad request kill the worker
-                self._reply({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                d = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            self._reply(d)
+            if box is not None:
+                box.set_result(d)
 
-    def _save(self, text: str) -> None:
+    def _save(self, payload) -> dict:
         from ob15_mission.mapid import fetch_current_map_id
         from ob15_mission.waypoints import NavPose, load_waypoints, upsert_waypoint
         try:
             existing = set(load_waypoints(self.file))
         except Exception:
             existing = set()
-        name, overwrite, err = parse_request(text, existing)
-        if err:
-            return self._reply({"ok": False, "name": name, "error": err})
         here = self._pose()
-        if here is None:
-            return self._reply({"ok": False, "name": name, "error": "no map -> base_link pose (is navigation running and localized?)"})
+        if isinstance(payload, tuple):                                # the service: (name, overwrite)
+            name, overwrite = payload
+            err = check_save_position(name, overwrite, existing, here is not None)
+        else:                                                         # the topic: "name" or "overwrite:name"
+            name, overwrite, err = parse_request(payload, existing)
+            if not err and here is None:
+                err = "no map -> base_link pose (is navigation running and localized?)"
+        if err:
+            return {"ok": False, "name": name, "error": err}
         mid = fetch_current_map_id(self, timeout=2.0, spin=False) or ""
         upsert_waypoint(self.file, NavPose(name, here[0], here[1], here[2], "map", mid), "saved from Foxglove")
-        self._reply({"ok": True, "name": name, "overwrote": overwrite, "x": round(here[0], 3), "y": round(here[1], 3),
-                     "yaw_deg": round(math.degrees(here[2]), 1), "map_id": mid or "(unknown: not tagged)", "file": self.file})
+        return {"ok": True, "name": name, "overwrote": overwrite, "x": round(here[0], 3), "y": round(here[1], 3),
+               "yaw_deg": round(math.degrees(here[2]), 1), "map_id": mid or "(unknown: not tagged)", "file": self.file}
 
 
 def main() -> None:

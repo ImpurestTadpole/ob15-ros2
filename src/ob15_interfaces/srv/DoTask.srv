@@ -3,6 +3,7 @@ string zone          # to go somewhere (skip_policy true), or a plain name that 
 bool dry_run         # true: check and describe the plan, move nothing
 bool skip_policy     # true: only drive to the zone (no dock, no policy); false: the full task
 string task          # the task to do (see /ob15/tasks); when set, zone must be empty. A task never combines with skip_policy
+string waypoint      # a SAVED POSITION to drive to (Nav2 only: no dock, no policy); then zone, task and skip_policy must be empty / false
 ---
 bool accepted
 string message       # why it was refused, or what is now happening
