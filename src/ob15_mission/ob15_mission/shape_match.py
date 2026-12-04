@@ -510,6 +510,7 @@ class Fix:
     height_ok: bool = False
     height_skipped: bool = False
     iters: int = 0
+    sig: str = ""                      # which signature this fix was matched against: "predock" | "target" (set by StationLocalizer)
     n_live_lidar: int = 0              # live points by source and how many of each are inliers (a changed camera view eats the depth ones)
     n_live_depth: int = 0
     n_in_lidar: int = 0

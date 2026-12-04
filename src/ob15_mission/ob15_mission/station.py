@@ -39,6 +39,7 @@ from __future__ import annotations
 import math
 import os
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -73,6 +74,7 @@ class Station:
     signature: str = ""
     predock_signature: str = ""
     taught: dict[str, Any] = field(default_factory=dict)
+    predock_taught: dict[str, Any] = field(default_factory=dict)  # when the predock signature + offset were taught (compare with taught["time"])
     head: dict[str, Any] = field(default_factory=dict)             # head_pan/tilt_joint (rad) and gantry_axis when the target signature was taught
     predock_head: dict[str, Any] = field(default_factory=dict)     # the same for the predock signature
     target_map: dict[str, Any] = field(default_factory=dict)       # the target pose in the map (x, y, yaw_deg, map_id, source), written with the signature
@@ -117,8 +119,30 @@ def parse_stations(data: Mapping[str, Any] | None, base_dir: Path = Path(".")) -
             policy_profile=str(e.get("policy_profile", "") or ""), checks=dict(e.get("checks") or {}),
             signature=str(e.get("signature", "") or ""), predock_signature=str(e.get("predock_signature", "") or ""),
             taught=dict(e.get("taught") or {}), target_map=dict(e.get("target_map") or {}),
-            head=dict(e.get("head") or {}), predock_head=dict(e.get("predock_head") or {}), base_dir=base_dir)
+            head=dict(e.get("head") or {}), predock_head=dict(e.get("predock_head") or {}),
+            predock_taught=dict(e.get("predock_taught") or {}), base_dir=base_dir)
     return out
+
+
+def predock_older_than_target(st: "Station") -> tuple[bool, str]:
+    """The predock offset (and signature) link the two signatures: when the target was re-taught AFTER them, the offset is stale by however
+    much the hand placement differed. (stale, why). Stations taught before the times were recorded are not judged."""
+    if not st.predock_signature:
+        return False, ""
+    fmt = "%Y-%m-%d %H:%M:%S"
+    try:
+        t_target = time.mktime(time.strptime(str(st.taught.get("time", "")), fmt))
+    except (ValueError, OverflowError):
+        return False, ""
+    try:
+        t_pre = time.mktime(time.strptime(str(st.predock_taught.get("time", "")), fmt))
+    except (ValueError, OverflowError):
+        return True, (f"the predock was taught before the target was re-taught ({st.taught.get('time')}); its offset to the target is stale: "
+                      f"teach_station {st.name} --predock")
+    if t_pre < t_target:
+        return True, (f"the predock was taught {st.predock_taught.get('time')}, before the target ({st.taught.get('time')}): its offset "
+                      f"to the target is stale: teach_station {st.name} --predock")
+    return False, ""
 
 
 def load_stations(path: str | Path = DEFAULT_FILE) -> dict[str, Station]:
@@ -205,6 +229,12 @@ class StationConfig:
     freeze_turn_deg: float = 2.0            # inside the freeze distance, a turn in place only for an odom-propagated heading error above this
     closeup_hard_xy_m: float = 0.06         # an advisory fix this far from the odom prediction is a localisation failure ...
     closeup_hard_yaw_deg: float = 8.0       # ... (the soft 3 cm / 3 deg disagreements are only logged)
+    # signature handover: the predock signature localises from far_m out, the target signature closer in. The offset that links the two is
+    # taught by hand and can be stale by a few cm: the robot STOPS at the handover, settles, and re-anchors the target from a stationary
+    # consensus with the target signature (no jump rule against the predock prediction). A re-anchor bigger than this fails.
+    far_m: float = 0.40
+    handover_max_xy_m: float = 0.06
+    handover_max_yaw_deg: float = 4.0
     # first fix seeded from the map pose (AMCL): search only a tight window around where the map says the robot is
     seed_gate_along_m: float = 0.10
     seed_gate_across_m: float = 0.10
@@ -320,6 +350,9 @@ class StationPlanner:
         self.strafe_y0 = 0.0
         self.strafe_side = 0                         # sign of the last vy command (+1 left): the node widens the lidar corridor there
         self._t_prev: float | None = None
+        self.handover_done = False                   # the target signature has anchored the target (or the dock started inside far_m)
+        self.handover: dict[str, Any] | None = None  # the re-anchor: rem before/after, jump (target frame) -> data + fix_log
+        self._rel_before_handover: Pose | None = None
         self.frozen = False                          # inside freeze_m: target fixed in odom, fixes advisory only
         self.closeup: dict[str, Any] = {"n": 0, "max_xy_m": 0.0, "max_yaw_deg": 0.0}
         self.closeup_fail = ""
@@ -328,6 +361,11 @@ class StationPlanner:
         self.dt = 0.05
 
     # -- helpers ---------------------------------------------------------------
+    @property
+    def use_target(self) -> bool:
+        """True from the signature handover on: localise against the TARGET signature whatever the distance says."""
+        return self.handover_done or self.phase == "handover"
+
     def _fail(self, reason: str, message: str, **data: Any) -> Action:
         self.phase = "failed"
         return Action(phase="failed", done=True, ok=False, reason=reason, message=message, data=self._data(data))
@@ -338,6 +376,7 @@ class StationPlanner:
                              "corrections": self.corrections, "turn_fixes": self.turn_fixes, "reapproach": self.reapproach,
                              "strafe_m": round(self.strafe_used, 4), "psi_max_deg": round(self.psi_max, 2),
                              "frozen": self.frozen, "closeup": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.closeup.items()},
+                             "handover": self.handover, "handover_done": self.handover_done,
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
                              "plan": self.plan_note}
@@ -400,8 +439,13 @@ class StationPlanner:
             self.frozen = True
             self.bad_since = None
             self.plan_note += f" | target frozen at {-self.rel[0]*1000:.0f} mm: dead-reckoning the rest"
+        # signature handover: stop at far_m, settle, re-anchor the target with the target signature (see StationConfig.far_m)
+        if (not self.handover_done and cfg.far_m > 0 and self.d0 is not None and self.rel is not None and not self.frozen
+                and self.phase in ("approach", "wait_fix") and -self.rel[0] <= cfg.far_m):
+            self._begin_handover(o)
+            return self._hold()
         # localisation fix
-        stationary = self.phase in ("acquire", "wait_fix", "settle")
+        stationary = self.phase in ("acquire", "wait_fix", "settle", "handover")
         ready = False
         if o.fix is not None:
             if self.frozen:
@@ -419,8 +463,9 @@ class StationPlanner:
             pass                                                         # no fix is required any more
         elif stationary:
             if not ready and o.t - self.stat_start > cfg.acq_window_s:
+                where = " at the signature handover" if self.phase == "handover" else ""
                 return self._fail("localization", f"no {cfg.acq_n} mutually consistent reliable fixes within "
-                                  f"{cfg.acq_window_s:.0f} s: {self.bad_reason or 'no fix'}")
+                                  f"{cfg.acq_window_s:.0f} s{where}: {self.bad_reason or 'no fix'}")
         elif self.bad_since is not None and o.t - self.bad_since > cfg.bad_fix_fail_s:
             return self._fail("localization", f"localization unreliable for {o.t - self.bad_since:.1f} s: {self.bad_reason}")
         if self.target_in_odom is not None:
@@ -432,6 +477,8 @@ class StationPlanner:
         if o.camera_stop:
             return self._fail("camera_stop", f"camera: {o.camera_stop}")
 
+        if self.phase == "handover":
+            return self._finish_handover(o) if ready else self._hold()
         if stationary:
             return self._decide(o) if ready else self._hold()
         if self.bad_since is not None:        # a fix was rejected: hold still until a good one arrives
@@ -465,7 +512,7 @@ class StationPlanner:
         f = fo.fix
         why = "" if accepted and f.reliable else ("; ".join(f.reasons) if not f.reliable else self.bad_reason)
         self.fix_log.append({
-            "t": round(fo.t - self.t0, 2), "phase": self.phase, "mode": mode, "reliable": bool(f.reliable), "accepted": bool(accepted),
+            "t": round(fo.t - self.t0, 2), "phase": self.phase, "mode": mode, "sig": f.sig or None, "reliable": bool(f.reliable), "accepted": bool(accepted),
             "state": state or ("accepted" if accepted else "rejected"), "why": why[:200],
             "pose": [round(f.pose[0], 4), round(f.pose[1], 4), round(math.degrees(f.pose[2]), 2)],
             "inliers": f"{f.n_inliers}/{f.n_live}", "rms_mm": round(f.rms_m * 1000, 1) if math.isfinite(f.rms_m) else None,
@@ -524,12 +571,16 @@ class StationPlanner:
     def _take_stationary(self, fo: FixObs, t: float) -> bool:
         n0 = len(self.buf)
         stale = fo.t < self.fresh_after
-        ready = self._take_stationary_inner(fo, t)
+        handover = self.phase == "handover"
+        if handover and fo.fix.sig == "predock":
+            self._log_fix(fo, "handover", False, "ignored: still a predock-signature fix")
+            return False
+        ready = self._take_stationary_inner(fo, t, check_prior=not handover)
         state = "waiting for the robot to settle" if stale else "consensus" if ready else "buffered" if len(self.buf) > n0 else "rejected"
-        self._log_fix(fo, "stationary", ready or state == "buffered", state)
+        self._log_fix(fo, "handover" if handover else "stationary", ready or state == "buffered", state)
         return ready
 
-    def _take_stationary_inner(self, fo: FixObs, t: float) -> bool:
+    def _take_stationary_inner(self, fo: FixObs, t: float, check_prior: bool = True) -> bool:
         """Standing still (start, after a turn, final check): average cfg.acq_n mutually consistent reliable fixes taken
         after the robot settled (the lateral position from the predock is only weakly observed, so one fix is not
         trusted); the median becomes the fixed target pose. True once that has happened."""
@@ -556,7 +607,7 @@ class StationPlanner:
                                f"{math.degrees(np.ptp(th)):.1f} deg")
             return False
         med = (float(np.median(xs)), float(np.median(ys)), wrap(float(np.median(th)) + self.buf[-1][0][2]))
-        if self.target_in_odom is not None:
+        if self.target_in_odom is not None and check_prior:
             pred = compose(inverse(self.target_in_odom), fo.odom)
             ok, why = consistent(pred, compose(inverse(med), fo.odom), cfg.shape)
             if not ok:
@@ -570,6 +621,43 @@ class StationPlanner:
         self.buf.clear()
         return True
 
+    # -- signature handover ------------------------------------------------------
+    def _begin_handover(self, o: Obs) -> None:
+        self._rel_before_handover = self.rel
+        self.hold_i = 0.0
+        self.phase = "handover"
+        self.fresh_after = o.t + self.cfg.settle_s
+        self.buf.clear()
+        self.stat_start = o.t
+        self.bad_since = None
+        self.plan_note += f" | handover to the target signature at {-self.rel[0]*1000:.0f} mm: stop, settle, re-anchor"
+
+    def _finish_handover(self, o: Obs) -> Action:
+        """The stationary consensus with the target signature is in (target_in_odom was re-anchored): measure the jump, check it, go on."""
+        cfg = self.cfg
+        before, after = self._rel_before_handover, self.rel
+        dx, dy, dyaw = after[0] - before[0], after[1] - before[1], wrap(after[2] - before[2])
+        jump = math.hypot(dx, dy)
+        self.handover = {"rem_before_m": round(-before[0], 4), "rem_after_m": round(-after[0], 4),
+                         "jump_x_m": round(dx, 4), "jump_y_m": round(dy, 4), "jump_xy_m": round(jump, 4),
+                         "jump_yaw_deg": round(math.degrees(dyaw), 2), "t": round(o.t - self.t0, 2)}
+        self.plan_note += f" | re-anchored by {jump*100:.1f} cm / {math.degrees(dyaw):+.1f} deg"
+        if self.fix_log:
+            self.fix_log[-1]["handover_jump"] = [round(dx, 4), round(dy, 4), round(math.degrees(dyaw), 2)]
+        teach = "teach_station NAME --predock --back 0.70 (after the target was taught)"
+        if jump > cfg.handover_max_xy_m or abs(dyaw) > math.radians(cfg.handover_max_yaw_deg):
+            return self._fail("signature_offset_stale",
+                              f"the target signature puts the robot {jump*100:.1f} cm / {math.degrees(dyaw):+.1f} deg from where the predock signature "
+                              f"and predock_offset said (limit {cfg.handover_max_xy_m*100:.0f} cm / {cfg.handover_max_yaw_deg:.0f} deg): the predock "
+                              f"offset is stale (target re-taught from a new placement?). Re-teach the predock: {teach}")
+        if self.cap is not None and -after[0] > (self.cap - self.advance()) + 0.005:
+            return self._fail("signature_offset_stale",
+                              f"re-anchored to the target signature the table is {-after[0]:.3f} m ahead but only {self.cap - self.advance():.3f} m of "
+                              f"the travel cap is left (the predock offset is {jump*100:.1f} cm stale; the cap stays anchored to the first distance). "
+                              f"Re-teach the predock: {teach}")
+        self.handover_done = True
+        return self._decide(o)
+
     # -- phases ------------------------------------------------------------------
     def _decide(self, o: Obs) -> Action:
         """Stationary, with a fresh good fix: finish, correct, or drive."""
@@ -582,6 +670,8 @@ class StationPlanner:
                 return self._fail("bad_start", f"the target is {rem:.2f} m away; docking starts "
                                   f"{cfg.start_min_m}-{cfg.start_max_m} m out")
             self.cap = rem + cfg.cap_extra_m
+            if rem <= cfg.far_m:
+                self.handover_done = True            # started inside the handover distance: the target signature anchored it from the start
             self.start_odom = self.last_odom
             self.axis = self.target_in_odom[2] if self.target_in_odom is not None else None
         in_tol = (abs(x) <= cfg.tol_xy_m and abs(y) <= cfg.tol_xy_m and abs(psi) <= math.radians(cfg.tol_yaw_deg))
@@ -795,23 +885,26 @@ class StationLocalizer:
     target frame joins them. Falls back to the target signature when there is no predock one."""
 
     def __init__(self, target: Signature, predock: Signature | None, offset: Pose, cfg: ShapeConfig = ShapeConfig(),
-                 far_m: float = 0.40) -> None:
+                 far_m: float = 0.40) -> None:                                  # far_m: StationConfig.far_m
         self.target, self.predock, self.offset, self.cfg, self.far_m = target, predock, offset, cfg, far_m
 
     def fix(self, lidar_xy: np.ndarray, depth3d: np.ndarray, init_rel: Pose, search: bool = False,
-            wide: bool = False, gate: tuple[float, float, float] | None = None) -> Fix:
+            wide: bool = False, gate: tuple[float, float, float] | None = None, force_target: bool = False) -> Fix:
         """wide: wider multi-start grid for the very first fix; gate = (along_m, across_m, yaw_deg) replaces the gate around init_rel."""
         kw: dict[str, Any] = {"wide": wide}
         if gate is not None:
             kw["gate_axes_m"], kw["gate_yaw_deg"] = (gate[0], gate[1]), gate[2]
-        if self.predock is not None and -init_rel[0] > self.far_m:
+        if self.predock is not None and not force_target and -init_rel[0] > self.far_m:
             init_p = compose(inverse(self.offset), init_rel)
             f = localize(lidar_xy, depth3d, self.predock, init_p, self.cfg, search=search, **kw)
             f.pose = compose(self.offset, f.pose)
+            f.sig = "predock"
             return f
         # close to the target the tabletop is hidden by the arms: the height check (identity) is then only logged
         close_up = -init_rel[0] <= self.cfg.height_enforce_beyond_m
-        return localize(lidar_xy, depth3d, self.target, init_rel, self.cfg, search=search, close_up=close_up, **kw)
+        f = localize(lidar_xy, depth3d, self.target, init_rel, self.cfg, search=search, close_up=close_up, **kw)
+        f.sig = "target"
+        return f
 
 
 class LidarDebounce:
