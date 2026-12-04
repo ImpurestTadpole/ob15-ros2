@@ -144,6 +144,19 @@ def _prepare_nav2_params(
     return tmp.name, msgs
 
 
+def resolve_slam_params(arg: str, pkg_share: str) -> str:
+    """slam_toolbox parameter file for slam mode: `slam_params:=` (a path, or a bare name in the package's config/), default slam_toolbox.yaml.
+    A name that does not exist is an error, not a silent fallback: mapping with the wrong tuning looks like a SLAM bug."""
+    arg = (arg or "").strip()
+    if not arg:
+        return os.path.join(pkg_share, "config", "slam_toolbox.yaml")
+    cand = arg if os.sep in arg or arg.startswith("~") else os.path.join(pkg_share, "config", arg)
+    cand = os.path.expanduser(cand)
+    if not os.path.isfile(cand):
+        raise RuntimeError(f"slam_params:={arg!r}: no such file ({cand})")
+    return cand
+
+
 def _nav2_nodes(context, *args, **kwargs):
     pkg_bringup = get_package_share_directory("ob15_description")
 
@@ -209,7 +222,8 @@ def _nav2_nodes(context, *args, **kwargs):
                 )
             )
         )
-        slam_config = os.path.join(pkg_bringup, "config", "slam_toolbox.yaml")
+        slam_config = resolve_slam_params(LaunchConfiguration("slam_params").perform(context), pkg_bringup)
+        actions.append(LogInfo(msg=f"[ob15_description] slam_toolbox parameters: {slam_config}"))
         # Defer SLAM until wheel odom + base_link→lidar_Link TF are up (avoids scan drops at boot).
         # 3.0s wasn't quite enough on Jetson -- "Message Filter dropping message: timestamp
         # earlier than all data in transform cache" fired once at startup (self-recovered,
@@ -602,6 +616,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "speed_mask",
             default_value=_robot_zones_map("speed_mask.yaml"),
+        ),
+        DeclareLaunchArgument(
+            "slam_params",
+            default_value="",
+            description="slam_toolbox parameter file for map_mode:=slam: a path, or a bare file name looked up in this package's "
+            "config/ (e.g. slam_toolbox_mapping.yaml for mapping a new room). Empty = config/slam_toolbox.yaml.",
         ),
         DeclareLaunchArgument(
             "static_map",

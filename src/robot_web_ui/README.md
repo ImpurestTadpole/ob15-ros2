@@ -23,6 +23,8 @@ http://<robot-hostname-or-ip>:8080
 Find the robot's address with `hostname -I` on the robot, or its mDNS name
 (`<hostname>.local`) if avahi is running.
 
+**Operating the robot: see [docs/OPERATOR.md](docs/OPERATOR.md)** (start-up, mapping, teaching a station, DO TASK, failure reasons, safety).
+
 ## GO TO card (named places)
 
 Under the E-STOP bar, on every tab: pick a room or work surface and press **GO**. The

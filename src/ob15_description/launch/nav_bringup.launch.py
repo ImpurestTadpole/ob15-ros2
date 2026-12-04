@@ -292,6 +292,7 @@ def generate_launch_description():
                         "local_costmap_3d": LaunchConfiguration("local_costmap_3d"),
                         "use_costmap_filters": use_filters,
                         "static_map": static_map,
+                        "slam_params": LaunchConfiguration("slam_params"),
                     }.items(),
                 )
             )
@@ -425,6 +426,12 @@ def generate_launch_description():
             DeclareLaunchArgument("rtabmap_start_delay", default_value="2.0"),
             DeclareLaunchArgument("rtabmap_wait_for_transform", default_value="1.0"),
             DeclareLaunchArgument("launch_navigation", default_value="true"),
+            DeclareLaunchArgument(
+                "slam_params",
+                default_value="",
+                description="slam_toolbox parameters for map_mode:=slam: a path or a bare name in config/ "
+                "(slam_toolbox_mapping.yaml = tuned for mapping a new room). Empty = slam_toolbox.yaml.",
+            ),
             DeclareLaunchArgument(
                 "map_mode",
                 default_value="localize",

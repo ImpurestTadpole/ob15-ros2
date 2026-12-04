@@ -30,6 +30,8 @@ class Ext:
         self.teach = jobs.JobProcess("teach_station")
         self.stack = jobs.JobProcess("nav_stack")
         self.explore = jobs.JobProcess("explore")
+        self.selftest = jobs.JobProcess("selftest")
+        self.selftest_json = self.missions_dir / "selftest.json"
         self.zones_file: str | Path | None = None       # default: robot_zones/config/apartment_zones.yaml (read only)
         self.zones_overlay = self.missions_dir / "zones.yaml"     # zones drawn in the panel
         self.maps_dir = Path(maps_dir or jobs.MAPS_DIR).expanduser()
@@ -93,6 +95,8 @@ class Ext:
     def needs_token(self, path: str, payload: dict) -> bool:
         if self.token is None or path in OPEN_POSTS:
             return False
+        if path == "/api/selftest/run" and not payload.get("motion") and not payload.get("estop_roundtrip"):
+            return False                                  # read-only checks move nothing and touch nothing
         if path == "/api/estop" and bool(payload.get("state", True)):      # latching the e-stop is always allowed
             return False
         return True
@@ -104,6 +108,7 @@ class Ext:
         self.mission.stop()
         self.teach.stop()
         self.explore.stop(timeout_s=20.0, kill=False)
+        self.selftest.stop(timeout_s=10.0, kill=False)       # selftest zeroes the base itself on SIGTERM
         # the nav stack is deliberately NOT stopped when the panel exits: restarting the panel must not kill the robot's stack
 
     def _stack_external(self) -> list[str]:
@@ -160,6 +165,9 @@ class Ext:
                             "startup": rd.startup_state(b.readiness() if b.available else [],
                                                         (time.time() - self.stack.started_at) if self.stack.started_at else None,
                                                         self.stack.running())})
+        if path == "/api/selftest":
+            return _j(200, {"job": self.selftest.status(), "report": jobs.read_selftest(self.selftest_json),
+                            "motion": {k: {"what": v[0], "moves": v[1], "needs": v[2]} for k, v in jobs.SELFTEST_MOTION.items()}})
         if path == "/api/system":
             info = jobs.system_info()
             info["panel_uptime_s"] = round(time.time() - self.started, 1)
@@ -340,7 +348,8 @@ class Ext:
             if self.mission.running() or self.teach.running():
                 return _j(409, {"error": "a mission is running"})
             try:
-                cmd = jobs.stack_cmd(str(p.get("mode", "")), str(p.get("map", "")), imu=str(p.get("imu", "bno055")))
+                cmd = jobs.stack_cmd(str(p.get("mode", "")), str(p.get("map", "")), imu=str(p.get("imu", "bno055")),
+                                     mapping_tuned=bool(p.get("mapping_tuned", True)))
                 self.stack.start(cmd)
             except (ValueError, RuntimeError, OSError) as exc:
                 return _j(400, {"error": str(exc)})
@@ -352,6 +361,30 @@ class Ext:
                 return _j(409, {"error": "a mission is running or the base is being driven"})
             self.stack.stop(timeout_s=20.0)
             return _j(200, {"ok": True})
+        if path == "/api/selftest/run":
+            motion = [str(m) for m in (p.get("motion") or [])]
+            roundtrip = bool(p.get("estop_roundtrip"))
+            if self.selftest.running():
+                return _j(409, {"error": "a self-test is already running"})
+            if self.mission.running() or self.teach.running() or self.explore.running() or b._drive_active:
+                return _j(409, {"error": "something else is moving the robot (mission / teach / explore / manual drive): the self-test needs the base to itself"})
+            if motion:
+                if not p.get("confirm"):
+                    return _j(400, {"error": "tick 'I am at the e-stop and the way is clear' to run motion tests"})
+                blocked = self.gate("drive")
+                if blocked:
+                    return blocked
+            try:
+                cmd = jobs.selftest_cmd(self.selftest_json, motion, roundtrip, bool(p.get("confirm")))
+                self.missions_dir.mkdir(parents=True, exist_ok=True)
+                self.selftest.start(cmd)
+            except (ValueError, RuntimeError, OSError) as exc:
+                return _j(400, {"error": str(exc)})
+            return _j(200, {"ok": True, "cmd": " ".join(cmd)})
+        if path == "/api/selftest/stop":
+            if self.selftest.running():
+                self.selftest.stop(timeout_s=10.0, kill=False)      # SIGTERM: the tool publishes zero and exits
+            return _j(200, {"ok": True, "running": self.selftest.running()})
         if path == "/api/explore/start":
             if not b.available:
                 return _j(503, {"error": b.error})

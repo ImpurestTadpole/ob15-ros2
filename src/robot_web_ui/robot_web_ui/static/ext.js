@@ -177,6 +177,7 @@
        <div class="xrow"><button class="xbtn" id="dPlan">PLAN (no motion)</button><button class="xbtn go" id="dRun">RUN TASK</button></div>
        <div class="xlog" id="dOut"></div></div>
      <div class="xcard"><h3>MAPPING <span class="muted">stack must be in SLAM mode</span></h3>
+       <div class="muted">Guided: drive on the DRIVE tab (slowly) while the map builds, then SAVE MAP NOW. Or EXPLORE &amp; MAP and let it fill in the rest; stop it any time and carry on by hand.</div>
        <div class="xrow"><input type="text" id="xName" placeholder="new map name"><label>fence <input type="number" id="xFence" value="2.5" min="1" max="6" step="0.5" style="width:70px"> m</label><label>max <input type="number" id="xMax" value="15" min="1" max="30" style="width:60px"> min</label></div>
        <div class="xrow"><label><input type="checkbox" id="xDry"> dry run (show the goal, no motion)</label><label><input type="checkbox" id="xOver"> overwrite</label></div>
        <div class="xrow"><button class="xbtn go" id="xStart">EXPLORE &amp; MAP</button><button class="xbtn warn" id="xStop">STOP EXPLORING</button></div>
@@ -273,8 +274,14 @@
   function buildSystem() { $("#panel-system").innerHTML = `<div class="xgrid"><div class="xcard"><h3>HOST</h3><div id="sysinfo" class="muted">…</div></div>
      <div class="xcard"><h3>NAV STACK <span class="muted">sensors, base, Nav2, safety</span></h3><div id="stackinfo" class="muted">…</div>
        <div class="xrow"><select id="stMode"><option value="localize">LOCALIZE on a saved map (Go to, named places)</option><option value="slam">MAP: build a new map (SLAM)</option></select><select id="stMap"></select></div>
+       <div class="xrow" id="stTuneRow"><label><input type="checkbox" id="stTune" checked> mapping tuning (more scans from a slow drive, keeps thin walls)</label></div>
        <div class="xrow"><label>IMU <select id="stImu"><option value="bno055" selected>bno055 + EKF (default, calibrated)</option><option value="none">none: wheel odometry only, no EKF</option><option value="icm20948">icm20948 + EKF</option></select></label></div>
        <div class="xrow"><button class="xbtn go" id="stStart">START STACK</button><button class="xbtn warn" id="stStop">STOP STACK</button></div><div class="xlog" id="stlog"></div></div>
+     <div class="xcard" style="grid-column:1/-1"><h3>SELF-TEST <span class="muted">pass/fail with numbers</span></h3><div id="stSummary" class="muted">…</div>
+       <div class="xrow"><button class="xbtn go" id="stRun">RUN CHECKS <span class="muted">(read-only, ~15 s)</span></button><label><input type="checkbox" id="stRound"> also latch + clear the e-stop once</label><button class="xbtn warn" id="stAbort">STOP</button></div>
+       <details><summary>Guided motion tests (the robot moves)</summary><div id="stMotion"></div>
+         <div class="xrow"><label><input type="checkbox" id="stAtEstop"> I am next to the e-stop and the way is clear</label><button class="xbtn warn" id="stRunMotion">RUN SELECTED MOTION TESTS</button></div></details>
+       <div id="stTable"></div><div class="xlog" id="stLog" style="max-height:120px"></div></div>
      <div class="xcard"><h3>SAFETY &amp; NAV</h3><div id="sysnav" class="muted">…</div></div>
      <div class="xcard"><h3>MISSION EVENTS</h3><div class="xlog" id="events"></div></div>
      <div class="xcard"><h3>ROS NODES</h3><div class="xlog" id="nodes"></div></div></div>`; }
@@ -283,17 +290,37 @@
       const cur = mi.source === "slam" ? "building a map (SLAM)" : mi.source === "saved" ? `localizing on <b>${esc(mi.name || "saved map")}</b>` : "no map yet";
       $("#stackinfo").innerHTML = `now: ${cur}${k.external.length ? `<br>running from a terminal: ${esc(k.external.join(", "))}` : ""}${k.job.running ? "<br>started by this panel" : ""}${(() => { const u = k.startup || {}; if (u.state === "starting") return `<br><span class="badge">STARTING ${f(u.elapsed, 0)} s</span> waiting for: ${u.waiting.map(esc).join("; ")}`; if (u.state === "timeout") return `<br><span class="badge bad">NOT READY after ${f(u.elapsed, 0)} s</span> ${u.waiting.map(esc).join("; ")}`; if (u.state === "ready") return '<br><span class="badge ok">STACK READY</span>'; return ""; })()}${(() => { const st = ST.state || {}; const ok = st.available && st.nav_server && st.pose; return `<br>ready for Go to: ${ok ? '<span class="badge ok">yes</span>' : '<span class="badge bad">not yet</span> <span class="muted">needs Nav2 up and a map pose (set the initial pose on DRIVE)</span>'}`; })()}`;
       const sel = $("#stMap"), keep = sel.value; sel.innerHTML = k.maps.map(m => `<option value="${esc(m.path)}">${esc(m.name)}</option>`).join(""); if (keep) sel.value = keep;
-      $("#stMap").style.display = $("#stMode").value === "localize" ? "" : "none";
+      $("#stMap").style.display = $("#stMode").value === "localize" ? "" : "none"; $("#stTuneRow").style.display = $("#stMode").value === "slam" ? "" : "none";
       $("#stlog").textContent = k.job.log.slice(-25).join("\n");
       $("#stStart").onclick = async () => { const mode = $("#stMode").value;
         if (!(await confirmModal(mode === "slam" ? "Start the nav stack and build a new map?" : `Start the nav stack localized on ${$("#stMap").selectedOptions[0]?.text}? Sensors and base will come up.`, "START"))) return;
-        try { await post("/api/stack/start", { mode, map: $("#stMap").value, imu: $("#stImu").value }); toast("starting…"); } catch (e) { toast(e.message, true); } };
+        try { await post("/api/stack/start", { mode, map: $("#stMap").value, imu: $("#stImu").value, mapping_tuned: $("#stTune").checked }); toast("starting…"); } catch (e) { toast(e.message, true); } };
       $("#stStop").onclick = async () => { if (!(await confirmModal("Stop the nav stack that this panel started?", "STOP"))) return;
         try { await post("/api/stack/stop"); toast("stopped"); } catch (e) { toast(e.message, true); } };
     } catch (e) { /* offline */ }
   }
+  let STMOTION = null;
+  async function refreshSelftest() {
+    try { const r = await api("/api/selftest"), rep = r.report;
+      if (!STMOTION) { STMOTION = r.motion;
+        $("#stMotion").innerHTML = Object.entries(r.motion).map(([k, v]) => `<div class="xrow"><label><input type="checkbox" class="stm" value="${esc(k)}"> <b>${esc(k)}</b> ${esc(v.what)}</label><span class="muted">moves: ${esc(v.moves)} · needs: ${esc(v.needs)}</span></div>`).join("");
+        $("#stRun").onclick = async () => { try { await post("/api/selftest/run", { estop_roundtrip: $("#stRound").checked }); toast("self-test running"); refreshSelftest(); } catch (e) { toast(e.message, true); } };
+        $("#stAbort").onclick = async () => { try { await post("/api/selftest/stop"); toast("stopping"); } catch (e) { toast(e.message, true); } };
+        $("#stRunMotion").onclick = async () => { const motion = [...document.querySelectorAll(".stm:checked")].map(x => x.value);
+          if (!motion.length) return toast("tick at least one test", true);
+          if (!(await confirmModal(`Run ${motion.join(", ")}? The robot WILL MOVE${motion.includes("estop_stop") ? " and the e-stop will be left LATCHED" : ""}. Stay at the e-stop.`, "MOVE THE ROBOT"))) return;
+          try { await post("/api/selftest/run", { motion, confirm: $("#stAtEstop").checked, estop_roundtrip: $("#stRound").checked }); toast("motion tests starting in a moment"); refreshSelftest(); } catch (e) { toast(e.message, true); } };
+      }
+      const run = r.job.running;
+      $("#stRun").disabled = run; $("#stRunMotion").disabled = run;
+      const cls = { PASS: "ok", WARN: "", FAIL: "bad", SKIP: "" };
+      $("#stSummary").innerHTML = run ? '<span class="badge">RUNNING…</span>' : rep ? `<span class="badge ${rep.summary.ok ? "ok" : "bad"}">${rep.summary.ok ? "NO FAILURES" : rep.summary.FAIL + " FAILED"}</span> ${rep.summary.PASS} pass · ${rep.summary.WARN} warn · ${rep.summary.SKIP} skipped · ${f(rep.age_s / 60, 0)} min ago${rep.meta && rep.meta.motion && rep.meta.motion.length ? " · with motion" : ""}` : "no report yet: run the checks";
+      $("#stTable").innerHTML = rep && !run ? `<table class="xtable">${rep.results.map(x => `<tr><td><span class="badge ${cls[x.status] || ""}">${esc(x.status)}</span></td><td>${esc(x.title)}${x.group === "motion" ? ' <span class="muted">(motion)</span>' : ""}</td><td>${x.value == null ? "" : esc(typeof x.value === "number" ? +x.value.toPrecision(3) : x.value)}</td><td class="muted">${esc(x.limit)}</td><td class="muted">${esc(x.detail)}</td></tr>`).join("")}</table>` : "";
+      $("#stLog").textContent = run || (rep == null) ? r.job.log.slice(-12).join("\n") : "";
+    } catch (e) { /* offline */ }
+  }
   async function refreshSystem() {
-    refreshStack();
+    refreshStack(); refreshSelftest();
     try { const s = await api("/api/system");
       $("#sysinfo").innerHTML = `load ${(s.load || []).join(" / ")} (${s.cpus} cpus)<br>memory ${f(s.mem_used_pct, 0)} %<br>${(s.temps || []).map(t => `${esc(t.zone)} ${t.c} °C`).join("<br>")}<br>up ${f((s.uptime_s || 0) / 3600, 1)} h · panel ${f((s.panel_uptime_s || 0) / 60, 0)} min`;
       $("#nodes").textContent = (s.nodes || []).join("\n") || (s.ros ? "none" : "ROS bridge not available"); } catch (e) { /* offline */ }

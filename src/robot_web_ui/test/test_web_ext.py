@@ -250,7 +250,9 @@ def test_stack_commands(tmp_path):
     (tmp_path / "keepout_mask.yaml").write_text("image: k.pgm\n")
     maps = jobs.list_stack_maps([str(tmp_path)])
     assert [m["name"] for m in maps] == ["apartment", "room"]                       # filter masks are not maps
-    assert jobs.stack_cmd("slam") == ["ros2", "launch", "ob15_description", "nav_bringup.launch.py", "imu_type:=bno055", "map_mode:=slam"]   # bno055 + EKF is the default
+    assert jobs.stack_cmd("slam") == ["ros2", "launch", "ob15_description", "nav_bringup.launch.py", "imu_type:=bno055", "map_mode:=slam",
+                                      "slam_params:=slam_toolbox_mapping.yaml"]   # bno055 + EKF is the default; a new map uses the mapping tuning
+    assert not any(a.startswith("slam_params") for a in jobs.stack_cmd("slam", mapping_tuned=False))
     assert "imu_type:=icm20948" in jobs.stack_cmd("slam", imu="icm20948")
     with pytest.raises(ValueError):
         jobs.stack_cmd("slam", imu="bogus")
@@ -258,6 +260,7 @@ def test_stack_commands(tmp_path):
     # in ~/ros_maps) must turn them off
     c = jobs.stack_cmd("localize", str(tmp_path / "apartment.yaml"), maps)
     assert "map_mode:=localize" in c and "use_costmap_filters:=false" in c
+    assert not any(x.startswith("slam_params") for x in c)
     rz = tmp_path / "robot_zones" / "maps"
     rz.mkdir(parents=True)
     (rz / "apartment_lidar.yaml").write_text("image: l.pgm")
@@ -669,3 +672,52 @@ def test_set_predock_button_runs_the_measure_only_mission(env):
     assert started[0][:5] == ["ros2", "run", "ob15_mission", "set_predock", "t1"]
     bridge.missing = [not_ready_item("tf_odom", ("drive", "nav", "mission", "pose"))]       # a broken base frame still blocks it
     assert call(port, "/api/stations/set_predock", {"station": "t1"}, token="s3cret")[0] == 409
+
+
+# ── self-test ─────────────────────────────────────────────────────────────────
+def test_selftest_cmd_builds_only_known_tests_and_needs_the_confirmation():
+    base = jobs.selftest_cmd("/tmp/x.json")
+    assert base[:4] == ["ros2", "run", "ob15_description", "selftest"] and "--motion" not in base and "--i-am-at-the-estop" not in base
+    with pytest.raises(ValueError):
+        jobs.selftest_cmd("/tmp/x.json", ["fwd10"], at_estop=False)
+    with pytest.raises(ValueError):
+        jobs.selftest_cmd("/tmp/x.json", ["rm -rf"], at_estop=True)
+    c = jobs.selftest_cmd("/tmp/x.json", ["estop_stop", "fwd10", "fwd10"], True, True)
+    assert c[c.index("--motion") + 1:c.index("--motion") + 3] == ["fwd10", "estop_stop"] and "--i-am-at-the-estop" in c and "--estop-roundtrip" in c   # latching test runs last
+
+
+def test_selftest_report_is_read_with_its_age(tmp_path):
+    assert jobs.read_selftest(tmp_path / "none.json") is None
+    (tmp_path / "r.json").write_text(json.dumps({"summary": {"ok": True}, "results": []}))
+    assert jobs.read_selftest(tmp_path / "r.json")["age_s"] >= 0
+    (tmp_path / "bad.json").write_text("{")
+    assert jobs.read_selftest(tmp_path / "bad.json") is None
+
+
+def test_selftest_endpoints_gate_motion(env):
+    port, bridge, ext, d = env
+    started = []
+    ext.selftest.start = lambda cmd, cwd=None: started.append(cmd)
+    assert call(port, "/api/selftest")[0] == 200 and set(json.loads(call(port, "/api/selftest")[1])["motion"]) >= {"fwd10", "spin_truth"}
+    assert call(port, "/api/selftest/run", {})[0] == 200 and "--motion" not in started[-1]          # read-only: no token needed
+    assert call(port, "/api/selftest/run", {"motion": ["fwd10"], "confirm": True})[0] == 401          # motion needs the token
+    assert call(port, "/api/selftest/run", {"estop_roundtrip": True})[0] == 401                       # so does touching the e-stop
+    assert call(port, "/api/selftest/run", {"motion": ["fwd10"]}, token="s3cret")[0] == 400           # ... and the confirmation
+    bridge._drive_active = True
+    assert call(port, "/api/selftest/run", {"motion": ["fwd10"], "confirm": True}, token="s3cret")[0] == 409
+    bridge._drive_active = False
+    ext.gate = lambda need: None
+    code, _ = call(port, "/api/selftest/run", {"motion": ["fwd10", "turn90"], "confirm": True}, token="s3cret")
+    assert code == 200 and started[-1][started[-1].index("--motion") + 1:][:2] == ["fwd10", "turn90"]
+    assert call(port, "/api/selftest/run", {"motion": ["bogus"], "confirm": True}, token="s3cret")[0] == 400
+
+
+def test_selftest_motion_is_refused_when_the_robot_is_not_ready(env):
+    port, bridge, ext, d = env
+    started = []
+    ext.selftest.start = lambda cmd, cwd=None: started.append(cmd)
+    bridge.not_ready = lambda need: [{"detail": "e-stop latched"}]
+    code, body = call(port, "/api/selftest/run", {"motion": ["fwd10"], "confirm": True}, token="s3cret")
+    assert code == 409 and b"e-stop" in body and not started
+    code, _ = call(port, "/api/selftest/run", {})                 # the read-only checks are still allowed (they report the e-stop themselves)
+    assert code == 200 and started

@@ -1,0 +1,144 @@
+# slam_toolbox parameters for MAPPING a new room (guided / explored): a densely sampled pose graph and a map that keeps thin walls.
+#
+# Same as config/slam_toolbox.yaml except three values (each marked "MAPPING:" below):
+#   minimum_travel_distance  0.12 -> 0.06   more scans from a slow drive
+#   minimum_time_interval    0.22 -> 0.30   keeps the node rate in check (Karto "unable to get pointer in probability search" #642)
+#   occupancy_threshold      0.60 -> 0.30   walls seen from few viewpoints reach the grid
+#
+# Use:  ros2 launch ob15_description nav_bringup.launch.py map_mode:=slam slam_params:=slam_toolbox_mapping.yaml
+# (a bare file name is looked up in this package's config/; a path is used as it is). Go back to the default for everything else.
+# If Karto errors appear (#642), raise minimum_travel_distance toward 0.09; if the map shows speckle, raise occupancy_threshold toward 0.4.
+# Drive slowly (<= 0.15 m/s, spins <= 0.4 rad/s): slip is what corrupts the pose graph, not the sampling.
+#
+# ---- the default file's header follows ----------------------------------------------------------------------------------
+# slam_toolbox parameters for Bob-1
+# Online asynchronous SLAM — best for real-time mapping on limited compute.
+#
+# Obstacle avoidance while driving goals is handled by Nav2 (local/global costmaps,
+# DWB controller), not by slam_toolbox. slam_toolbox builds /map from laser scans;
+# Nav2 overlays rolling obstacles on top for navigation (see config/nav2_params.yaml).
+#
+# Frames must match the URDF:
+#   map → odom  (published by slam_toolbox)
+#   odom → base_link  (kiwi_drive_node, or ekf_filter_node when using imu.launch.py)
+#   base_link → lidar_Link  (published by robot_state_publisher, fixed joint)
+#
+# Tuning note: very small minimum_travel_* / large scan_buffer / tight
+# minimum_time_interval can trigger Karto
+# "Mapper FATAL ERROR - unable to get pointer in probability search!"
+# (see slam_toolbox issue #642). If that appears, nudge minimum_* up slightly.
+#
+# Ghost walls / scan rotated vs map during fast turns: kiwi wheels slip; wheel odom lies.
+# Fix stack: (1) use_imu:=true so EKF fuses gyro vyaw (bringup), (2) raise *_variance_penalty
+# so scan matching pulls pose harder than bad odom, (3) denser nodes during rotation
+# (minimum_travel_heading), (4) wider correlation search when odom jumps.
+# Operational: slower spins and strafes while mapping reduce slip — Nav2 limits capped below.
+
+slam_toolbox:
+  ros__parameters:
+
+    # ── Frames ────────────────────────────────────────────────────────────
+    odom_frame:    odom
+    map_frame:     map
+    base_frame:    base_link
+    scan_topic:    /scan
+    # Depth of tf2_ros::MessageFilter(LaserScan): waits for scan time + odom_frame TF.
+    # Upstream default is 1 — with Nav2 running, TF can lag slightly → "queue is full"
+    # and dropped lidar_Link scans. 20–40 is typical for real robots.
+    scan_queue_size:   30
+    mode:          mapping      # "mapping" or "localization"
+    use_map_saver: true
+
+    # ── Performance ───────────────────────────────────────────────────────
+    solver_plugin:             solver_plugins::CeresSolver
+    ceres_linear_solver:       SPARSE_NORMAL_CHOLESKY
+    ceres_preconditioner:      SCHUR_JACOBI
+    ceres_trust_strategy:      LEVENBERG_MARQUARDT
+    ceres_dogleg_type:         TRADITIONAL_DOGLEG
+    ceres_loss_function:       None
+    stack_size_to_use:         40000000   # Jetson default stack is small; needed for serialize
+    enable_interactive_mode:   true
+
+    # ── Map parameters ────────────────────────────────────────────────────
+    resolution:          0.05      # metres per cell
+    min_laser_range:     0.12      # LD06 blind zone / noise
+    max_laser_range:     6.0       # LD06 max reliable range (m)
+    # Full occupancy grid re-render period (Nav2 global_costmap static layer uses /map).
+    # Lower = fresher map / fewer “stale wall” feelings while driving; higher CPU.
+    # If Jetson pegs CPU, raise toward 1.5–2.0 s. “Message Filter queue is full” → scan_queue_size.
+    map_update_interval:   1.0       # s — was 3.0; ~1 Hz map grid keeps up better with motion
+
+    # Motion thresholds — denser graph during rotation/strafe reduces “double walls” when
+    # odom slips between scans (holonomic). Too aggressive → Karto #642 risk on Jetson.
+    minimum_travel_distance: 0.06   # MAPPING: a scan is only processed after this much translation; 12 cm drops most scans of a slow guided drive, so few viewpoints reach the map (was 0.12 in slam_toolbox.yaml)
+    minimum_travel_heading:  0.05   # rad (~2.9°) — more pose nodes per turn than 0.08
+    minimum_time_interval:   0.30   # MAPPING: paired with the smaller travel distance: keeps the node rate where the Karto #642 error did not appear (was 0.22 in slam_toolbox.yaml)
+
+    # ── Scan matching ─────────────────────────────────────────────────────
+    use_scan_matching:   true
+    use_scan_barycenter: true
+
+    # More buffered scans → context after fast translation / spin before loop closure.
+    scan_buffer_size:                 28
+    scan_buffer_maximum_scan_distance: 12.0
+    # Slightly stricter — reject weak scan-to-scan links that cause duplicate walls.
+    link_match_minimum_response_fine:  0.14
+    link_scan_maximum_distance:        3.5
+    loop_search_maximum_distance:      3.5
+
+    # Wider correlation search when wheel odom jumps (slip) vs true pose from lidar.
+    # Karto enforces correlation_search_space_smear_deviation ∈ [0.005, 0.1] — do not exceed 0.1.
+    correlation_search_space_dimension:    1.0
+    correlation_search_space_resolution:   0.01
+    correlation_search_space_smear_deviation: 0.1
+
+    # Higher = treat wheel odometry as noisier → Ceres trusts laser scan matches more.
+    # Critical for holonomic spin/strafe where encoders drift.
+    distance_variance_penalty: 1.0
+    angle_variance_penalty:    2.5
+
+    fine_search_angle_offset:   0.00349
+    # ~35° each side — recover scan alignment when odom yaw is badly wrong mid-turn.
+    coarse_search_angle_offset: 0.61
+    coarse_angle_resolution:    0.0349
+    minimum_angle_penalty:      0.9
+    minimum_distance_penalty:   0.5
+    use_response_expansion:       true
+    min_pass_through:           2
+    # Higher → drop faint LD06 noise; too high can erase thin real walls — tune if map looks sparse.
+    occupancy_threshold:        0.30   # MAPPING: a wall seen from a few viewpoints rarely reaches 0.60 and is left out of the saved map (was 0.60 in slam_toolbox.yaml)
+    do_loop_closing:     true
+    loop_search_distance: 3.0
+    loop_search_space_dimension:    8.0
+    loop_search_space_resolution:   0.05
+    loop_search_space_smear_deviation: 0.03
+    loop_match_minimum_chain_size:          10
+    loop_match_maximum_variance_coarse:     3.0
+    loop_match_minimum_response_coarse:     0.35
+    loop_match_minimum_response_fine:       0.45
+
+    # ── Serialisation (saving / loading maps) ─────────────────────────────
+    map_file_name:       ""
+    map_start_at_dock:   false
+
+    # ── Map memory / occupancy persistence ────────────────────────────────
+    # slam_toolbox stores the full pose graph; past scans are NEVER discarded.
+    # The occupancy grid is re-rendered from ALL accumulated scans on every
+    # map_update_interval (see map_update_interval above, seconds).  This means:
+    #   • Obstacles the robot has seen and driven away from remain on the map.
+    #   • The robot does NOT need to be looking at an area for it to stay mapped.
+    # The only way cells get "un-mapped" is if a later scan re-observes the same
+    # area from a corrected pose and marks it free — which is correct behaviour.
+    #
+    # If you see walls vanishing between map updates, increase map_update_interval
+    # (longer between full re-renders). If the map lags visible changes, lower it.
+    #
+    # occupancy_threshold controls what probability counts as occupied (0.60 = 60%).
+    # Higher values drop faint LD06 speckle; if real thin walls disappear on /map, lower slightly.
+
+    # ── Misc ──────────────────────────────────────────────────────────────
+    debug_logging:       false
+    throttle_scans:      2          # every 2nd scan → less CPU; pair with scan_queue_size above
+    transform_publish_period: 0.02  # 50 Hz map→odom so RViz tracks motion
+    transform_timeout:    0.35
+    tf_buffer_duration:   30.0

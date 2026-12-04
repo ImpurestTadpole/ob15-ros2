@@ -306,14 +306,17 @@ def list_stack_maps(dirs: list[str] | None = None) -> list[dict]:
     return out
 
 
-def stack_cmd(mode: str, map_path: str = "", maps: list[dict] | None = None, imu: str = "bno055") -> list[str]:
-    """slam: build a new map while navigating. localize: AMCL on a saved map (needed by Go to / named places)."""
+MAPPING_SLAM_PARAMS = "slam_toolbox_mapping.yaml"      # ob15_description/config: denser pose graph, keeps thin walls (needs the launch arg slam_params:=)
+
+
+def stack_cmd(mode: str, map_path: str = "", maps: list[dict] | None = None, imu: str = "bno055", mapping_tuned: bool = True) -> list[str]:
+    """slam: build a new map while navigating (slam_toolbox with the mapping tuning unless mapping_tuned=False). localize: AMCL on a saved map (needed by Go to / named places)."""
     if imu not in ("none", "icm20948", "bno055"):
         raise ValueError("imu must be none, icm20948 or bno055")
     # bno055 (default since 2026-12-04: working, and calibrated with the wheels) turns the EKF on; none = wheel odometry only.
     base = ["ros2", "launch", "ob15_description", "nav_bringup.launch.py", f"imu_type:={imu}"]
     if mode == "slam":
-        return base + ["map_mode:=slam"]
+        return base + ["map_mode:=slam"] + ([f"slam_params:={MAPPING_SLAM_PARAMS}"] if mapping_tuned else [])
     if mode == "localize":
         known = {m["path"] for m in (maps if maps is not None else list_stack_maps())}
         if map_path not in known:
@@ -442,3 +445,42 @@ def retag_live(waypoints_file: Path, stations_file: Path, new_id: str) -> list[s
         if len(changed) > n:
             dump(p, data)
     return changed
+
+
+# ── self-test (ob15_description selftest) ─────────────────────────────────────
+SELFTEST_MOTION = {          # name -> (what it does, how far the robot moves, what it needs around it)
+    "fwd10": ("10 cm forward: odometry vs the lidar's wall distance", "10 cm", "a wall 0.6 m to 6 m straight ahead"),
+    "turn90": ("90 degree turn: wheels vs gyro vs scan match", "turns 90 deg in place", "0.6 m clear all around"),
+    "ramp": ("limiter acceleration ramp and watchdog", "about 10 cm", "a wall at least 0.9 m ahead"),
+    "linear_scale": ("1 m straight line: checks wheel_radius against the lidar", "1 m", "a wall 1.7 m to 6 m straight ahead"),
+    "spin_truth": ("full turns CCW and CW at two speeds, scan match as truth", "4 full turns in place", "0.6 m clear all around"),
+    "estop_stop": ("e-stop latched while moving: distance to standstill", "about 10 cm, ENDS WITH THE E-STOP LATCHED", "a wall at least 0.9 m ahead"),
+}
+
+
+def selftest_cmd(json_path: str | Path, motion: list[str] | None = None, estop_roundtrip: bool = False, at_estop: bool = False) -> list[str]:
+    cmd = ["ros2", "run", "ob15_description", "selftest", "--json", str(json_path)]
+    if estop_roundtrip:
+        cmd.append("--estop-roundtrip")
+    motion = list(dict.fromkeys(motion or []))
+    bad = [m for m in motion if m not in SELFTEST_MOTION]
+    if bad:
+        raise ValueError(f"unknown self-test: {', '.join(bad)}")
+    if motion:
+        if not at_estop:
+            raise ValueError("motion tests need the confirmation that you are at the e-stop with the way clear")
+        if "estop_stop" in motion:                       # it ends with the e-stop latched, so it always runs last
+            motion = [m for m in motion if m != "estop_stop"] + ["estop_stop"]
+        cmd += ["--motion", *motion, "--i-am-at-the-estop", "--no-countdown"]
+    return cmd
+
+
+def read_selftest(path: str | Path) -> dict | None:
+    """The last self-test report (selftest --json), or None. Age in seconds is added as `age_s`."""
+    try:
+        p = Path(path)
+        rep = json.loads(p.read_text())
+        rep["age_s"] = round(time.time() - p.stat().st_mtime, 1)
+        return rep
+    except (OSError, ValueError):
+        return None
