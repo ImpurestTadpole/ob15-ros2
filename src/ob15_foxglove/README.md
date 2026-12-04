@@ -78,6 +78,15 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 
 **z is always up.** Every 3D panel has an explicit `followMode`: the Navigate view is top-down on the map frame (`follow-none`; poses it publishes are in `map`, which `nav_relay` requires); the Drive view follows `base_link` by **position only** (`follow-position`), so the camera never takes the robot's roll / pitch / yaw. No layout uses `follow-pose` or `follow-heading`. Because a click in the Drive tab's 3D view would be in the display frame `base_link`, `nav_relay` refuses it with "goal frame is 'base_link', not 'map'": click goals on the Navigate tab.
 
+## The OB15 Operator panel (extension, optional)
+
+`extension/ob15-operator/` is a Foxglove extension (TypeScript, built on the laptop that runs Foxglove, not on the robot): one panel with the status and e-stop badges,
+STOP, a **dropdown of saved positions** (GO TO POSITION, check only, SAVE POSITION HERE), a **dropdown of tasks** (PLAN, START TASK with a second confirming press),
+SAVE MAP, and the robot's last reply, plan steps and error. It uses only the topics and services above, so it works in the interact / drive / tasks profiles and cannot do
+anything the buttons cannot; it never clears the e-stop. It greys out what the robot would refuse and shows the robot's reason.
+Build and install: `cd extension/ob15-operator && npm ci && npm test && npm run package`, then drag `ob15.ob15-operator-0.1.0.foxe` onto Foxglove and add the panel
+"OB15 Operator" (see the extension's README). Its tests include a contract check against `../ob15_interfaces`.
+
 ## Click to navigate (interact and drive)
 
 In the 3D panel pick the **Publish pose** tool (toolbar, top right of the panel), click the goal on the map and drag to set the heading. The pose goes to `/ob15/nav_goal`; `nav_relay` checks it and sends it to Nav2's
