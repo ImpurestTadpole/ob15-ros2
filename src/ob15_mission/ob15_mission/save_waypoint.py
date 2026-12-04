@@ -33,7 +33,7 @@ def main() -> None:
         wps = load_waypoints(a.file)
         print(f"{a.file}: {len(wps)} waypoint(s)")
         for w in wps.values():
-            print(f"  {w.name:24s} x={w.x:+.3f} y={w.y:+.3f} yaw={math.degrees(w.yaw):+.1f} deg  [{w.frame_id}]")
+            print(f"  {w.name:24s} x={w.x:+.3f} y={w.y:+.3f} yaw={math.degrees(w.yaw):+.1f} deg  [{w.frame_id}] map={w.map_id or '(untagged)'}")
         if not a.name:
             return
 
@@ -57,9 +57,11 @@ def main() -> None:
         raise SystemExit(f"No {a.frame} -> base_link transform. Is nav_bringup (SLAM or AMCL) running?")
     q = tf.rotation
     yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-    pose = NavPose(a.name, tf.translation.x, tf.translation.y, yaw, a.frame)
+    from ob15_mission.mapid import fetch_current_map_id
+    mid = fetch_current_map_id(node) or ""
+    pose = NavPose(a.name, tf.translation.x, tf.translation.y, yaw, a.frame, mid)
     upsert_waypoint(a.file, pose, a.note)
-    print(f"saved {a.name}: x={pose.x:+.3f} y={pose.y:+.3f} yaw={math.degrees(yaw):+.1f} deg -> {a.file}")
+    print(f"saved {a.name}: x={pose.x:+.3f} y={pose.y:+.3f} yaw={math.degrees(yaw):+.1f} deg on map {mid or '(unknown: not tagged)'} -> {a.file}")
     node.destroy_node()
     rclpy.try_shutdown()
 

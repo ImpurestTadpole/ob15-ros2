@@ -27,6 +27,10 @@ setup(
             "save_waypoint = ob15_mission.save_waypoint:main",
             "teach_station = ob15_mission.teach_station:main",
             "explore = ob15_mission.explore_node:main",
+            "relocalize = ob15_mission.relocalize_node:main",
+            "tag_map = ob15_mission.tag_map:main",
+            "rederive_predock = ob15_mission.rederive_predock:main",
+            "do_task = ob15_mission.do_task:main",
         ],
     },
 )

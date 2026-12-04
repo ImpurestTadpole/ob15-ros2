@@ -160,3 +160,60 @@ Safety:
   `-p explore:=false` afterwards to only return and save.
 - Events are published on `/ob15/explore/events` and logged to
   `~/ob15_missions/<name>/explore.jsonl`.
+
+## Relocalize on load
+
+After loading a saved map AMCL starts at a default pose. `relocalize` finds the real pose from one lidar scan, with no motion:
+
+```bash
+ros2 run ob15_mission relocalize                 # node; map = whatever /map_server loaded (or -p map_yaml:=...)
+ros2 service call /ob15/relocalize std_srvs/srv/Trigger     # robot must stand still; `message` is the JSON summary
+```
+
+It collects `collect_s` (2.5 s) of /scan, scores the points against the map's walls (distance transform, one FFT correlation
+per heading, 3 deg steps), refines the best candidates, and publishes `/initialpose` **only when the match is unambiguous**:
+best score >= 0.5, margin to the best *different* place (> 0.3 m or > 15 deg away) >= 0.08, and >= 50 % of the points within
+10 cm of a wall. Otherwise nothing is published and the reasons and the competing candidates come back (a plain corridor or
+a symmetric room is refused, not guessed). It searches near AMCL's current pose first, then the whole map; `-p region:="[xmin,xmax,ymin,ymax]"`
+limits the search and `-p publish:=false` only reports. It refuses if odom changes during the scan.
+The pure matcher is `ob15_mission/relocalize.py` (`load_map`, `match`, `match_with_fallback`); tests use synthetic maps.
+
+## Landmarks are tied to their map
+
+A waypoint or a station's predock pose only means something on the map it was recorded on (a predock saved in an older SLAM
+session was meaningless on `workroom_v1`). Every waypoint written by `save_waypoint` and every predock pose written by
+`teach_station --predock` now carries `map_id: <name>@<12 hex>`, a hash of the loaded map's pgm + resolution + origin (renaming or
+moving the files keeps it; a re-exported map changes it), or `live` for an unsaved SLAM session.
+
+* `mission_runner`'s nav2 steps with `waypoint:` refuse a waypoint recorded on another map (`wrong_map`) and when the stack's
+  map cannot be identified. A waypoint without a map id (saved before this) is used with a warning; `-p require_map_id:=true`
+  refuses those too. Explicit `x`/`y` goals are unchanged. Station docking itself needs no map (it matches the table shape).
+* `ros2 run ob15_mission tag_map [--dry-run]` stamps untagged entries with the loaded map. After saving a SLAM session as a map:
+  `tag_map --from live --to ~/maps/NAME.yaml`. `--from any` re-binds everything once you have checked it is the same place.
+* `ros2 run ob15_mission rederive_predock NAME --rel X Y YAW_DEG` re-derives a station's predock on the current map from a
+  `measure_only` result and AMCL's pose: `target = P_map o inverse(rel)`, `predock = target o predock_offset`; it updates
+  stations.yaml and the station's predock waypoint, tagged with the map. `--dry-run` only prints.
+
+## Do a task at a zone (`do_task`)
+
+    ros2 run ob15_mission do_task --list                       # zones, stations, policies, what can run
+    ros2 run ob15_mission do_task workroom --dry-run           # print the plan, move nothing
+    ros2 run ob15_mission do_task workroom                     # go there, dock, run the station's policy, undock
+    ros2 run ob15_mission do_task office --station desk --policy green_brackets_pi05 --task "tidy the desk" --duration 40 --return-to start
+
+The registry is the files you already have: a station (`stations.yaml`) names its `region` (= the zone), its predock pose (with `map_id`),
+its `policy_profile` and, optionally, a default `task` text and `duration_s`; the profile is in `policies.yaml`. A zone is any name in the
+zones file (`robot_zones/config/apartment_zones.yaml`, which may add `stations: [..]` and `default_station:`) or any station's `region`.
+The station's values are the defaults; `--station`, `--policy`, `--task`, `--duration` override them for one call.
+
+Graph: `preflight -> relocalize -> go-predock (nav2) -> dock (station) -> policy -> undock [-> go-back]`.
+
+* Files are checked first, with every problem listed, before ROS starts: unknown zone/station, a station that belongs to another zone,
+  several stations with none chosen, signature file missing, no predock pose, no/unknown policy profile. Exit code 2.
+* `preflight` is the first step and refuses before the base moves: e-stop latched (never cleared by this), arms not stowed (names the
+  joint), Nav2 server missing, no map->base_link, `/scan` or the depth cloud stale, and the station's predock pose recorded on another map
+  than the loaded one (untagged is allowed unless `require_map_id`).
+* `relocalize` runs the lidar-vs-map match only if AMCL is unsure (position sigma > 0.25 m or yaw sigma > 10 deg, or no pose) and fails the
+  task if no trusted match is found: the robot never navigates on a guess. It comes before the drive because relocalize needs a stationary robot.
+* A failed dock never starts the policy (the dock retreats along its own trail on failure, as before); `--return-to start` drives back to the
+  map pose the robot had after preflight/relocalize, `--return-to NAME` to a map-checked waypoint. Stop with `/ob15/mission/stop`.

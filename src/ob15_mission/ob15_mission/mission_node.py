@@ -44,8 +44,9 @@ from rclpy.time import Time
 import numpy as np
 from sensor_msgs.msg import Image, JointState, LaserScan, PointCloud2
 from sensor_msgs_py import point_cloud2
-from std_msgs.msg import Empty, String
-from std_srvs.srv import SetBool
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from std_msgs.msg import Bool, Empty, String
+from std_srvs.srv import SetBool, Trigger
 from tf2_ros import Buffer, TransformListener
 
 from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_station, edge_angle, edge_distance,
@@ -127,6 +128,7 @@ class MissionNode(Node):
         p = self.declare_parameter
         p("mission", "")
         p("waypoints_file", os.path.expanduser("~/ob15_missions/waypoints.yaml"))
+        p("require_map_id", False)      # True: refuse named waypoints that carry no map id (default: warn, refuse only a different map)
         p("policies_file", _share("config/policies.yaml"))
         p("log_dir", os.path.expanduser("~/ob15_missions"))
         p("nav_timeout_s", 180.0)
@@ -159,7 +161,7 @@ class MissionNode(Node):
         p("stowed_tolerance_rad", 0.35)
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.cfg = {n: g(n) for n in (
-            "mission", "waypoints_file", "policies_file", "log_dir", "nav_timeout_s",
+            "mission", "waypoints_file", "require_map_id", "policies_file", "log_dir", "nav_timeout_s",
             "nav_retry_min_move_m", "nav_settle_s", "nav_refine_xy_m", "nav_refine_yaw_deg", "drivers", "camera_node", "camera_stream_params",
             "camera_check_topic", "cmd_vel_topic", "dock_cloud_topic", "dock_max_cloud_age_s", "dock_max_travel_m",
             "dock_timeout_s", "dock_max_yaw_drift_deg", "stations_file", "station_estop_reasons", "handback_timeout_s", "require_stowed_arms",
@@ -187,7 +189,13 @@ class MissionNode(Node):
         self.create_subscription(JointState, "/joint_states", self._on_js, 50)
         self.create_subscription(Image, self.cfg["camera_check_topic"], self._on_cam, qos_profile_sensor_data)
         self.create_subscription(PointCloud2, self.cfg["dock_cloud_topic"], self._on_cloud, qos_profile_sensor_data)
-        self.create_subscription(LaserScan, "/scan", lambda m: setattr(self, "_scan", m), qos_profile_sensor_data)
+        self.create_subscription(LaserScan, "/scan", self._on_scan, qos_profile_sensor_data)
+        self._estop: bool | None = None
+        self._amcl_cov: list[float] | None = None
+        self._start_pose: tuple[float, float, float] | None = None      # map pose when the mission began (nav2 {"mission_start": true})
+        self.create_subscription(Bool, "/e_stop", lambda m: setattr(self, "_estop", bool(m.data)), 10)
+        self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", lambda m: setattr(self, "_amcl_cov", list(m.pose.covariance)), latched)
+        self.reloc_cli = self.create_client(Trigger, "/ob15/relocalize")
         self.nav = ActionClient(self, NavigateToPose, "navigate_to_pose")
         self.bus_clis = {d: self.create_client(SetBool, f"{d}/enable_bus") for d in self.cfg["drivers"]}
         self.cam_cli = self.create_client(SetParameters, f"{self.cfg['camera_node']}/set_parameters")
@@ -199,6 +207,9 @@ class MissionNode(Node):
         self._events_fh = None
 
     # ── callbacks ────────────────────────────────────────────────────────────
+    def _on_scan(self, msg: LaserScan) -> None:
+        self._scan, self._scan_t = msg, time.monotonic()
+
     def _on_js(self, msg: JointState) -> None:
         now = time.monotonic()
         with self._lock:
@@ -355,10 +366,31 @@ class MissionNode(Node):
         self.zero_base(0.3)
         return ok, msg
 
+    def _current_map_id(self) -> str | None:
+        """Id of the map the stack runs on (cached 10 s)."""
+        now = time.monotonic()
+        c = getattr(self, "_map_id_cache", None)
+        if c is None or now - c[0] > 10.0:
+            from ob15_mission.mapid import fetch_current_map_id
+            c = (now, fetch_current_map_id(self))
+            self._map_id_cache = c
+        return c[1]
+
     # ── executors ────────────────────────────────────────────────────────────
     def run_nav(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         try:
-            pose = resolve_nav_goal(task.get("params") or {}, load_waypoints(self.cfg["waypoints_file"]))
+            if (task.get("params") or {}).get("mission_start"):
+                if self._start_pose is None:
+                    return Outcome(False, "rejected", "mission_start: no map pose was available when the mission began")
+                x0, y0, th0 = self._start_pose
+                task = {**task, "params": {"x": x0, "y": y0, "yaw": th0, "label": "mission_start"}}
+            wps = load_waypoints(self.cfg["waypoints_file"])
+            named = isinstance((task.get("params") or {}).get("waypoint"), str)
+            cur = self._current_map_id() if named else None
+            pose = resolve_nav_goal(task.get("params") or {}, wps, cur, bool(self.cfg.get("require_map_id")), check_map=named)
+            if named and not pose.map_id:
+                self.get_logger().warning(f"waypoint {pose.name!r} has no map id (untagged): cannot verify it belongs to the loaded map; "
+                                          "run `ros2 run ob15_mission tag_map` once you have checked it")
         except (NavGoalError, ValueError) as exc:
             return Outcome(False, getattr(exc, "reason", "rejected"), str(exc))
         if self.cfg["require_stowed_arms"]:
@@ -1079,6 +1111,59 @@ class MissionNode(Node):
         return Outcome(True, "measured", f"robot is ({pose[0]*1000:+.0f}, {pose[1]*1000:+.0f}) mm, "
                        f"{math.degrees(pose[2]):+.1f} deg from the taught pose ({len(good)}/{len(fixes)} fixes reliable)", data)
 
+    def run_preflight(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """Refuse before any motion. See tasks.preflight_problems for the rules; every problem found is listed."""
+        from ob15_mission.tasks import preflight_problems
+        prm = task.get("params") or {}
+        t_end = time.monotonic() + 4.0                  # let /e_stop, /scan and the cloud arrive
+        while time.monotonic() < t_end and (self._estop is None or self._scan is None or self._cloud is None):
+            self._check_stop()
+            time.sleep(0.1)
+        arms_ok, arms_why = self.arms_stowed() if self.cfg["require_stowed_arms"] else (True, "not checked")
+        now = time.monotonic()
+        facts = {
+            "estop": self._estop, "arms_ok": arms_ok, "arms_why": arms_why,
+            "nav2": self.nav.wait_for_server(timeout_sec=3.0), "tf_map": self.robot_pose("map") is not None,
+            "scan_age_s": None if self._scan is None else now - getattr(self, "_scan_t", now),
+            "cloud_age_s": None if self._cloud is None else now - self._cloud_t,
+            "map_current": self._current_map_id(), "predock_map_id": str(prm.get("predock_map_id") or ""),
+            "require_map_id": bool(self.cfg.get("require_map_id")),
+        }
+        problems = preflight_problems(facts)
+        self._start_pose = self.robot_pose("map")
+        if problems:
+            return Outcome(False, "preflight", "; ".join(problems), {"facts": facts, "problems": problems})
+        return Outcome(True, "ready", "all preflight checks passed", {"facts": facts})
+
+    def run_relocalize(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """If AMCL's pose is uncertain, ask /ob15/relocalize (lidar scan vs the loaded map) to fix it. An untrusted result fails
+        the mission: nothing drives on a guess."""
+        from ob15_mission.tasks import amcl_is_poor
+        prm = task.get("params") or {}
+        poor, why = amcl_is_poor(self._amcl_cov)
+        if prm.get("only_if_poor", True) and not poor:
+            return Outcome(True, "skipped", f"localisation fine: {why}")
+        if not self.reloc_cli.wait_for_service(timeout_sec=3.0):
+            return Outcome(False, "no_relocalize", f"{why}, and /ob15/relocalize is not running (ros2 run ob15_mission relocalize)")
+        self.zero_base(0.3)
+        fut = self.reloc_cli.call_async(Trigger.Request())
+        end = time.monotonic() + 90.0
+        while not fut.done() and time.monotonic() < end:
+            self._check_stop()
+            time.sleep(0.1)
+        if not fut.done():
+            return Outcome(False, "timeout", "relocalize did not answer in 90 s")
+        resp = fut.result()
+        try:
+            res = json.loads(resp.message)
+        except ValueError:
+            res = {"raw": resp.message}
+        if not resp.success or not res.get("trusted"):
+            return Outcome(False, "localization_poor", f"{why}; relocalize found no trusted match: {'; '.join(res.get('reasons') or []) or resp.message}", {"relocalize": res})
+        time.sleep(2.0)                                  # let AMCL take the new initial pose
+        self._start_pose = self.robot_pose("map")
+        return Outcome(True, "relocalized", f"{why}; pose set from the scan match", {"relocalize": res})
+
     def run_wait(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         secs = float((task.get("params") or {}).get("seconds", 1.0))
         t0 = time.monotonic()
@@ -1106,11 +1191,13 @@ class MissionNode(Node):
         t0 = time.monotonic()
         while time.monotonic() - t0 < 3.0:
             time.sleep(0.1)
+        self._start_pose = self.robot_pose("map")
         self.get_logger().info(f"Mission {name}: {len(graph['subtasks'])} subtasks, log {self.run_dir}")
         record = run_and_restore(
             graph,
             {"nav2": self.run_nav, "policy": self.run_policy, "wait": self.run_wait,
-             "dock": self.run_dock, "undock": self.run_undock, "station": self.run_station},
+             "dock": self.run_dock, "undock": self.run_undock, "station": self.run_station,
+             "preflight": self.run_preflight, "relocalize": self.run_relocalize},
             self.restore,
             on_event=self.emit,
             on_replan=self.replan,

@@ -12,6 +12,12 @@ Format follows ohho-omnibot's ``ohho.taskgraph/v1`` (subtasks with ``id``, ``dep
           tagless table docking from the predock pose by shape matching (see station.py); the robot must
           already be at the station's predock pose (a preceding nav2 step)
 
+  preflight   params: {"station": "<name>", "predock_map_id": ".."}  refuse BEFORE any motion: e-stop, arms stowed, Nav2, map->base_link,
+          fresh scan / depth cloud, and the station's predock pose belongs to the loaded map (see tasks.preflight_problems)
+  relocalize  params: {"only_if_poor": true}  match the lidar scan to the loaded map (/ob15/relocalize) when AMCL is unsure; fails
+          the mission if it is unsure and no trusted match is found (the robot never drives on a guess)
+  nav2 also takes {"mission_start": true}: the map pose the robot had when the mission began (to drive back)
+
 Any other backend loads, then fails at run time with "backend unavailable" (same as ohho).
 """
 
@@ -23,7 +29,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 SCHEMAS = frozenset({"ob15.taskgraph/v1", "ohho.taskgraph/v1"})
-BACKENDS = frozenset({"nav2", "policy", "wait", "dock", "undock", "station"})
+BACKENDS = frozenset({"nav2", "policy", "wait", "dock", "undock", "station", "preflight", "relocalize"})
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 

@@ -173,6 +173,10 @@ def main() -> None:
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             pre.update({"x": round(tf.translation.x, 3), "y": round(tf.translation.y, 3),
                         "yaw_deg": round(math.degrees(yaw), 1), "frame_id": "map"})
+            from ob15_mission.mapid import fetch_current_map_id
+            mid = fetch_current_map_id(node)
+            if mid:
+                pre["map_id"] = mid
         if a.predock_waypoint:
             pre["waypoint"] = a.predock_waypoint
         if pre:

@@ -1,0 +1,177 @@
+"""do_task planning: zones -> stations -> policies, refusals, preflight rules, graph execution (no ROS)."""
+import json
+
+import pytest
+import yaml
+
+from ob15_mission import do_task
+from ob15_mission.graph import load_graph
+from ob15_mission.runner import Outcome, execute_graph
+from ob15_mission.tasks import amcl_is_poor, plan_task, preflight_problems, registry
+
+PROFILES = {"defaults": {}, "profiles": {"blockpass": {"task": "pass the block", "duration_s": 60, "rollout_args": []},
+                                         "tidy": {"task": "tidy up", "duration_s": 30, "rollout_args": []}}}
+
+
+@pytest.fixture
+def files(tmp_path):
+    (tmp_path / "stations").mkdir()
+    for n in ("tbl", "tbl_predock", "desk", "desk_predock"):
+        (tmp_path / "stations" / f"{n}.npz").write_bytes(b"x")
+    st = {"stations": [
+        {"name": "tbl", "region": "workroom", "policy_profile": "blockpass", "signature": "stations/tbl.npz",
+         "predock_signature": "stations/tbl_predock.npz", "predock": {"x": 0.5, "y": 0.35, "yaw_deg": -95.7, "map_id": "wr@abc"}},
+        {"name": "desk", "region": "office", "policy_profile": "tidy", "task": "tidy the desk", "duration_s": 45,
+         "signature": "stations/desk.npz", "predock": {"x": 2.0, "y": 1.0, "yaw_deg": 0.0}},
+        {"name": "desk2", "region": "office", "policy_profile": "tidy", "signature": "stations/desk.npz", "predock": {"x": 3.0, "y": 1.0, "yaw_deg": 0.0}},
+        {"name": "untaught", "region": "kitchen", "policy_profile": "tidy"},
+    ]}
+    (tmp_path / "stations.yaml").write_text(yaml.safe_dump(st))
+    (tmp_path / "zones.yaml").write_text(yaml.safe_dump({"zones": [
+        {"name": "office", "type": "manipulation", "default_station": ""}, {"name": "kitchen", "type": "navigation_only"},
+        {"name": "hall", "type": "passage"}]}))
+    return dict(stations_file=tmp_path / "stations.yaml", zones_file=tmp_path / "zones.yaml", profiles=PROFILES)
+
+
+def test_zone_to_station_to_policy_and_graph_order(files):
+    p = plan_task("workroom", **files)
+    assert p.ok and p.station == "tbl" and p.policy == "blockpass" and p.duration_s == 60 and p.task_text == "pass the block"
+    steps = [(t["id"], t["backend"]) for t in p.graph["subtasks"]]
+    assert steps == [("preflight", "preflight"), ("relocalize", "relocalize"), ("go-predock", "nav2"), ("dock", "station"), ("policy", "policy"), ("undock", "undock")]
+    load_graph(p.graph)                                                                       # valid, acyclic, chained
+    nav = p.graph["subtasks"][2]["params"]
+    assert (nav["x"], nav["y"], nav["yaw_deg"]) == (0.5, 0.35, -95.7)
+    assert p.graph["subtasks"][0]["params"]["predock_map_id"] == "wr@abc"
+    assert p.graph["subtasks"][3]["params"] == {"station": "tbl", "undock_on_fail": True}
+
+
+def test_station_defaults_and_per_task_overrides(files):
+    p = plan_task("office", station="desk", **files)
+    assert p.policy == "tidy" and p.task_text == "tidy the desk" and p.duration_s == 45        # the station's own defaults
+    p = plan_task("office", station="desk", policy="blockpass", task_text="do it", duration_s=12, **files)
+    pol = [t for t in p.graph["subtasks"] if t["backend"] == "policy"][0]["params"]
+    assert pol == {"profile": "blockpass", "duration_s": 12.0, "task": "do it"}
+
+
+def test_optional_steps(files):
+    p = plan_task("workroom", relocalize=False, undock=False, return_to="start", **files)
+    ids = [t["id"] for t in p.graph["subtasks"]]
+    assert "relocalize" not in ids and "undock" not in ids and p.graph["subtasks"][-1]["params"] == {"mission_start": True}
+    assert plan_task("workroom", return_to="home", **files).graph["subtasks"][-1]["params"] == {"waypoint": "home"}
+
+
+@pytest.mark.parametrize("kwargs, text", [
+    (dict(zone="nowhere"), "unknown zone"),
+    (dict(zone="hall"), "no taught station"),
+    (dict(zone="office"), "several stations"),
+    (dict(zone="office", station="tbl"), "belongs to zone 'workroom'"),
+    (dict(zone="office", station="ghost"), "unknown station"),
+    (dict(zone="workroom", policy="nope"), "unknown policy profile"),
+    (dict(zone="kitchen"), "no signature"),
+])
+def test_refusals_say_why(files, kwargs, text):
+    p = plan_task(**kwargs, **files)
+    assert not p.ok and not p.graph and text in "; ".join(p.reasons)
+
+
+def test_missing_files_are_reported_together(files, tmp_path):
+    (tmp_path / "stations" / "tbl.npz").unlink()
+    raw = yaml.safe_load(files["stations_file"].read_text())
+    raw["stations"][0].pop("predock")
+    raw["stations"][0]["policy_profile"] = ""
+    files["stations_file"].write_text(yaml.safe_dump(raw))
+    p = plan_task("workroom", **files)
+    text = "; ".join(p.reasons)
+    assert "signature file" in text and "no predock pose" in text and "no policy_profile" in text      # all of them, not just the first
+
+
+def test_default_station_picks_one_of_several(files, tmp_path):
+    (tmp_path / "zones.yaml").write_text(yaml.safe_dump({"zones": [{"name": "office", "default_station": "desk2"}]}))
+    assert plan_task("office", **files).station == "desk2"
+
+
+def test_zone_file_can_list_stations(files, tmp_path):
+    (tmp_path / "zones.yaml").write_text(yaml.safe_dump({"zones": [{"name": "lounge", "stations": ["tbl"]}]}))
+    assert plan_task("lounge", **files).station == "tbl"
+
+
+def test_amcl_confidence():
+    def cov(sxy, syaw_deg):
+        c = [0.0] * 36
+        c[0] = c[7] = sxy ** 2
+        c[35] = (syaw_deg * 3.14159265 / 180) ** 2
+        return c
+    assert amcl_is_poor(cov(0.05, 2))[0] is False
+    assert amcl_is_poor(cov(0.5, 2))[0] is True and amcl_is_poor(cov(0.05, 30))[0] is True
+    assert amcl_is_poor(None)[0] is True and amcl_is_poor([float("nan")] * 36)[0] is True
+
+
+GOOD = dict(estop=False, arms_ok=True, nav2=True, tf_map=True, scan_age_s=0.1, cloud_age_s=0.5, map_current="wr@abc", predock_map_id="wr@abc")
+
+
+def test_preflight_passes_when_everything_is_fine():
+    assert preflight_problems(GOOD) == []
+
+
+@pytest.mark.parametrize("change, text", [
+    (dict(estop=True), "E-STOP"), (dict(estop=None), "no /e_stop"),
+    (dict(arms_ok=False, arms_why="left_arm_joint_2 off by 0.9 rad"), "arms not stowed: left_arm_joint_2"),
+    (dict(nav2=False), "Nav2"), (dict(tf_map=False), "map->base_link"),
+    (dict(scan_age_s=None), "/scan is not arriving"), (dict(cloud_age_s=9.0), "depth cloud"),
+    (dict(map_current="other@zzz"), "recorded on map wr@abc"), (dict(map_current=None), "cannot tell which map"),
+])
+def test_preflight_names_each_problem(change, text):
+    assert text in "; ".join(preflight_problems({**GOOD, **change}))
+
+
+def test_untagged_predock_is_allowed_unless_required():
+    f = {**GOOD, "predock_map_id": ""}
+    assert preflight_problems(f) == []
+    assert "no map id" in "; ".join(preflight_problems({**f, "require_map_id": True}))
+
+
+def test_failed_preflight_stops_everything_before_motion(files):
+    p = plan_task("workroom", **files)
+    ran = []
+
+    def ex(name, out):
+        return lambda task, prog: (ran.append(name), out)[1]
+    execs = {b: ex(b, Outcome(True, "ok")) for b in ("nav2", "station", "policy", "undock", "relocalize")}
+    execs["preflight"] = ex("preflight", Outcome(False, "preflight", "arms not stowed"))
+    rec = execute_graph(p.graph, execs)
+    assert not rec.ok and ran == ["preflight"] and rec.failed_subtask == "preflight"
+    assert all(s.status == "skipped" for s in rec.subtasks[1:])
+
+
+def test_a_failed_dock_never_starts_the_policy(files):
+    p = plan_task("workroom", **files)
+    ran = []
+
+    def ex(name, ok=True):
+        return lambda task, prog: (ran.append(name), Outcome(ok, "x"))[1]
+    execs = {b: ex(b) for b in ("preflight", "relocalize", "nav2", "policy", "undock")}
+    execs["station"] = ex("station", ok=False)
+    rec = execute_graph(p.graph, execs)
+    assert ran == ["preflight", "relocalize", "nav2", "station"] and "policy" not in ran and not rec.ok
+
+
+def test_registry_lists_what_can_run(files):
+    r = registry(files["stations_file"], files["zones_file"], None, current_map="wr@abc")
+    assert {z["name"] for z in r["zones"]} == {"workroom", "office", "kitchen", "hall"}
+    assert r["stations"]["tbl"]["predock_map"] == "ok" and r["stations"]["desk"]["predock_map"] == "untagged"
+    assert r["stations"]["untaught"]["taught"] is False and r["stations"]["untaught"]["predock"] is False
+    assert registry(files["stations_file"], files["zones_file"], None, current_map="x@1")["stations"]["tbl"]["predock_map"] == "mismatch"
+
+
+def test_cli_dry_run_and_refusal(files, tmp_path, capsys):
+    pol = tmp_path / "policies.yaml"
+    pol.write_text(yaml.safe_dump(PROFILES))
+    base = ["--stations-file", str(files["stations_file"]), "--zones-file", str(files["zones_file"]), "--policies-file", str(pol)]
+    do_task.main(["workroom", "--dry-run", "--json", *base])
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] and [s["id"] for s in out["steps"]][:3] == ["preflight", "relocalize", "go-predock"]
+    with pytest.raises(SystemExit) as e:
+        do_task.main(["hall", "--dry-run", *base])
+    assert e.value.code == 2 and "REFUSED" in capsys.readouterr().out
+    do_task.main(["--list", "--json", *base])
+    assert "tbl" in json.loads(capsys.readouterr().out)["stations"]

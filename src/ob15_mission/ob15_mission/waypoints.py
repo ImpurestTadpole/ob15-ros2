@@ -30,6 +30,7 @@ class NavPose:
     y: float
     yaw: float           # rad
     frame_id: str = "map"
+    map_id: str = ""     # the map this pose was recorded on (ob15_mission.mapid); "" = recorded before maps were tracked
 
 
 class NavGoalError(ValueError):
@@ -62,7 +63,7 @@ def parse_waypoints(data: Mapping[str, Any] | None) -> dict[str, NavPose]:
         x, y, yaw = float(pos["x"]), float(pos["y"]), _yaw_of(entry)
         if not all(math.isfinite(v) for v in (x, y, yaw)):
             raise ValueError(f"waypoint {name!r} is not finite")
-        out[name] = NavPose(name, x, y, yaw, str(entry.get("frame_id") or frame))
+        out[name] = NavPose(name, x, y, yaw, str(entry.get("frame_id") or frame), str(entry.get("map_id") or ""))
     return out
 
 
@@ -85,6 +86,8 @@ def upsert_waypoint(path: str | Path, pose: NavPose, note: str = "") -> None:
                              "yaw_deg": round(math.degrees(pose.yaw), 1)}
     if pose.frame_id != data["frame_id"]:
         entry["frame_id"] = pose.frame_id
+    if pose.map_id:
+        entry["map_id"] = pose.map_id
     if note:
         entry["note"] = note
     wps.append(entry)
@@ -96,8 +99,12 @@ def upsert_waypoint(path: str | Path, pose: NavPose, note: str = "") -> None:
     os.replace(tmp, p)
 
 
-def resolve_nav_goal(params: Mapping[str, Any], poses: Mapping[str, NavPose]) -> NavPose:
-    """Named waypoint, or an explicit pose (x, y, optional yaw in rad or yaw_deg)."""
+def resolve_nav_goal(params: Mapping[str, Any], poses: Mapping[str, NavPose], current_map: str | None = None,
+                     require_map_id: bool = False, check_map: bool = False) -> NavPose:
+    """Named waypoint, or an explicit pose (x, y, optional yaw in rad or yaw_deg).
+
+    With check_map=True a named waypoint must have been recorded on `current_map` (a different map is refused as "wrong_map";
+    an untagged one is refused only when require_map_id is set). Explicit poses are the caller's responsibility."""
     if not isinstance(params, Mapping):
         raise NavGoalError("rejected", "nav2 params must be an object")
     name = params.get("waypoint")
@@ -106,6 +113,11 @@ def resolve_nav_goal(params: Mapping[str, Any], poses: Mapping[str, NavPose]) ->
         if pose is None:
             known = ", ".join(sorted(poses)) or "(none saved)"
             raise NavGoalError("rejected", f"unknown waypoint {name.strip()!r}; known: {known}")
+        if check_map:
+            from ob15_mission.mapid import check
+            verdict, why = check(pose.map_id, current_map)
+            if verdict in ("mismatch", "unknown") or (verdict == "untagged" and require_map_id):
+                raise NavGoalError("wrong_map", f"waypoint {pose.name!r}: {why}")
         return pose
     if "x" in params and "y" in params:
         try:
