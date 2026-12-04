@@ -5,6 +5,7 @@ import pytest
 
 rclpy = pytest.importorskip("rclpy")
 
+import _ros_isolation as iso   # noqa: E402
 from robot_safety.estop_state import read_state, write_state   # noqa: E402
 
 
@@ -12,10 +13,9 @@ from robot_safety.estop_state import read_state, write_state   # noqa: E402
 
 @pytest.fixture(scope="module", autouse=True)
 def ros():
-    # FORCED, never setdefault: `source setup.bash` leaves ROS_DOMAIN_ID=0 / ROS_LOCALHOST_ONLY=0, and these tests publish /e_stop and /cmd_vel
-    os.environ["ROS_LOCALHOST_ONLY"] = "1"
-    os.environ["ROS_DOMAIN_ID"] = "91"
+    iso.force_env(91)                      # own DDS island, see _ros_isolation.py
     rclpy.init()
+    iso.refuse_if_live_graph(rclpy, iso.new_namespace())
     yield
     rclpy.shutdown()
 
@@ -28,12 +28,16 @@ def _start(tmp_file, policy="persist", actions=()):
     from std_msgs.msg import Bool
 
     from robot_safety.safety_monitor import SafetyMonitor
-    node = SafetyMonitor(parameter_overrides=[rclpy.parameter.Parameter("estop_latch_file", value=tmp_file),
-                                              rclpy.parameter.Parameter("estop_startup_policy", value=policy),
-                                              rclpy.parameter.Parameter("require_imu", value=False)])
+    ns = iso.new_namespace()               # unique namespace + topics: no service or topic can be the live robot's
+    P = rclpy.parameter.Parameter
+    node = SafetyMonitor(namespace=ns, parameter_overrides=[
+        P("estop_latch_file", value=tmp_file), P("estop_startup_policy", value=policy), P("require_imu", value=False),
+        P("estop_topic", value=iso.topic(ns, "e_stop")), P("cmd_vel_topic", value=iso.topic(ns, "cmd_vel")),
+        P("imu_topic", value=iso.topic(ns, "imu")), P("odom_topic", value=iso.topic(ns, "odom")),
+        P("self_collision_topic", value=iso.topic(ns, "self_collision"))])
     got = []
-    listener = rclpy.create_node("listener")
-    listener.create_subscription(Bool, "/e_stop", lambda m: got.append(m.data), 10)
+    listener = rclpy.create_node("listener", namespace=ns)
+    listener.create_subscription(Bool, iso.topic(ns, "e_stop"), lambda m: got.append(m.data), 10)
 
     def spin(sec):
         end = time.monotonic() + sec
