@@ -206,3 +206,9 @@ def test_both_layouts_place_every_panel_once():
             return [n] if isinstance(n, str) else leaves(n["first"]) + leaves(n["second"])
         placed = leaves(d["layout"])
         assert sorted(placed) == sorted(d["configById"]) and len(set(placed)) == len(placed)
+
+
+def test_launch_defaults_ignore_other_zero_to_true():
+    src = (Path(__file__).resolve().parents[1] / "launch" / "foxglove.launch.py").read_text()
+    assert 'DeclareLaunchArgument("ignore_other_zero", default_value="true"' in src
+    assert '"ignore_other_zero": ignore_zero' in src
