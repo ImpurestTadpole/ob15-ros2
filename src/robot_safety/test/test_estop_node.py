@@ -12,8 +12,9 @@ from robot_safety.estop_state import read_state, write_state   # noqa: E402
 
 @pytest.fixture(scope="module", autouse=True)
 def ros():
-    os.environ.setdefault("ROS_LOCALHOST_ONLY", "1")
-    os.environ.setdefault("ROS_DOMAIN_ID", "91")
+    # FORCED, never setdefault: `source setup.bash` leaves ROS_DOMAIN_ID=0 / ROS_LOCALHOST_ONLY=0, and these tests publish /e_stop and /cmd_vel
+    os.environ["ROS_LOCALHOST_ONLY"] = "1"
+    os.environ["ROS_DOMAIN_ID"] = "91"
     rclpy.init()
     yield
     rclpy.shutdown()

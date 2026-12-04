@@ -23,11 +23,26 @@ becomes the single authoritative publisher on /cmd_vel.
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+from robot_safety.limiter_logic import launch_conflict
+
+
+def _check_args(context, *args, **kwargs):
+    """Refuse a launch that would leave the limiter waiting for an /e_stop nobody publishes (the robot would silently never move)."""
+    yes = ('1', 'true', 'yes', 'on')
+    err = launch_conflict(
+        LaunchConfiguration('use_estop').perform(context).strip().lower() in yes,
+        LaunchConfiguration('use_safety_monitor').perform(context).strip().lower() in yes,
+        LaunchConfiguration('external_monitor').perform(context).strip().lower() in yes,
+    )
+    if err:
+        raise RuntimeError(f'robot_safety: {err}')     # aborts the whole launch: nothing starts, the message is the error
+    return []
 
 
 def generate_launch_description():
@@ -39,6 +54,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_safety_monitor', default_value='true',
             description='Start safety_monitor node (IMU impact detection)',
+        ),
+        DeclareLaunchArgument(
+            'external_monitor', default_value='false',
+            description='true = safety_monitor runs outside this launch (so use_safety_monitor:=false with use_estop:=true is intended)',
         ),
         DeclareLaunchArgument(
             'max_linear_vel', default_value='0.3',
@@ -77,6 +96,8 @@ def generate_launch_description():
             'estop_latch_file', default_value='~/.ros/ob15_estop_latch.json',
             description='where safety_monitor saves the e-stop latch',
         ),
+
+        OpaqueFunction(function=_check_args),     # after the arguments are declared
 
         Node(
             package='robot_safety',

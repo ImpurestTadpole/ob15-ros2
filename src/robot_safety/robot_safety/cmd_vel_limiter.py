@@ -27,12 +27,15 @@ Parameters:
   watchdog_timeout_s   (default 0.5 s)     stop if no input for this duration
   publish_rate_hz      (default 30.0 Hz)   output rate
   use_estop            (default true)      subscribe to /e_stop and gate on it
+  estop_unknown_stops  (default true)      until the first /e_stop message, hold the base still (unknown = stopped)
+  estop_timeout_s      (default 1.0 s)     no /e_stop for this long (safety_monitor publishes at 10 Hz): hold the base still; 0 = never
 
 Design notes:
   - Watchdog: if no /cmd_vel_raw message arrives within watchdog_timeout_s,
     the output is forced to zero until commands resume.
   - Slew rate limit: prevents jerky motion when policies issue large step changes.
-  - E-stop: when /e_stop is true, output is forced to zero regardless of input.
+  - E-stop: when /e_stop is true, output is forced to zero regardless of input. It is also forced to zero while the e-stop state is UNKNOWN (nothing heard
+    yet since this node started) and when /e_stop has gone silent (see limiter_logic.py): only a fresh /e_stop = false lets commands through.
   - The limiter publishes at a fixed rate, independent of input rate. This
     smooths out variable-rate sources (Nav2 ~20Hz, policy ~30Hz).
 
@@ -50,10 +53,12 @@ from geometry_msgs.msg import Twist
 from std_msgs.msg import Bool
 from std_srvs.srv import SetBool
 
+from robot_safety.limiter_logic import estop_gate
+
 
 class CmdVelLimiter(Node):
-    def __init__(self):
-        super().__init__('cmd_vel_limiter')
+    def __init__(self, **node_kwargs):                # node_kwargs: parameter_overrides etc. (tests); the launch file never passes any
+        super().__init__('cmd_vel_limiter', **node_kwargs)
 
         # ── Parameters ────────────────────────────────────────────────────
         self.declare_parameter('max_linear_vel', 0.3)
@@ -66,6 +71,8 @@ class CmdVelLimiter(Node):
         self.declare_parameter('input_topic', '/cmd_vel_raw')
         self.declare_parameter('output_topic', '/cmd_vel')
         self.declare_parameter('estop_topic', '/e_stop')
+        self.declare_parameter('estop_unknown_stops', True)
+        self.declare_parameter('estop_timeout_s', 1.0)
 
         self.max_lin = self.get_parameter('max_linear_vel').value
         self.max_ang = self.get_parameter('max_angular_vel').value
@@ -80,6 +87,8 @@ class CmdVelLimiter(Node):
         self.published_cmd = Twist()        # most recent published output (for slew limit)
         self.last_input_time = self.get_clock().now()
         self.estop_active = False
+        self.estop_heard: float | None = None     # monotonic-ish node time (s) of the last /e_stop message
+        self.estop_hold_why = ''                  # why the e-stop gate is holding the base, for the log
         self.active = True                  # can be disabled via service
 
         # ── Pub/Sub/Service ───────────────────────────────────────────────
@@ -130,7 +139,11 @@ class CmdVelLimiter(Node):
         self.latest_cmd = msg
         self.last_input_time = self.get_clock().now()
 
+    def _now_s(self) -> float:
+        return self.get_clock().now().nanoseconds / 1e9
+
     def _on_estop(self, msg: Bool):
+        self.estop_heard = self._now_s()
         if msg.data and not self.estop_active:
             self.get_logger().warn('E-stop activated — forcing /cmd_vel to zero')
         elif self.estop_active and not msg.data:
@@ -150,7 +163,17 @@ class CmdVelLimiter(Node):
         target = Twist()
 
         # 1. Determine target velocity
-        if not self.active or (self.use_estop and self.estop_active):
+        hold, why = estop_gate(
+            self.use_estop, self.estop_active, self.estop_heard, self._now_s(),
+            bool(self.get_parameter('estop_unknown_stops').value), float(self.get_parameter('estop_timeout_s').value),
+        )
+        if why != self.estop_hold_why:
+            if hold and why != 'e-stop latched':              # a latched e-stop is already logged by _on_estop
+                self.get_logger().warn(f'holding the base still: {why}')
+            elif not hold and self.estop_hold_why not in ('', 'e-stop latched'):
+                self.get_logger().info('/e_stop heard and clear: commands pass again')
+            self.estop_hold_why = why
+        if not self.active or hold:
             # Forced zero
             target.linear.x = 0.0
             target.linear.y = 0.0
