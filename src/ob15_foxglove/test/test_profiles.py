@@ -23,8 +23,8 @@ def test_interact_profile_is_a_short_allowlist():
     p = bridge_params(interact=True)
     assert p["capabilities"] == CAPABILITIES_INTERACT and "parameters" not in p["capabilities"]
     assert sorted(p["client_topic_whitelist"]) == sorted(CLIENT_TOPICS_INTERACT) and len(p["client_topic_whitelist"]) <= 6
-    assert len(p["service_whitelist"]) <= 3
-    for t in ("/initialpose", "/goal_pose", "/ob15/mission/stop"):
+    assert len(p["service_whitelist"]) <= 5
+    for t in ("/initialpose", "/ob15/nav_goal", "/ob15/mission/stop"):
         assert matches(p["client_topic_whitelist"], t)
     for s in ("/ob15/relocalize", "/safety_monitor/trigger_estop"):
         assert matches(p["service_whitelist"], s)
@@ -105,4 +105,4 @@ def test_layout_publishes_and_calls_only_allowlisted_things():
             assert matches(SERVICES_INTERACT, c["serviceName"]), c["serviceName"]
         elif pid.startswith("3D!"):
             pub = c["publish"]
-            assert pub["type"] == "pose_estimate" and matches(CLIENT_TOPICS_INTERACT, pub["poseTopic"])     # the default tool can only set the initial pose
+            assert pub["type"] == "pose" and pub["poseTopic"] == "/ob15/nav_goal" and matches(CLIENT_TOPICS_INTERACT, pub["poseTopic"])   # the default tool is click-to-navigate

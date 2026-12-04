@@ -1,7 +1,7 @@
 {
   "configById": {
     "3D!ob15": {
-      "followTf": "base_link",
+      "followTf": "map",
       "scene": {
         "backgroundColor": "#1b1b1f",
         "renderStats": false
@@ -109,8 +109,8 @@
       },
       "transforms": {},
       "publish": {
-        "type": "pose_estimate",
-        "poseTopic": "/initialpose",
+        "type": "pose",
+        "poseTopic": "/ob15/nav_goal",
         "pointTopic": "/clicked_point",
         "poseEstimateXDeviation": 0.5,
         "poseEstimateYDeviation": 0.5,
@@ -225,6 +225,22 @@
       "diffMethod": "custom",
       "diffTopicPath": "",
       "showFullMessageForDiff": false
+    },
+    "CallService!navcancel": {
+      "serviceName": "/ob15/nav_goal/cancel",
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "buttonText": "CANCEL NAV",
+      "buttonTooltip": "Cancels the click-to-navigate goal",
+      "buttonColor": "#f08c00",
+      "timeoutSeconds": 20
+    },
+    "RawMessages!navstatus": {
+      "topicPath": "/ob15/nav_goal/status",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
     }
   },
   "globalVariables": {},
@@ -273,7 +289,12 @@
       "second": {
         "direction": "column",
         "splitPercentage": 22,
-        "first": "RawMessages!gostatus",
+        "first": {
+          "direction": "row",
+          "splitPercentage": 50,
+          "first": "RawMessages!gostatus",
+          "second": "RawMessages!navstatus"
+        },
         "second": {
           "direction": "column",
           "splitPercentage": 34,
@@ -281,7 +302,12 @@
           "second": {
             "direction": "column",
             "splitPercentage": 34,
-            "first": "CallService!gocancel",
+            "first": {
+              "direction": "row",
+              "splitPercentage": 50,
+              "first": "CallService!gocancel",
+              "second": "CallService!navcancel"
+            },
             "second": {
               "direction": "column",
               "splitPercentage": 55,

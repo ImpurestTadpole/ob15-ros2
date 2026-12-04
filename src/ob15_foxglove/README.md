@@ -28,7 +28,7 @@ Port **8766**: 8765 is the inference panel and 8080 the web panel. Override with
 | | read-only (default) | `interact:=true` |
 |---|---|---|
 | Topics it can see | `/tf`, `/tf_static`, `/robot_description`, `/joint_states`, `/odom`, `/amcl_pose`, `/map`, `/scan`, `/plan`, costmaps, `/e_stop`, `/diagnostics`, `/ob15/mission/events`, `/ob15/station/detected_pose`, the colour image, the dock's point cloud | same |
-| Topics it can publish | none | `/initialpose` (3D panel "set pose estimate"), `/goal_pose` (3D panel "publish pose" -> Nav2), `/ob15/mission/stop`, `/go_to_zone/goal` (zone name -> Nav2), `/ob15/waypoint/save` (a name -> a saved waypoint) |
+| Topics it can publish | none | `/initialpose` (3D panel "set pose estimate"), `/ob15/nav_goal` (3D panel "publish pose" -> `nav_relay` -> Nav2; `/goal_pose` itself is not reachable), `/ob15/mission/stop`, `/go_to_zone/goal` (zone name -> Nav2), `/ob15/waypoint/save` (a name -> a saved waypoint) |
 | Services it can call | none | `/ob15/relocalize` (scan match on the saved map), `/safety_monitor/trigger_estop` (ASSERT the software e-stop), `/go_to_zone/cancel` |
 | Velocity | none | none (with `drive:=true`: `/foxglove/cmd_vel` only, through the relay) |
 | Parameters | none | none |
@@ -39,6 +39,16 @@ Never reachable from a client, in either profile: velocity commands (`/cmd_vel*`
 
 **The bridge has no authentication.** Anyone on the same network who can reach the port sees the robot's sensors, and in `interact` mode can send the commands above. Use it on a
 network you trust, start `interact:=true` only while someone is watching the robot, and stop the bridge afterwards.
+
+## Click to navigate (interact and drive)
+
+In the 3D panel pick the **Publish pose** tool (toolbar, top right of the panel), click the goal on the map and drag to set the heading. The pose goes to `/ob15/nav_goal`; `nav_relay` checks it and sends it to Nav2's
+`navigate_to_pose`, the same action `go_to_zone` and RViz use, so the velocity smoother, `cmd_vel_limiter` and the e-stop gate still apply. Nothing about speeds or Nav2 parameters changes.
+
+`nav_relay` refuses (the reason shows in the **nav status** panel, `/ob15/nav_goal/status`): a frame other than `map` (the layout's display frame is `map` for this reason: the 3D panel publishes in its display frame), a position outside the loaded
+map or on an occupied cell, a bad orientation, no `/map` yet, an unknown or latched e-stop, no `navigate_to_pose` server, and a second goal within 0.3 s. A new click replaces the previous goal.
+**CANCEL NAV** (service `/ob15/nav_goal/cancel`) cancels it. States: `sending`, `navigating` (with `remaining_m`), `succeeded`, `aborted`, `canceled`, `refused`. It only manages goals sent from Foxglove; a mission or `do_task` that
+is running is not arbitrated (a click while one runs makes Nav2 take the new goal), so use STOP MISSION first.
 
 ## Go to a zone, save a waypoint (interact and drive)
 
@@ -72,9 +82,9 @@ button only latches it.
 
 ## The layout
 
-`layouts/ob15_dock.json`: 3D view (follows `base_link`; map, scan, plan, robot model, AMCL pose, the dock's detected target as a yellow arrow; costmaps and the depth cloud are off until you
+`layouts/ob15_dock.json`: 3D view (display frame `map`; map, scan, plan, robot model, AMCL pose, the dock's detected target as a yellow arrow; costmaps and the depth cloud are off until you
 switch them on), the colour camera, the mission events, and three buttons (STOP MISSION, RELOCALIZE, ASSERT E-STOP) that only work in `interact` mode. The 3D panel's publish tool is set to
-"set pose estimate"; switch it to "publish pose" to send a Nav2 goal. The colour image panel needs the compressed image topic (`image_transport` compressed plugin); if it stays empty,
+"publish pose" on `/ob15/nav_goal` (click-to-navigate, below). To set AMCL's initial pose instead, choose "set pose estimate" in the panel's publish settings and change its topic to `/initialpose`. The colour image panel needs the compressed image topic (`image_transport` compressed plugin); if it stays empty,
 open the 3D panel's image or pick `/camera/camera/color/image_raw`.
 
 ## See the dock before the robot moves
@@ -85,6 +95,7 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 ## Files
 
 - `ob15_foxglove/profiles.py`: the allowlists and `bridge_params()` (pure Python, tested).
+- `ob15_foxglove/nav_relay.py`, `nav_logic.py`: click-to-navigate (the goal checks are pure and tested).
 - `ob15_foxglove/waypoint_saver.py`, `waypoint_logic.py`: the waypoint save node (started with interact / drive) and its request parsing.
 - `ob15_foxglove/drive_logic.py`, `drive_relay.py`: the drive relay (pure rules, and the ROS node around them).
 - `launch/foxglove.launch.py`: starts the bridge with a profile (and the relay with `drive:=true`).
