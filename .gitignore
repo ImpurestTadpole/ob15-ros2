@@ -29,3 +29,6 @@ rosbag2_*/
 /.agent_home/
 /.vscode/
 /.claude/worktrees/
+
+# Private notes: LAN addresses, hostnames, usernames, sync details (kept on the machine, never published)
+/docs/private/
