@@ -256,6 +256,17 @@ when it reads the spot as more than 5 cm / 3 deg from the target: the signature 
 side, so the dock converged on the signature and the seeded gate rejected the map target). Re-teach the station, target first. `allow_mismatch: true`
 in the step params skips the check. Every write also records `target_map`.
 
+### A changed camera view is reported, not guessed at
+
+`teach_station` records the head's `head_pan_joint` / `head_tilt_joint` (and `gantry_axis`) with each signature (npz meta and `head` /
+`predock_head` in stations.yaml). The preflight and the dock start refuse with `head camera not at the taught angle: tilt X vs Y deg taught`
+when the live pan or tilt differs by more than `head_tol_deg` (1.5); `measure_only` only reports it (`data.head_check`), `skip_head_check: true`
+overrides, and `restore_head: true` (opt-in, moves the head) sends the head back through `head_action` first. Stations taught before this
+carry no angle: not checked (re-teach). While docking, the live tabletop height is compared with the taught one interpolated by distance
+(target signature at the table, predock signature at the predock): three consecutive disagreements over `table_view_tol_m` (1.5 cm), while
+farther than 0.15 m, stop the dock with `view_changed` ("table height in view differs by N cm"). Every fix_log entry now has `inl_lidar` /
+`inl_depth` (inliers/points per source) and `table_z` / `table_z_exp`: a tilt change eats the depth inliers, not the lidar ones.
+
 ### Zones drawn in the panel, and "set predock from here"
 
 * `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the

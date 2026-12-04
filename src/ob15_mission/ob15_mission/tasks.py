@@ -114,6 +114,8 @@ def preflight_problems(f: Mapping[str, Any]) -> list[str]:
         out.append(f"arms not stowed: {f.get('arms_why') or 'unknown'}")
     if not f.get("nav2"):
         out.append("Nav2 navigate_to_pose server not available")
+    if f.get("head_problem"):
+        out.append(str(f["head_problem"]))
     if f.get("relocalize_needed") and not f.get("relocalize_ok"):
         out.append("/ob15/relocalize is not running (it starts with nav_bringup in localize mode; or: ros2 run ob15_mission relocalize)")
     if not f.get("tf_map"):

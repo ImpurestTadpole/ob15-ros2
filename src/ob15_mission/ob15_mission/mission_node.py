@@ -47,7 +47,7 @@ from sensor_msgs_py import point_cloud2
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import SetBool, Trigger
-from tf2_ros import Buffer, TransformListener
+from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 
 from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_station, edge_angle, edge_distance,
                                edge_height, lidar_corridor_min, remaining, straight_trail)
@@ -57,6 +57,7 @@ from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
                                   LidarDebounce, StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
+from ob15_mission.view_check import ViewWatch, pose_to_xyz_quat, table_view_check
 from ob15_mission.waypoints import NavGoalError, load_waypoints, resolve_nav_goal
 
 ARM_JOINTS = {
@@ -162,6 +163,9 @@ class MissionNode(Node):
         p("stations_file", STATIONS_FILE)
         p("station_estop_reasons", ["travel_cap", "overshoot"])   # failures that latch the software e-stop
         p("handback_timeout_s", 25.0)
+        p("head_tol_deg", 1.5)                # the dock refuses to start when the head pan/tilt differs from the taught one by more
+        p("table_view_tol_m", 0.015)          # ... or when the live tabletop height differs from the taught one (at this distance) by more
+        p("head_action", "/head_controller/follow_joint_trajectory")   # only used by params.restore_head
         p("require_stowed_arms", True)
         # Folded rest pose (LeRobot calibration == /joint_states radians), measured 2026-12-02.
         p("stowed_left", [0.27, 1.78, 1.66, 1.25, 0.14])
@@ -173,7 +177,7 @@ class MissionNode(Node):
             "nav_retry_min_move_m", "nav_settle_s", "nav_refine_xy_m", "nav_refine_yaw_deg", "drivers", "camera_node", "camera_stream_params",
             "camera_check_topic", "cmd_vel_topic", "dock_cloud_topic", "dock_max_cloud_age_s", "dock_max_travel_m",
             "dock_timeout_s", "dock_max_yaw_drift_deg", "stations_file", "station_estop_reasons", "handback_timeout_s", "require_stowed_arms",
-            "stowed_left", "stowed_right", "stowed_tolerance_rad")}
+            "stowed_left", "stowed_right", "stowed_tolerance_rad", "head_tol_deg", "table_view_tol_m", "head_action")}
 
         self.stop_event = threading.Event()
         self._proc: subprocess.Popen | None = None
@@ -193,6 +197,9 @@ class MissionNode(Node):
         self.events_pub = self.create_publisher(String, "/ob15/mission/events", latched)
         self.replan_pub = self.create_publisher(String, "/ob15/mission/replan", latched)
         self.cmd_pub = self.create_publisher(Twist, self.cfg["cmd_vel_topic"], 10)
+        # the dock's current estimate of the table target in odom: look at it in RViz (PoseStamped + TF odom -> station_target) before the robot moves
+        self.detected_pub = self.create_publisher(PoseStamped, "/ob15/station/detected_pose", 10)
+        self.tf_broadcaster = TransformBroadcaster(self)
         self.create_subscription(Empty, "/ob15/mission/stop", lambda _m: self.request_stop("stop topic"), 10)
         self.create_subscription(JointState, "/joint_states", self._on_js, 50)
         self.create_subscription(Image, self.cfg["camera_check_topic"], self._on_cam, qos_profile_sensor_data)
@@ -288,6 +295,65 @@ class MissionNode(Node):
                     if err > tol:
                         worst.append(f"{j} off by {err:.2f} rad")
         return (not worst), ("stowed" if not worst else "arms not stowed: " + ", ".join(worst))
+
+    def publish_station_target(self, target_in_odom, accepted_now: bool) -> None:
+        """The dock's target pose in odom: TF odom -> station_target every call (so RViz keeps it alive), the PoseStamped on each accepted fix."""
+        if target_in_odom is None:
+            return
+        from geometry_msgs.msg import TransformStamped
+        x, y, z, qx, qy, qz, qw = pose_to_xyz_quat(target_in_odom)
+        stamp = self.get_clock().now().to_msg()
+        tf = TransformStamped()
+        tf.header.stamp, tf.header.frame_id, tf.child_frame_id = stamp, "odom", "station_target"
+        tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z = x, y, z
+        tf.transform.rotation.x, tf.transform.rotation.y, tf.transform.rotation.z, tf.transform.rotation.w = qx, qy, qz, qw
+        self.tf_broadcaster.sendTransform(tf)
+        if accepted_now:
+            m = PoseStamped()
+            m.header.stamp, m.header.frame_id = stamp, "odom"
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = x, y, z
+            m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = qx, qy, qz, qw
+            self.detected_pub.publish(m)
+
+    # ── head camera angle (see view_check.py) ─────────────────────────────────
+    def head_now(self) -> dict[str, float]:
+        from ob15_mission.view_check import head_from_js
+        with self._lock:
+            return head_from_js(self._js, time.monotonic())
+
+    def head_problem(self, st, sig_t) -> tuple[str, dict[str, Any]]:
+        """('' or why the dock must not start, data): the live head angles against the ones recorded with the target signature."""
+        from ob15_mission.view_check import compare_head, taught_head
+        ok, msg, info = compare_head(taught_head(st.head, sig_t.meta), self.head_now(), float(self.cfg["head_tol_deg"]))
+        info["ok"], info["message"] = ok, msg
+        return ("" if ok else msg), info
+
+    def restore_head(self, taught: Mapping[str, float], timeout_s: float = 10.0) -> tuple[bool, str]:
+        """OPT-IN (params.restore_head): move the head back to the taught pan/tilt through the head controller's trajectory action."""
+        from control_msgs.action import FollowJointTrajectory
+        from trajectory_msgs.msg import JointTrajectoryPoint
+        from ob15_mission.view_check import HEAD_JOINTS
+        names = [j for j in HEAD_JOINTS if j in taught]
+        if not names:
+            return False, "no taught head angle to go back to"
+        cli = ActionClient(self, FollowJointTrajectory, str(self.cfg["head_action"]))
+        try:
+            if not cli.wait_for_server(timeout_sec=3.0):
+                return False, f"head controller action {self.cfg['head_action']} is not available"
+            goal = FollowJointTrajectory.Goal()
+            goal.trajectory.joint_names = names
+            pt = JointTrajectoryPoint()
+            pt.positions = [float(taught[j]) for j in names]
+            pt.time_from_start.sec = 4
+            goal.trajectory.points = [pt]
+            gh = self._wait(cli.send_goal_async(goal), 5.0)
+            if gh is None or not gh.accepted:
+                return False, "the head controller rejected the goal"
+            res = self._wait(gh.get_result_async(), timeout_s)
+            time.sleep(1.0)                                   # let /joint_states settle
+            return res is not None, "head moved back to the taught angle" if res is not None else "head move timed out"
+        finally:
+            cli.destroy()
 
     # ── hardware handoff ─────────────────────────────────────────────────────
     def _set_bus(self, enable: bool, attempts: int = 5) -> tuple[bool, str]:
@@ -1022,6 +1088,17 @@ class MissionNode(Node):
             time.sleep(0.1)
         if self._cloud is None or self._scan is None:
             return Outcome(False, "no_sensor", "no depth cloud / lidar scan received", data)
+        # the signature only matches the view it was taught from: refuse when the head is not at the taught angle (measure_only reports it)
+        hp, hinfo = self.head_problem(st, sig_t)
+        if hp and prm.get("restore_head") and not prm.get("measure_only") and not prm.get("from_here"):
+            from ob15_mission.view_check import taught_head
+            ok_r, why_r = self.restore_head(taught_head(st.head, sig_t.meta))
+            hinfo["restore"] = {"ok": ok_r, "message": why_r}
+            hp, hinfo2 = self.head_problem(st, sig_t)
+            hinfo["after_restore"] = hinfo2
+        data["head_check"] = hinfo
+        if hp and not prm.get("skip_head_check") and not prm.get("measure_only"):
+            return Outcome(False, "head_view_changed", hp, data)
 
         if prm.get("from_here"):
             return self._station_from_here(st, data, prm, loc, scfg)
@@ -1061,6 +1138,8 @@ class MissionNode(Node):
         lidar_deb = LidarDebounce()
         last_cloud, depth = None, None
         action = None
+        view_watch = ViewWatch()
+        n_published = 0
         t_end = time.monotonic() + scfg.timeout_s + 10.0
         try:
             while True:
@@ -1082,12 +1161,18 @@ class MissionNode(Node):
                         # guess is then the last reliable fix, not the predock offset
                         first = planner.target_in_odom is None and last_good is None
                         guess = planner.rel or last_good or (seed if (seed and first) else None) or st.predock_offset
-                        work.submit((lid, depth, guess, first, odom_stamp, self._cloud_t, t_depth, bool(seed) and first))
+                        view = table_view_check(depth, guess, sig_t, sig_p, st.predock_offset, scfg.shape, float(self.cfg["table_view_tol_m"]))
+                        if not prm.get("skip_head_check"):
+                            vmsg = view_watch.update(view, -guess[0])
+                            if vmsg:
+                                action = planner._fail("view_changed", vmsg)
+                                break
+                        work.submit((lid, depth, guess, first, odom_stamp, self._cloud_t, t_depth, bool(seed) and first, view))
                 res = work.take()
                 fixobs = None
                 if res is not None:
-                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_, _seeded), fx = res
-                    fixobs = FixObs(fx, odom_stamp, t_cloud)
+                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_, _seeded, fview), fx = res
+                    fixobs = FixObs(fx, odom_stamp, t_cloud, fview)
                     n_fix += 1
                     last_good = fx.pose if fx.reliable else None
                     if not fx.reliable:
@@ -1118,6 +1203,8 @@ class MissionNode(Node):
                 lid_stop = lidar_deb.update(scan_id, sc.lidar_pts) if scan_id is not None else ""
                 action = planner.step(Obs(now, odom, fixobs, age, lid_stop, sc.camera, sc.turn_strict, sc.turn_expected,
                                                 sc.sweep_ccw_deg, sc.sweep_cw_deg))
+                self.publish_station_target(planner.target_in_odom, planner.fixes_used != n_published)
+                n_published = planner.fixes_used
                 if action.done:
                     break
                 cmd = Twist()
@@ -1145,6 +1232,7 @@ class MissionNode(Node):
         except OSError:
             pass
         data["fix_log"] = list(planner.fix_log)
+        data["view_check"] = view_watch.info()
         if lidar_deb.info is not None:
             data["lidar_stop"] = lidar_deb.info              # the points (x, y in base_link) and scan stamps that stopped it
         if lidar_deb.ignored:
@@ -1319,6 +1407,13 @@ class MissionNode(Node):
             "map_current": self._current_map_id(), "predock_map_id": str(prm.get("predock_map_id") or ""),
             "require_map_id": bool(self.cfg.get("require_map_id")),
         }
+        if prm.get("station") and not prm.get("skip_head_check"):
+            try:
+                st_ = resolve_station(str(prm["station"]), self.cfg["stations_file"])
+                hp, hinfo = self.head_problem(st_, st_.load_signature(False))
+                facts["head_problem"], facts["head_check"] = hp, hinfo
+            except (StationError, OSError, ValueError):
+                pass                                          # a missing station is the dock's / the planner's problem
         problems = preflight_problems(facts)
         self._start_pose = self.robot_pose("map")
         if problems:

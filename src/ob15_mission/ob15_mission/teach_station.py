@@ -102,6 +102,14 @@ def main() -> None:
     rclpy.init()
     node = Node("ob15_teach_station")
     node.cloud = node.scan = None
+    node.js = {}
+
+    def _on_js(m):
+        t = time.monotonic()
+        for n_, p_ in zip(m.name, m.position):
+            node.js[n_] = (p_, t)
+    from sensor_msgs.msg import JointState
+    node.create_subscription(JointState, "/joint_states", _on_js, 20)
     node.create_subscription(PointCloud2, a.cloud_topic, lambda m: setattr(node, "cloud", m), qos_profile_sensor_data)
     node.create_subscription(LaserScan, "/scan", lambda m: setattr(node, "scan", m), qos_profile_sensor_data)
     node.tf = Buffer()
@@ -119,6 +127,18 @@ def main() -> None:
             print("  -", p)
         raise SystemExit(1)
 
+    from ob15_mission.view_check import compare_head, head_from_js, taught_head
+    for _ in range(20):                                       # the head joints are published a few Hz: allow a moment
+        if all(j in head_from_js(node.js, time.monotonic()) for j in ("head_pan_joint", "head_tilt_joint")):
+            break
+        rclpy.spin_once(node, timeout_sec=0.1)
+    head = head_from_js(node.js, time.monotonic())
+    if "head_tilt_joint" in head:
+        print(f"  head at teach time: tilt {math.degrees(head['head_tilt_joint']):+.1f} deg, pan {math.degrees(head.get('head_pan_joint', 0.0)):+.1f} deg"
+              f", gantry_axis {head.get('gantry_axis', 'n/a')}  (the dock refuses to start when the head is off by more than 1.5 deg)")
+        sig.meta["head"] = head
+    else:
+        print("  WARNING: no head joint feedback on /joint_states: the head angle was NOT recorded with this signature")
     base = os.path.dirname(os.path.expanduser(a.file))
     rel = f"stations/{a.name}{'_predock' if a.predock else ''}.npz"
     sig.save(os.path.join(base, rel))
@@ -128,7 +148,7 @@ def main() -> None:
                        target={"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "taught": True},
                        tolerance={"xy_m": a.tol_xy if a.tol_xy is not None else 0.02,
                                   "yaw_deg": a.tol_yaw if a.tol_yaw is not None else 2.0},
-                       checks={"see_table_at_predock": True, "table_z_m": round(sig.table_z, 3)}, taught=taught)
+                       checks={"see_table_at_predock": True, "table_z_m": round(sig.table_z, 3)}, taught=taught, head=head or None)
         print(f"saved target signature -> {os.path.join(base, rel)}  (tabletop {sig.table_z:.3f} m, "
               f"{len(sig.lidar)} lidar + {len(sig.depth2d)} depth points, {len(sig.occ)} occupied voxels)")
         try:
@@ -150,10 +170,14 @@ def main() -> None:
         return
 
     fields = {"predock_signature": rel, "predock_offset": {"x": -abs(a.back), "y": 0.0, "yaw_deg": 0.0}}
+    if head:
+        fields["predock_head"] = head
     st = None
     try:
         st = resolve_station(a.name, a.file)
         tsig = st.load_signature(False)
+        okh, msgh, _inf = compare_head(taught_head(st.head, tsig.meta), head)
+        print(f"head check against the target signature: {msgh}" if okh else f"  WARNING: {msgh}: the two signatures were taught from different views")
         frames_ = frames[len(frames) // 2:]
         fx = [localize(f[0], f[1], tsig, (-abs(a.back), 0.0, 0.0), cfg, search=True) for f in frames_]
         good = [f for f in fx if f.reliable]

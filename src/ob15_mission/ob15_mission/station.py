@@ -73,6 +73,8 @@ class Station:
     signature: str = ""
     predock_signature: str = ""
     taught: dict[str, Any] = field(default_factory=dict)
+    head: dict[str, Any] = field(default_factory=dict)             # head_pan/tilt_joint (rad) and gantry_axis when the target signature was taught
+    predock_head: dict[str, Any] = field(default_factory=dict)     # the same for the predock signature
     target_map: dict[str, Any] = field(default_factory=dict)       # the target pose in the map (x, y, yaw_deg, map_id, source), written with the signature
     base_dir: Path = Path(".")
 
@@ -114,7 +116,8 @@ def parse_stations(data: Mapping[str, Any] | None, base_dir: Path = Path(".")) -
             tol_xy_m=float(tol.get("xy_m", 0.02)), tol_yaw_deg=float(tol.get("yaw_deg", 2.0)),
             policy_profile=str(e.get("policy_profile", "") or ""), checks=dict(e.get("checks") or {}),
             signature=str(e.get("signature", "") or ""), predock_signature=str(e.get("predock_signature", "") or ""),
-            taught=dict(e.get("taught") or {}), target_map=dict(e.get("target_map") or {}), base_dir=base_dir)
+            taught=dict(e.get("taught") or {}), target_map=dict(e.get("target_map") or {}),
+            head=dict(e.get("head") or {}), predock_head=dict(e.get("predock_head") or {}), base_dir=base_dir)
     return out
 
 
@@ -246,6 +249,7 @@ class FixObs:
     fix: Fix
     odom: Pose
     t: float                        # monotonic time it was received
+    view: dict | None = None        # table-height check made with the same cloud (view_check.table_view_check)
 
 
 @dataclass
@@ -465,6 +469,8 @@ class StationPlanner:
             "state": state or ("accepted" if accepted else "rejected"), "why": why[:200],
             "pose": [round(f.pose[0], 4), round(f.pose[1], 4), round(math.degrees(f.pose[2]), 2)],
             "inliers": f"{f.n_inliers}/{f.n_live}", "rms_mm": round(f.rms_m * 1000, 1) if math.isfinite(f.rms_m) else None,
+            "inl_lidar": f"{f.n_in_lidar}/{f.n_live_lidar}", "inl_depth": f"{f.n_in_depth}/{f.n_live_depth}",
+            "table_z": None if fo.view is None else fo.view.get("z"), "table_z_exp": None if fo.view is None else fo.view.get("expected"),
             "odom": [round(fo.odom[0], 4), round(fo.odom[1], 4), round(math.degrees(fo.odom[2]), 2)]})
         del self.fix_log[:-80]
 
