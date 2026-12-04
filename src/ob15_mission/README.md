@@ -62,6 +62,9 @@ ros2 topic pub --once /ob15/mission/stop std_msgs/msg/Empty "{}"
 ros2 topic echo /ob15/mission/events
 ```
 
+The policy server's host is not in the repository: `policies.yaml` says `tcp/${OB15_POLICY_HOST}:7447`, and the mission node reads `OB15_POLICY_HOST` from its
+environment (a run is refused with a clear error while it is unset). Keep the real value in your private notes.
+
 Test a new mission without a policy server by using `"profile": "handoff_check"`: it does the
 full handoff, opens the camera and pings every motor on both buses from the lerobot env, and
 moves nothing.

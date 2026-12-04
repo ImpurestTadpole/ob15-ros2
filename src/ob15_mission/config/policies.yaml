@@ -22,7 +22,7 @@ defaults:
     - --robot.camera_read_mode=latest
     - --robot.camera_fresh_wait_ms=8
     - --inference.type=remote
-    - --inference.endpoint=tcp/10.0.0.122:7447
+    - --inference.endpoint=tcp/${OB15_POLICY_HOST}:7447
     - --inference.deployment=ob15arms
     - --inference.semantics=ob15-arms-v1
     - --inference.encoding=jpeg

@@ -271,7 +271,7 @@ ros2 run ob15_description go_to --cancel
 ```
 
 **From PC2 or a phone:** start the web panel on the Jetson, then open
-`http://<jetson-ip>:8080` (e.g. `http://10.0.0.79:8080`) on the other device. The **GO TO**
+`http://<jetson-ip>:8080` on the other device. The **GO TO**
 card (under E-STOP, on every tab) lists rooms and work surfaces, with GO, CANCEL and live
 distance remaining.
 

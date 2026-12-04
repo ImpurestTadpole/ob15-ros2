@@ -42,7 +42,7 @@ The Jetson's working copies of these drivers may also hold build output (`build/
 - Python: `numpy`, `scipy`, `PyYAML`, `Pillow`, `pytest`.
 - Hardware access: udev rules for the two Feetech bus adapters, lidar and IMU (`ob15_description/scripts/setup_udev.sh`).
 - LeRobot, a separate project, runs the manipulation policies. `ob15_mission` and `robot_lerobot_bridge` call it.
-  `ob15_mission/config/policies.yaml` names the policy-server endpoint (a PC on the LAN, currently 10.0.0.122).
+  `ob15_mission/config/policies.yaml` names the policy-server endpoint (a PC on the LAN; the host comes from the `OB15_POLICY_HOST` environment variable, see `ob15_mission/README.md`).
 
 This list comes from the imports, `package.xml` files and NAV_RUNBOOK, not from a clean-machine install. A build from scratch
 has not been tried; treat missing packages as expected and add them here.

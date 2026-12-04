@@ -178,7 +178,7 @@ rsync -avz --delete \
 rsync -avz --delete \
   --exclude 'build/' --exclude 'install/' --exclude 'log/' \
   /home/jetson/ros2_ws/src/ \
-  owen@10.0.0.123:/home/owen/ros2_ws/src/
+  <REMOTE_USER>@<REMOTE_HOST>:/home/<REMOTE_USER>/ros2_ws/src/
 ```
 
 Then on the remote machine (rebuild only actually needed if a C++ package changed):

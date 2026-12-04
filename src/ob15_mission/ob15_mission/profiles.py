@@ -22,6 +22,7 @@ A subtask may override ``task``, ``duration_s`` and ``fps`` in its params, and a
 from __future__ import annotations
 
 import os
+import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,21 @@ def _exp(s: str) -> str:
     return os.path.expanduser(str(s))
 
 
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env(s: str, env: Mapping[str, str] | None = None) -> str:
+    """Replace ${NAME} with the environment variable, so addresses stay out of the repository. An unset variable is an error, never an empty string."""
+    env = os.environ if env is None else env
+
+    def sub(m: "re.Match[str]") -> str:
+        v = env.get(m.group(1), "")
+        if not v:
+            raise ProfileError(f"environment variable {m.group(1)} is not set (policies.yaml uses ${{{m.group(1)}}}); set it where the mission node runs")
+        return v
+    return _ENV_REF.sub(sub, str(s))
+
+
 def build_run(data: Mapping[str, Any], params: Mapping[str, Any], *, startup_grace_s: float = 120.0) -> PolicyRun:
     name = params.get("profile")
     profiles = data.get("profiles", {})
@@ -76,8 +92,8 @@ def build_run(data: Mapping[str, Any], params: Mapping[str, Any], *, startup_gra
             raise ProfileError(f"profile {name!r} needs a task (profile or subtask params)")
         inner = ["lerobot-rollout", "--strategy.type=base", "--interactive=false",
                  f"--fps={fps}", f"--duration={duration:g}", f"--task={task}"]
-        inner += [str(a) for a in d.get("rollout_args", [])]
-        inner += [str(a) for a in prof.get("rollout_args", [])]
+        inner += [expand_env(a) for a in d.get("rollout_args", [])]
+        inner += [expand_env(a) for a in prof.get("rollout_args", [])]
         inner += extra
     pre = [str(c) for c in prof.get("preflight", d.get("preflight", []))]
     conda_sh = _exp(d.get("conda_sh", "~/miniforge3/etc/profile.d/conda.sh"))
