@@ -38,12 +38,13 @@ def test_zone_to_station_to_policy_and_graph_order(files):
     p = plan_task("workroom", **files)
     assert p.ok and p.station == "tbl" and p.policy == "blockpass" and p.duration_s == 60 and p.task_text == "pass the block"
     steps = [(t["id"], t["backend"]) for t in p.graph["subtasks"]]
-    assert steps == [("preflight", "preflight"), ("relocalize", "relocalize"), ("go-predock", "nav2"), ("dock", "station"), ("policy", "policy"), ("undock", "undock")]
+    assert steps == [("preflight", "preflight"), ("relocalize", "relocalize"), ("go-predock", "nav2"), ("relocalize-predock", "relocalize"), ("dock", "station"), ("policy", "policy"), ("undock", "undock")]
     load_graph(p.graph)                                                                       # valid, acyclic, chained
     nav = p.graph["subtasks"][2]["params"]
     assert (nav["x"], nav["y"], nav["yaw_deg"]) == (0.5, 0.35, -95.7) and nav["yaw_mode"] == "travel"
     assert p.graph["subtasks"][0]["params"]["predock_map_id"] == "wr@abc"
-    assert p.graph["subtasks"][3]["params"] == {"station": "tbl", "undock_on_fail": True, "retries": 1}
+    assert p.graph["subtasks"][4]["params"] == {"station": "tbl", "undock_on_fail": True, "retries": 1}
+    assert p.graph["subtasks"][3]["params"] == {"only_if_poor": True}                  # a stationary relocalize at the predock (only if AMCL has grown unsure)
 
 
 def test_station_defaults_and_per_task_overrides(files):
@@ -57,7 +58,7 @@ def test_station_defaults_and_per_task_overrides(files):
 def test_optional_steps(files):
     p = plan_task("workroom", relocalize=False, undock=False, return_to="start", **files)
     ids = [t["id"] for t in p.graph["subtasks"]]
-    assert "relocalize" not in ids and "undock" not in ids and p.graph["subtasks"][-1]["params"] == {"mission_start": True}
+    assert "relocalize" not in ids and "relocalize-predock" not in ids and "undock" not in ids and p.graph["subtasks"][-1]["params"] == {"mission_start": True}
     assert plan_task("workroom", return_to="home", **files).graph["subtasks"][-1]["params"] == {"waypoint": "home"}
 
 
@@ -153,7 +154,7 @@ def test_a_failed_dock_never_starts_the_policy(files):
     execs = {b: ex(b) for b in ("preflight", "relocalize", "nav2", "policy", "undock")}
     execs["station"] = ex("station", ok=False)
     rec = execute_graph(p.graph, execs)
-    assert ran == ["preflight", "relocalize", "nav2", "station"] and "policy" not in ran and not rec.ok
+    assert ran == ["preflight", "relocalize", "nav2", "relocalize", "station"] and "policy" not in ran and not rec.ok
 
 
 def test_registry_lists_what_can_run(files):
@@ -338,3 +339,13 @@ def test_already_there_needs_the_lateral_offset_small_too():
     on_line = (goal.x + 0.15 * math.cos(goal.yaw) + 0.03 * -math.sin(goal.yaw), goal.y + 0.15 * math.sin(goal.yaw) + 0.03 * math.cos(goal.yaw), goal.yaw + 0.05)
     assert already_there(on_line, goal, 0.30, 10, 0.05)[0]        # 15 cm short but on the line
     assert not already_there((goal.x, goal.y, goal.yaw + math.radians(12)), goal, 0.30, 10, 0.05)[0]   # 12 deg off
+
+
+def test_a_recent_relocalize_vouches_for_a_wide_amcl_until_the_robot_moves():
+    from ob15_mission.tasks import reloc_still_valid
+    done = (100.0, (1.0, 2.0, 0.5))
+    assert reloc_still_valid(done, (1.05, 2.0, 0.55), 130.0)
+    assert not reloc_still_valid(done, (1.4, 2.0, 0.5), 130.0)                     # drove 40 cm
+    assert not reloc_still_valid(done, (1.0, 2.0, 0.5 + math.radians(20)), 130.0)  # turned 20 deg
+    assert not reloc_still_valid(done, (1.0, 2.0, 0.5), 400.0)                     # too old
+    assert not reloc_still_valid(None, (1.0, 2.0, 0.5), 130.0) and not reloc_still_valid(done, None, 130.0)

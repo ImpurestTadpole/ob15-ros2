@@ -55,7 +55,7 @@ from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
 from ob15_mission.shape_match import quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
-                                  StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
+                                  LidarDebounce, StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
 from ob15_mission.waypoints import NavGoalError, load_waypoints, resolve_nav_goal
 
@@ -1035,6 +1035,8 @@ class MissionNode(Node):
         from ob15_mission.tasks import amcl_is_poor
         seed = seed_why = None
         poor, why_poor = amcl_is_poor(self._amcl_cov)
+        if poor and self._relocalized_recently():
+            poor, why_poor = False, f"{why_poor}; but relocalized from a trusted scan match and not moved since"
         mid = self._current_map_id()
         if not prm.get("no_seed"):
             verdict = map_check((st.predock or {}).get("map_id"), mid)[0]
@@ -1054,6 +1056,7 @@ class MissionNode(Node):
             work.close()
             return Outcome(False, "no_pose", "no odom->base_link TF", data)
         trail = [p0]
+        lidar_deb = LidarDebounce()
         last_cloud, depth = None, None
         action = None
         t_end = time.monotonic() + scfg.timeout_s + 10.0
@@ -1107,7 +1110,11 @@ class MissionNode(Node):
                 age = time.monotonic() - self._cloud_t
                 if lid_now is None or depth is None:
                     age = max(age, 99.0)
-                action = planner.step(Obs(now, odom, fixobs, age, sc.lidar, sc.camera, sc.turn_strict, sc.turn_expected))
+                # the lidar stop needs >= 2 unexpected returns in >= 2 consecutive scans (LD06 ghosts); the camera stop is unchanged
+                scan_msg = self._scan
+                scan_id = (scan_msg.header.stamp.sec, scan_msg.header.stamp.nanosec) if scan_msg is not None else None
+                lid_stop = lidar_deb.update(scan_id, sc.lidar_pts) if scan_id is not None else ""
+                action = planner.step(Obs(now, odom, fixobs, age, lid_stop, sc.camera, sc.turn_strict, sc.turn_expected))
                 if action.done:
                     break
                 cmd = Twist()
@@ -1135,6 +1142,10 @@ class MissionNode(Node):
         except OSError:
             pass
         data["fix_log"] = list(planner.fix_log)
+        if lidar_deb.info is not None:
+            data["lidar_stop"] = lidar_deb.info              # the points (x, y in base_link) and scan stamps that stopped it
+        if lidar_deb.ignored:
+            data["lidar_ignored"] = lidar_deb.ignored        # returns the debounce did NOT act on (ghost candidates)
         data.update(action.data)
         data.update({"start_pose": p0, "end_pose": p1, "reason": action.reason})
         if action.ok:
@@ -1241,6 +1252,11 @@ class MissionNode(Node):
             return Outcome(False, "preflight", "; ".join(problems), {"facts": facts, "problems": problems})
         return Outcome(True, "ready", "all preflight checks passed", {"facts": facts})
 
+    def _relocalized_recently(self) -> bool:
+        """A trusted scan-match relocalize ran lately and the robot has not moved since (see tasks.reloc_still_valid)."""
+        from ob15_mission.tasks import reloc_still_valid
+        return reloc_still_valid(getattr(self, "_reloc_done", None), self.robot_pose("map"), time.monotonic())
+
     def run_relocalize(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         """If AMCL's pose is uncertain, ask /ob15/relocalize (lidar scan vs the loaded map) to fix it. An untrusted result fails
         the mission: nothing drives on a guess."""
@@ -1268,6 +1284,8 @@ class MissionNode(Node):
             return Outcome(False, "localization_poor", f"{why}; relocalize found no trusted match: {'; '.join(res.get('reasons') or []) or resp.message}", {"relocalize": res})
         time.sleep(2.0)                                  # let AMCL take the new initial pose
         self._start_pose = self.robot_pose("map")
+        if self._start_pose is not None:
+            self._reloc_done = (time.monotonic(), self._start_pose)
         return Outcome(True, "relocalized", f"{why}; pose set from the scan match", {"relocalize": res})
 
     def run_wait(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:

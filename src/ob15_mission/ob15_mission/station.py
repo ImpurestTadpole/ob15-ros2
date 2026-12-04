@@ -734,8 +734,55 @@ class StationLocalizer:
         return localize(lidar_xy, depth3d, self.target, init_rel, self.cfg, search=search, close_up=close_up, **kw)
 
 
+class LidarDebounce:
+    """The lidar stop rule for the station dock: a stop needs >= min_points unexpected returns in the corridor in >= min_scans
+    CONSECUTIVE scans. The LD06 (10 Hz) gives stray single near-range returns (one at x = 0.16 m tripped a drive script; two at x = 0.20 m
+    stopped a dock with nothing there), and the control loop runs 20 Hz on 10 Hz scans, so the same scan must be counted once. The decision
+    comes with the second scan: <= 0.1-0.2 s after the first return. `info` keeps what triggered (or what was ignored) for the post-mortem."""
+
+    def __init__(self, min_points: int = 2, min_scans: int = 2, keep: int = 12) -> None:
+        self.min_points, self.min_scans, self.keep = min_points, min_scans, keep
+        self.last_id: Any = None
+        self.streak = 0
+        self.recent: list[dict[str, Any]] = []          # the scans of the current streak
+        self.ignored: list[dict[str, Any]] = []         # single returns / one-scan blips that did not stop the robot
+        self.msg = ""
+        self.info: dict[str, Any] | None = None         # set when it stopped the robot
+
+    @staticmethod
+    def _entry(scan_id: Any, pts: np.ndarray) -> dict[str, Any]:
+        p = np.asarray(pts, float).reshape(-1, 2)
+        return {"scan": list(scan_id) if isinstance(scan_id, tuple) else scan_id, "n": int(len(p)),
+                "points": [[round(float(x), 3), round(float(y), 3)] for x, y in p[:8]]}
+
+    def update(self, scan_id: Any, pts: np.ndarray) -> str:
+        """Feed the unexpected corridor returns of the latest scan (call as often as you like). Returns the stop message or ""."""
+        if scan_id == self.last_id:
+            return self.msg
+        self.last_id = scan_id
+        e = self._entry(scan_id, pts)
+        if e["n"] >= self.min_points:
+            self.streak += 1
+            self.recent.append(e)
+            del self.recent[:-self.keep]
+        else:
+            if self.streak or e["n"]:
+                self.ignored.append(e if e["n"] else {"scan": e["scan"], "n": 0, "note": f"streak of {self.streak} ended"})
+                del self.ignored[:-self.keep]
+            self.streak, self.recent = 0, []
+        if self.streak >= self.min_scans:
+            nearest = min((q[0] for r in self.recent for q in r["points"]), default=float("nan"))
+            self.msg = (f"{e['n']} unexpected lidar return(s) in the base corridor in {self.streak} consecutive scans, "
+                        f"nearest x={nearest:.2f} m")
+            self.info = {"streak": self.streak, "scans": list(self.recent), "message": self.msg}
+        else:
+            self.msg = ""
+        return self.msg
+
+
 @dataclass
 class StopCheck:
+    lidar_pts: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))      # the unexpected lidar returns of THIS scan (base frame)
     lidar: str = ""
     camera: str = ""
     turn_strict: bool = True
@@ -750,6 +797,7 @@ def check_stops(lidar_xy: np.ndarray, depth3d: np.ndarray, rel: Pose, sig: Signa
     out = StopCheck()
     lp = unexpected_lidar_ahead(lidar_xy, rel, sig, left_extra_m=strafe_widen_m if strafe_side > 0 else 0.0,
                                 right_extra_m=strafe_widen_m if strafe_side < 0 else 0.0)
+    out.lidar_pts = lp
     if len(lp):
         out.lidar = f"{len(lp)} unexpected lidar return(s) in the base corridor, nearest x={lp[:, 0].min():.2f} m"
     cp = unexpected_in_envelope(depth3d, rel, sig, cfg, ahead_m=ahead_m)

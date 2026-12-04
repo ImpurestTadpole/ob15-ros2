@@ -12,7 +12,7 @@ A task is "do the policy of STATION in ZONE": defaults come from the station, a 
 and duration. `plan_task` returns the mission graph plus every reason the task cannot run, decided from the files alone;
 the checks that need the live robot (map loaded, arms stowed, e-stop, localisation) are the graph's first step, `preflight`.
 
-Graph:  preflight -> [relocalize (only if AMCL is unsure)] -> nav2 predock -> station dock -> policy -> undock -> [nav2 back]
+Graph:  preflight -> [relocalize (only if AMCL is unsure)] -> nav2 predock -> [relocalize again at the predock if AMCL grew unsure] -> station dock -> policy -> undock -> [nav2 back]
 """
 
 from __future__ import annotations
@@ -75,6 +75,17 @@ def stations_in_zone(zone: str, zones: Mapping[str, Any], stations: Mapping[str,
 
 
 # ── localisation ──────────────────────────────────────────────────────────────
+def reloc_still_valid(done: tuple[float, tuple[float, float, float]] | None, here: tuple[float, float, float] | None, now: float,
+                      max_age_s: float = 180.0, max_move_m: float = 0.25, max_turn_deg: float = 15.0) -> bool:
+    """A trusted scan-match relocalize ran at `done` = (monotonic time, map pose) and the robot is still within max_move_m / max_turn_deg of
+    that pose: AMCL's sigma may be wide again after a long Nav2 leg, but the pose has not been lost."""
+    if done is None or here is None or now - done[0] > max_age_s:
+        return False
+    d = math.hypot(here[0] - done[1][0], here[1] - done[1][1])
+    dth = abs(math.degrees(math.atan2(math.sin(here[2] - done[1][2]), math.cos(here[2] - done[1][2]))))
+    return d <= max_move_m and dth <= max_turn_deg
+
+
 def amcl_is_poor(cov: list[float] | None, sigma_xy_m: float = SIGMA_XY_POOR_M, sigma_yaw_deg: float = SIGMA_YAW_POOR_DEG) -> tuple[bool, str]:
     """AMCL's 6x6 pose covariance (row-major, x y z roll pitch yaw): is its pose too uncertain to navigate on?"""
     if not cov or len(cov) != 36:
@@ -243,6 +254,10 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
         add("relocalize", "relocalize", only_if_poor=True)
     add("go-predock", "nav2", x=round(pose[0], 3), y=round(pose[1], 3), yaw_deg=round(pose[2], 1), label=f"{chosen}_predock", yaw_mode="travel",
         skip_if_within_m=0.30, skip_if_within_deg=10.0, skip_if_lateral_m=0.05)
+    if relocalize:
+        # after a long Nav2 leg AMCL's sigma has grown (17 deg after 33 s on the robot) although the pose is fine: a stationary scan match here
+        # costs ~3 s and gives the dock a trusted map pose to seed its first fix from. Skipped when AMCL is still sure.
+        add("relocalize-predock", "relocalize", only_if_poor=True)
     add("dock", "station", station=chosen, undock_on_fail=True, retries=1)
     pp: dict[str, Any] = {"profile": plan.policy, "duration_s": plan.duration_s}
     if plan.task_text:

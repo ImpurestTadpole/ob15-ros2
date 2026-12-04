@@ -6,7 +6,7 @@ import yaml
 
 from ob15_mission.graph import MissionGraphError, load_graph
 from ob15_mission.shape_match import Fix, compose, wrap
-from ob15_mission.station import (FixObs, Obs, StationConfig, StationPlanner, load_stations, resolve_station, seed_rel,
+from ob15_mission.station import (LidarDebounce, FixObs, Obs, StationConfig, StationPlanner, load_stations, resolve_station, seed_rel,
                                   upsert_station, StationError)
 
 DT = 0.05
@@ -390,3 +390,41 @@ def test_fix_log_records_every_fix_with_the_verdict():
     assert len(log) >= 5 and all({"t", "pose", "inliers", "rms_mm", "odom", "reliable", "accepted", "state", "why"} <= set(e) for e in log)
     assert any(e["state"] == "consensus" for e in log) and any(not e["reliable"] and "inlier ratio" in e["why"] for e in log)
     assert any(e["mode"] == "moving" and e["accepted"] for e in log)
+
+
+# ── lidar stop debounce ───────────────────────────────────────────────────────
+def pts(*xy):
+    import numpy as np
+    return np.array(xy, float).reshape(-1, 2)
+
+
+def test_lidar_stop_needs_two_points_in_two_consecutive_scans():
+    d = LidarDebounce()
+    assert d.update((1, 0), pts((0.20, 0.0))) == ""                       # a single stray return
+    assert d.update((1, 100), pts((0.20, 0.0), (0.21, 0.01))) == ""       # two points but only one scan
+    assert d.update((1, 100), pts((0.20, 0.0), (0.21, 0.01))) == ""       # the SAME scan fed again (20 Hz loop, 10 Hz lidar) counts once
+    msg = d.update((1, 200), pts((0.20, 0.0), (0.21, -0.01)))
+    assert "2 consecutive scans" in msg and "nearest x=0.20" in msg
+    assert d.info["streak"] == 2 and d.info["scans"][-1]["points"] == [[0.2, 0.0], [0.21, -0.01]] and d.info["scans"][-1]["scan"] == [1, 200]
+    assert d.update((1, 200), pts()) == msg                               # same scan: the decision does not flap
+    assert d.update((1, 300), pts()) == ""                                # the next scan is clear: released
+
+
+def test_a_ghost_that_comes_and_goes_never_stops_the_dock_and_is_logged():
+    d = LidarDebounce()
+    for i in range(10):
+        assert d.update((2, i), pts((0.20, 0.0), (0.2, 0.02)) if i % 2 == 0 else pts()) == ""      # every other scan
+    assert d.info is None and d.ignored and d.ignored[0]["n"] == 0 or d.ignored
+
+
+def test_check_stops_exposes_the_unexpected_points_of_the_scan():
+    import numpy as np
+    from ob15_mission.station import check_stops
+    from ob15_mission.shape_match import ShapeConfig, build_signature
+    from station_scene import Scene, observe
+    rng = np.random.default_rng(0)
+    fr = [observe(Scene(), (0.0, 0.0, 0.0), rng) for _ in range(20)]
+    sig, _ = build_signature([f[0] for f in fr], [f[1] for f in fr])
+    lid = np.array([[0.18, 0.0], [0.19, 0.02], [3.0, 3.0]])
+    sc = check_stops(lid, np.zeros((0, 3)), (-0.5, 0.0, 0.0), sig, ShapeConfig())
+    assert len(sc.lidar_pts) == 2 and sc.lidar and sc.lidar_pts[:, 0].max() < 0.2
