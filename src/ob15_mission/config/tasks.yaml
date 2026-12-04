@@ -1,0 +1,18 @@
+# Tasks the robot can be asked to do: "do TASK" = drive to the task's station (its predock + signature), dock, run the policy, undock.
+# The robot's own copy is ~/ob15_missions/tasks.yaml (same format); when that file exists this one is ignored.
+# Several tasks may share one station. A task is runnable only if its station exists and is taught, its policy profile exists
+# (policies.yaml) and the station's predock was recorded on the map that is loaded now.
+#
+# To add a task: teach the station first (`ros2 run ob15_mission teach_station NAME ...`), then add an entry here:
+#   - name: tidy_table            # what the operator picks (letters, digits, _ . -)
+#     station: desk               # a taught station in stations.yaml
+#     policy: tidy_pi05           # a profile in policies.yaml
+#     task: "tidy up the desk"    # text given to the policy (optional: the profile's text is used)
+#     duration_s: 45              # how long the policy runs (optional: the profile's)
+#     return_to: start            # optional: a waypoint name, or 'start', to drive back to after the undock
+tasks:
+  - name: blockpass
+    station: blockpass_table
+    policy: blockpass_jepa_smooth
+    task: "picking block up with the right arm and passing it to the left and setting it down"
+    duration_s: 60

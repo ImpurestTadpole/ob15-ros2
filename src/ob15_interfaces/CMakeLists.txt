@@ -7,6 +7,8 @@ find_package(rosidl_default_generators REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Status.msg"
+  "msg/TaskInfo.msg"
+  "msg/Tasks.msg"
   "msg/Zones.msg"
   "srv/DoTask.srv"
   DEPENDENCIES builtin_interfaces

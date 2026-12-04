@@ -197,6 +197,35 @@ moving the files keeps it; a re-exported map changes it), or `live` for an unsav
   `measure_only` result and AMCL's pose: `target = P_map o inverse(rel)`, `predock = target o predock_offset`; it updates
   stations.yaml and the station's predock waypoint, tagged with the map. `--dry-run` only prints.
 
+## Do a task (`do_task`): choose the TASK, the robot knows where it happens
+
+    ros2 run ob15_mission do_task blockpass --dry-run          # a task name: its station, policy, text, duration; prints the plan, moves nothing
+    ros2 run ob15_mission do_task blockpass                    # drive to the task's predefined location, dock, run the policy, undock
+    ros2 run ob15_mission do_task --task-name blockpass        # the same, forcing "this is a task name"
+    ros2 run ob15_mission do_task --list                       # zones, stations, TASKS (runnable or why not), policies
+
+A **task** is an entry of `~/ob15_missions/tasks.yaml` (when that file is missing the packaged `config/tasks.yaml` is used, seeded with `blockpass`):
+
+    tasks:
+      - name: blockpass                    # what the operator chooses
+        station: blockpass_table           # the predefined location: a taught station (predock pose + signatures)
+        policy: blockpass_jepa_smooth      # a profile in policies.yaml
+        task: "picking block up ..."       # text for the policy (optional: the station's, then the profile's)
+        duration_s: 60                     # policy run time (optional: the station's, then the profile's)
+        return_to: start                   # optional: a waypoint, or 'start', to drive back to after the undock
+
+The plan is the same as for a zone (`preflight -> relocalize -> go-predock -> relocalize-predock -> align -> dock -> policy -> undock [-> go-back]`); only how the
+station is chosen changes. Several tasks may share one station (different policy / text / duration). A task **cannot run** (and is refused with the reason) when its
+station does not exist or has no signature / predock pose, its policy profile is not in `policies.yaml`, or the station's predock was recorded on a different map than
+the one loaded now (`recorded on map A, but B is loaded`; a predock with no map id only gets a note). A plain `do_task NAME` is a task if one has that name, else a zone.
+`--station`, `--policy`, `--task "text"`, `--duration`, `--return-to` still override a task's values for one call (`--task` is the policy's text; the task is `--task-name`).
+
+**Add a new task**
+1. Teach the station on the loaded map: `ros2 run ob15_mission teach_station NAME ...` (this writes the signatures and the predock, tagged with the map id).
+2. Make sure the policy profile exists in `config/policies.yaml` (or reuse one).
+3. Add an entry to `~/ob15_missions/tasks.yaml` (copy the block above). Bad entries are ignored and named in `do_task --list` / `/ob15/tasks`.
+4. `ros2 run ob15_mission do_task NAME --dry-run`, then check `do_task --list`: the task says `runnable` or why not.
+
 ## Do a task at a zone (`do_task`)
 
     ros2 run ob15_mission do_task --list                       # zones, stations, policies, what can run

@@ -47,17 +47,20 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 
 | What | Interface |
 |---|---|
-| **Do something** | service `/ob15/do_task` (`ob15_interfaces/srv/DoTask`): `zone`, `dry_run`, `skip_policy` -> `accepted`, `message`, `steps[]` |
+| **Do something** | service `/ob15/do_task` (`ob15_interfaces/srv/DoTask`): `task` (or `zone`), `dry_run`, `skip_policy` -> `accepted`, `message`, `steps[]` |
 | **See what is happening** | topic `/ob15/status` (`ob15_interfaces/msg/Status`, 2 Hz and latched): `mode` (idle / going_to_zone / navigating / task / stopping), `phase`, `zone`, `last_error`, `detail`, `estop`, `estop_known`, `remaining_m` |
 | **Stop** | service `/ob15/stop` (`std_srvs/Trigger`) |
 | **Choose a zone** | topic `/ob15/zones` (`ob15_interfaces/msg/Zones`, latched): `zones` (measured, can be driven to) and `tasks` (zones with a taught station + policy) |
+| **Choose a task** | topic `/ob15/tasks` (`ob15_interfaces/msg/Tasks`, latched, re-published when the loaded map or the task file changes): per task `name`, `station`, `zone`, `policy`, `task` text, `duration_s`, `runnable`, `reason`; plus `current_map` and `problems` |
 
+- **Task first**: `task: blockpass` runs the task (see `ob15_mission` README, "Do a task"): the robot looks up the task's predefined location (station), drives there, docks, runs the policy and undocks. A plain `zone: blockpass` with `skip_policy: false` is resolved as a task first (a task wins over a zone of the same name); `skip_policy: true` always means a zone. Give a task or a zone, not both; a task never combines with `skip_policy`.
+  Tasks come from `~/ob15_missions/tasks.yaml`; the launcher checks the station, the policy profile and that the station's predock was recorded on the map loaded now (`/ob15/tasks` shows `runnable` and why not). `/ob15/status.task` is the task of the current or last request.
 - `skip_policy: true` is "go to zone" (go_to_zone_node, Nav2 to the zone's pose); `false` is the full task (preflight, drive to the predock, dock, policy, undock) through the task launcher. A full task needs the bridge launched with `tasks:=true`, otherwise the service says so and refuses.
   `dry_run: true` checks and returns the plan without moving anything.
 - Refused while something is already running (`busy`), while the e-stop is latched or unknown (a dry run is still allowed), and for an unknown or unmeasured zone, with the reason in `message`. The last refusal or failure stays in `last_error` until the next accepted request.
 - `/ob15/stop` is idempotent and always safe: it publishes `/ob15/mission/stop` (dock, policy, undock), cancels go_to_zone, the click-to-navigate goal and every Nav2 goal (action cancel-all), then publishes zero velocity on `/cmd_vel_raw` for 0.5 s. The reply lists which parts answered.
 - Why a service and not an action: Foxglove (and `foxglove_bridge`) can call services and publish topics but cannot send ROS actions, so progress is on `/ob15/status` and the request returns when accepted or refused.
-- Try it from the Jetson: `ros2 service call /ob15/do_task ob15_interfaces/srv/DoTask "{zone: workroom, dry_run: true, skip_policy: false}"`, `ros2 topic echo /ob15/status`, `ros2 service call /ob15/stop std_srvs/srv/Trigger`.
+- Try it from the Jetson: `ros2 service call /ob15/do_task ob15_interfaces/srv/DoTask "{task: blockpass, dry_run: true}"`, `ros2 topic echo /ob15/status`, `ros2 service call /ob15/stop std_srvs/srv/Trigger`.
 - The software stop over a WebSocket can be delayed: keep the hardware e-stop within reach.
 
 ## Click to navigate (interact and drive)
@@ -79,6 +82,7 @@ ros2 launch ob15_foxglove foxglove.launch.py tasks:=true      # interact + /ob15
 Import `layouts/ob15_tasks.json` (the dock layout plus task panels). A task is one that `ros2 run ob15_mission do_task` can run: a zone with a taught station (`teach_station`, still done on the robot)
 and a policy profile. The **tasks** panel lists the zones, stations and policies (`/ob15/task/list`); **task status** shows the state (`/ob15/task/status`).
 
+- The launcher's `/ob15/task/start` also takes `{"task_name": "blockpass", "dry_run": true}` (a task instead of a zone; `zone` and `task_name` are exclusive) and its status JSON carries `task_name`; `task` there is the policy's text.
 - **PLAN TASK** (blue) publishes `{"zone": "workroom", "dry_run": true}`: the plan is built and checked exactly as `do_task --dry-run` does, every refusal reason is listed, **nothing moves**.
 - **START TASK** (red) publishes the same with `"dry_run": false`: the graph is written to `~/ob15_missions/graphs` and `mission_runner` runs it (preflight, relocalize, drive to the predock, dock, policy, undock).
 - Optional keys: `station`, `policy`, `task` (text for the policy), `duration` (1-900 s), `return_to` (`start` or a waypoint name), `relocalize`, `align`, `undock` (true/false). Any other key is refused. A request without `dry_run` only plans.

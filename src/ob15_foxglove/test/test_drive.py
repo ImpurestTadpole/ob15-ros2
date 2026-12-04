@@ -369,6 +369,7 @@ from ob15_foxglove.api_logic import check_zone, merge_status, mission_phase, zon
 
 
 def test_api_topics_and_services_are_where_they_should_be():
+    assert matches(VIEW_TOPICS, "/ob15/tasks") and not matches(VIEW_TOPICS, "/ob15/tasks/x") and not matches(bridge_params(tasks=True)["client_topic_whitelist"], "/ob15/tasks")
     assert matches(VIEW_TOPICS, "/ob15/status") and matches(VIEW_TOPICS, "/ob15/zones") and not matches(VIEW_TOPICS, "/ob15/status2")
     assert not matches(bridge_params()["service_whitelist"], "/ob15/do_task") and not matches(bridge_params()["service_whitelist"], "/ob15/stop")
     for prm in (bridge_params(interact=True), bridge_params(drive=True), bridge_params(tasks=True)):
@@ -421,3 +422,44 @@ def test_zone_lists_offer_measured_zones_and_runnable_tasks():
            "stations": {"tbl": {"taught": True, "predock": True, "policy": "blockpass"}, "raw": {"taught": False, "predock": True, "policy": "x"}}}
     assert zone_lists(zones, reg) == (["kitchen", "workroom"], ["workroom"])
     assert zone_lists(None, None) == ([], [])
+
+
+# ── task-first: do_task by task name, the typed task list, the status shows the task ──────────────────────
+from ob15_foxglove.api_logic import resolve_do_task, task_rows   # noqa: E402
+
+
+def test_do_task_resolves_a_task_name_before_a_zone():
+    names = ["blockpass", "tidy"]
+    assert resolve_do_task("blockpass", "", False, names) == ("task", "blockpass", "")
+    assert resolve_do_task("", "blockpass", False, names) == ("task", "blockpass", "")          # a plain name: a task wins over a zone
+    assert resolve_do_task("", "workroom", False, names) == ("zone", "workroom", "")           # not a task: the zone path as before
+    assert resolve_do_task("", "blockpass", True, names) == ("zone", "blockpass", "")          # skip_policy = navigation only: always a zone
+    assert resolve_do_task("blockpass", "workroom", False, names)[2] and resolve_do_task("blockpass", "", True, names)[2]
+    assert resolve_do_task("", "", False, names)[2] and "task or zone" in resolve_do_task("a b", "", False, names)[2]
+
+
+def test_task_rows_for_the_typed_topic():
+    reg = {"current_map": "wr@1", "task_errors": ["task 'x': name"], "tasks": [
+        {"name": "blockpass", "station": "t", "zone": "workroom", "policy": "p", "task": "pass", "duration_s": 60, "runnable": True, "reason": ""},
+        {"name": "other", "station": "s", "zone": "", "policy": "p", "duration_s": None, "runnable": False, "reason": "recorded on map a@1, but wr@1 is loaded"}]}
+    rows, cur, problems = task_rows(reg)
+    assert cur == "wr@1" and problems == ["task 'x': name"] and [r["name"] for r in rows] == ["blockpass", "other"]
+    assert rows[0] == {"name": "blockpass", "station": "t", "zone": "workroom", "policy": "p", "task": "pass", "duration_s": 60.0, "runnable": True, "reason": ""}
+    assert rows[1]["runnable"] is False and rows[1]["duration_s"] == 0.0 and "loaded" in rows[1]["reason"]
+    assert task_rows(None) == ([], "", []) and task_rows({"error": "x"}) == ([], "", [])
+
+
+def test_status_names_the_task_that_is_running_or_was_last_asked_for():
+    s = merge_status(False, None, None, {"state": "running", "zone": "workroom", "task_name": "blockpass", "task": "pass the block"}, {"status": "running", "subtask": "dock"})
+    assert s["mode"] == "task" and s["task"] == "blockpass" and s["zone"] == "workroom" and s["detail"] == "pass the block"
+    s = merge_status(False, None, None, {"state": "succeeded", "zone": "workroom", "task_name": "blockpass"}, None)
+    assert s["mode"] == "idle" and s["task"] == "blockpass"
+    assert merge_status(False, {"state": "navigating", "zone": "kitchen"}, None, None, None)["task"] == ""
+
+
+def test_task_request_by_name():
+    r, e = parse_request('{"task_name": "blockpass", "dry_run": false}')
+    assert e == "" and r["task_name"] == "blockpass" and r["dry_run"] is False and "zone" not in r
+    assert parse_request('{"task_name": "blockpass"}')[0]["dry_run"] is True                  # plan only unless asked
+    assert "not both" in parse_request('{"task_name": "a", "zone": "b"}')[1]
+    assert "required" in parse_request('{"dry_run": true}')[1] and parse_request('{"task_name": "a b"}')[1]

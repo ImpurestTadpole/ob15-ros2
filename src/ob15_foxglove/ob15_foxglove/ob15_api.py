@@ -13,7 +13,7 @@ import rclpy
 from action_msgs.srv import CancelGoal
 from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import Twist
-from ob15_interfaces.msg import Status, Zones
+from ob15_interfaces.msg import Status, TaskInfo, Tasks, Zones
 from ob15_interfaces.srv import DoTask
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -22,7 +22,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
 
-from ob15_foxglove.api_logic import check_zone, merge_status, zone_lists
+from ob15_foxglove.api_logic import check_zone, merge_status, resolve_do_task, task_rows, zone_lists
 
 
 def _loads(s: str):
@@ -60,6 +60,7 @@ class Api(Node):
         self.create_subscription(String, "/ob15/mission/events", self._on_event, 10, callback_group=cb)
         self.status_pub = self.create_publisher(Status, "/ob15/status", latched)
         self.zones_pub = self.create_publisher(Zones, "/ob15/zones", latched)
+        self.tasks_pub = self.create_publisher(Tasks, "/ob15/tasks", latched)
         self.goal_pub = self.create_publisher(String, "/go_to_zone/goal", 10)
         self.task_pub = self.create_publisher(String, "/ob15/task/start", 10)
         self.stop_pub = self.create_publisher(Empty, "/ob15/mission/stop", 10)
@@ -100,6 +101,7 @@ class Api(Node):
             with self.lock:
                 self.task_reg = d
             self._publish_zones()
+            self._publish_tasks()
 
     def _on_event(self, m: String) -> None:
         d = _loads(m.data)
@@ -112,6 +114,11 @@ class Api(Node):
         with self.lock:
             zones, tasks = zone_lists(self.goto_zones, self.task_reg)
         self.zones_pub.publish(Zones(zones=zones, tasks=tasks))
+
+    def _publish_tasks(self) -> None:
+        with self.lock:
+            rows, cur, problems = task_rows(self.task_reg)
+        self.tasks_pub.publish(Tasks(tasks=[TaskInfo(**r) for r in rows], current_map=cur, problems=problems))
 
     def _snapshot(self) -> dict:
         with self.lock:
@@ -126,6 +133,7 @@ class Api(Node):
         now = self.get_clock().now().to_msg()
         m.stamp = TimeMsg(sec=now.sec, nanosec=now.nanosec)
         m.mode, m.phase, m.zone, m.last_error, m.detail = d["mode"], d["phase"], d["zone"], d["last_error"], d["detail"]
+        m.task = d["task"]
         m.estop, m.estop_known, m.remaining_m = d["estop"], d["estop_known"], float(d["remaining_m"])
         self.status_pub.publish(m)
 
@@ -142,7 +150,9 @@ class Api(Node):
 
     def _do_task(self, req: DoTask.Request, res: DoTask.Response) -> DoTask.Response:
         res.accepted, res.steps = False, []
-        err = check_zone(req.zone)
+        with self.lock:
+            names = [t["name"] for t in task_rows(self.task_reg)[0]]
+        kind, name, err = resolve_do_task(req.task, req.zone, bool(req.skip_policy), names)
         if err:
             res.message = err
             return res
@@ -155,7 +165,9 @@ class Api(Node):
             return res
         with self.lock:
             self.last_error = "" if not req.dry_run else self.last_error
-        return self._go_to_zone(req, res) if req.skip_policy else self._full_task(req, res)
+        if kind == "zone" and req.skip_policy:
+            return self._go_to_zone(req, res)
+        return self._full_task(req, res, kind, name)
 
     def _go_to_zone(self, req, res):
         with self.lock:
@@ -184,7 +196,7 @@ class Api(Node):
             res.message = str(g.get("message") or g.get("state") or "refused")
         return res
 
-    def _full_task(self, req, res):
+    def _full_task(self, req, res, kind: str, name: str):
         if not bool(self.get_parameter("allow_policy").value):
             res.message = "starting a task (dock + policy) is not enabled: launch the bridge with tasks:=true (or use skip_policy to only drive there)"
             return res
@@ -193,7 +205,7 @@ class Api(Node):
             return res
         with self.lock:
             seq0 = self.seq["task"]
-        self.task_pub.publish(String(data=json.dumps({"zone": req.zone, "dry_run": bool(req.dry_run)})))
+        self.task_pub.publish(String(data=json.dumps({"task_name" if kind == "task" else "zone": name, "dry_run": bool(req.dry_run)})))
         self._wait_for(lambda: self.seq["task"] > seq0 and self.task.get("state") not in ("planning", None), float(self.get_parameter("reply_wait_s").value))
         with self.lock:
             t = dict(self.task)
@@ -207,7 +219,7 @@ class Api(Node):
             hint = str(t.get("hint") or "nothing moved")
             res.accepted, res.message = True, hint if hint.startswith("PLAN ONLY") else "PLAN ONLY: " + hint
         elif state == "running":
-            res.accepted, res.message = True, f"task started: {req.zone}"
+            res.accepted, res.message = True, f"task started: {name}"
         else:
             res.message = str(t.get("reason") or t.get("hint") or state)
         return res
