@@ -3,7 +3,7 @@
 Two profiles:
   view      (default) read-only: a fixed list of topics, no publishing, no services, no parameters.
   drive     interact + ONE more client topic, /foxglove/cmd_vel, that the drive_relay node clamps and forwards to /cmd_vel_raw.
-  interact  adds a SHORT allowlist of things a person at a laptop may trigger: set the initial pose, send a Nav2 goal,
+  interact  adds a SHORT allowlist of things a person at a laptop may trigger: set the initial pose, click-to-navigate (checked, then Nav2),
             stop the mission, relocalize, assert the software e-stop, go to a named zone (and cancel it), save the current pose as a waypoint. Never velocity commands, never clearing the e-stop,
             never changing parameters or the arms. (Driving is the separate `drive` profile.)
 
@@ -24,6 +24,7 @@ VIEW_TOPICS = [
     r"^/(local|global)_costmap/costmap$",
     r"^/e_stop$", r"^/self_collision$", r"^/diagnostics$",
     r"^/ob15/mission/events$", r"^/ob15/station/detected_pose$",
+    r"^/ob15/nav_goal/status$",                                                           # click-to-navigate state (refused / navigating / succeeded ...)
     r"^/go_to_zone/status$", r"^/go_to_zone/zones$", r"^/ob15/waypoint/saved$",          # GO TO ZONE state, the zone names, the last waypoint save result
     r"^/camera/camera/color/image_raw(/compressed)?$",
     r"^/camera/camera/depth/color/points_self_filtered$",      # heavy (the dock's cloud): subscribe only when needed
@@ -32,7 +33,8 @@ VIEW_TOPICS = [
 # ── what a client can DO in the interact profile ─────────────────────────────────────────
 CLIENT_TOPICS_INTERACT = [
     r"^/initialpose$",          # 3D panel "Set pose estimate" -> AMCL
-    r"^/goal_pose$",            # 3D panel "Publish pose"      -> Nav2 (its own safety chain: velocity smoother, cmd_vel_limiter, safety_monitor)
+    r"^/ob15/nav_goal$",        # 3D panel "Publish pose" (PoseStamped, map frame) -> nav_relay checks it (frame, inside the map, not on a wall, not e-stopped) -> Nav2.
+                                # /goal_pose itself is NOT reachable: Nav2 would take any pose from it unchecked.
     r"^/ob15/mission/stop$",    # Empty: stops the running mission
     r"^/go_to_zone/goal$",      # String (a zone name from /go_to_zone/zones): go_to_zone_node sends it to Nav2 (refused on another map / unmeasured zones)
     r"^/ob15/waypoint/save$",   # String (a name): waypoint_saver stores the robot's current map pose (never overwrites without "overwrite:name")
@@ -41,6 +43,7 @@ SERVICES_INTERACT = [
     r"^/ob15/relocalize$",                  # Trigger: scan match on the saved map (publishes /initialpose only when unambiguous)
     r"^/safety_monitor/trigger_estop$",     # Trigger: ASSERT the software e-stop (clearing it stays on the web panel / hardware)
     r"^/go_to_zone/cancel$",                # Trigger: cancel the GO TO ZONE goal
+    r"^/ob15/nav_goal/cancel$",             # Trigger: cancel the click-to-navigate goal
 ]
 
 # patterns that must never be reachable from a client; the tests enforce it

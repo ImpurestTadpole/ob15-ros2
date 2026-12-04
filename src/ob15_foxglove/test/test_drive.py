@@ -248,3 +248,69 @@ def test_waypoint_request_parsing():
     assert "no waypoint called" in parse_request("overwrite:b", {"a"})[2]
     for bad in ("", "  ", "../x", "a b", "a;b", "-x", "x" * 41, "overwrite:", "a/b", "é"):
         assert parse_request(bad, set())[2], bad
+
+
+# ── click-to-navigate ───────────────────────────────────────────────────────────────────────────────────
+from ob15_foxglove.nav_logic import MapInfo, check_goal, quaternion_yaw     # noqa: E402
+
+Q0 = (0.0, 0.0, 0.0, 1.0)
+GRID = MapInfo(-5.0, -3.0, 0.05, 200, 120, [0] * (200 * 120))
+
+
+def test_goal_pose_is_gone_and_nav_goal_is_interact_only():
+    for prm in (bridge_params(interact=True), bridge_params(drive=True)):
+        wl = prm["client_topic_whitelist"]
+        assert not matches(wl, "/goal_pose") and not matches(wl, "/ob15/nav_goal/status") and not matches(wl, "/ob15/nav_goal/cancel")
+        assert matches(wl, "/ob15/nav_goal")
+        assert matches(prm["service_whitelist"], "/ob15/nav_goal/cancel") and not matches(prm["service_whitelist"], "/navigate_to_pose")
+    assert not matches(bridge_params()["client_topic_whitelist"], "/ob15/nav_goal")
+    assert matches(VIEW_TOPICS, "/ob15/nav_goal/status") and not matches(VIEW_TOPICS, "/ob15/nav_goal")
+
+
+def test_layouts_navigate_by_default_in_the_map_frame_and_have_cancel_nav():
+    for name in ("ob15_dock.json", "ob15_drive.json"):
+        cfg = _cfg(name)
+        assert cfg["3D!ob15"]["followTf"] == "map"                 # the 3D panel publishes poses in its display frame: it must be map
+        assert cfg["3D!ob15"]["publish"]["type"] == "pose" and cfg["3D!ob15"]["publish"]["poseTopic"] == "/ob15/nav_goal"
+        assert cfg["CallService!navcancel"]["serviceName"] == "/ob15/nav_goal/cancel"
+        assert cfg["RawMessages!navstatus"]["topicPath"] == "/ob15/nav_goal/status"
+
+
+def test_a_good_goal_passes_with_its_yaw():
+    ok, why, yaw = check_goal("map", 1.0, 0.5, (0.0, 0.0, 0.7071068, 0.7071068), GRID, False)
+    assert ok and why == "" and abs(yaw - math.pi / 2) < 1e-6
+    assert check_goal("/map", 1.0, 0.5, Q0, GRID, False)[0]
+
+
+@pytest.mark.parametrize("frame", ["base_link", "odom", "", "map2"])
+def test_goals_in_other_frames_are_refused(frame):
+    ok, why, _ = check_goal(frame, 1.0, 0.5, Q0, GRID, False)
+    assert not ok and "not 'map'" in why
+
+
+def test_goals_outside_the_map_or_not_numbers_are_refused():
+    for x, y in ((-5.1, 0.0), (5.0, 0.0), (0.0, -3.01), (0.0, 3.0), (100.0, 100.0)):
+        assert "outside the loaded map" in check_goal("map", x, y, Q0, GRID, False)[1], (x, y)
+    assert check_goal("map", -4.99, -2.99, Q0, GRID, False)[0] and check_goal("map", 4.94, 2.94, Q0, GRID, False)[0]
+    assert not check_goal("map", math.nan, 0.0, Q0, GRID, False)[0] and not check_goal("map", 0.0, math.inf, Q0, GRID, False)[0]
+
+
+def test_bad_quaternions_estop_and_missing_state_are_refused():
+    assert "quaternion" in check_goal("map", 0.0, 0.0, (0.0, 0.0, 0.0, 0.0), GRID, False)[1]
+    assert not check_goal("map", 0.0, 0.0, (math.nan, 0, 0, 1), GRID, False)[0]
+    assert "e-stop is latched" in check_goal("map", 0.0, 0.0, Q0, GRID, True)[1]
+    assert "e_stop state" in check_goal("map", 0.0, 0.0, Q0, GRID, None)[1]
+    assert "no /map" in check_goal("map", 0.0, 0.0, Q0, None, False)[1]
+    assert not check_goal("map", 0.0, 0.0, Q0, MapInfo(0, 0, 0.0, 10, 10), False)[0]
+    assert not check_goal("map", 0.0, 0.0, Q0, MapInfo(0, 0, 0.05, 10, 10, origin_yaw=0.5), False)[0]
+    assert abs(quaternion_yaw(0, 0, 2.0, 2.0) - math.pi / 2) < 1e-9          # not unit length: normalised
+
+
+def test_goal_on_a_wall_is_refused_but_unknown_space_is_not():
+    cells = [0] * (200 * 120)
+    cx, cy = int((1.0 + 5.0) / 0.05), int((0.5 + 3.0) / 0.05)
+    cells[cy * 200 + cx] = 100
+    cells[cy * 200 + cx + 1] = -1
+    m = MapInfo(-5.0, -3.0, 0.05, 200, 120, cells)
+    assert "occupied" in check_goal("map", 1.0, 0.5, Q0, m, False)[1]
+    assert check_goal("map", 1.0 + 0.07, 0.5, Q0, m, False)[0]
