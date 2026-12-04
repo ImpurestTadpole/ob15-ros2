@@ -15,6 +15,7 @@ branch; see [Syncing](#syncing). History starts on 2026-08-30. What happened on 
 |---|---|
 | `ob15_description` | Canonical bring-up: URDF/xacro, ros2_control, launch files, Nav2 / EKF / SLAM parameters, kiwi drive node, `cloud_self_filter`, `selftest`, udev rules. Start with `ARCHITECTURE.md` and `docs/NAV_RUNBOOK.md`. |
 | `ob15_mission` | Missions on top of Nav2: `mission_runner` (task graphs), `teach_station`, the `station` docking backend (shape matching, strafe assist), `relocalize`, `explore` (frontier mapping), `do_task` (zone, station, policy). See [src/ob15_mission/README.md](src/ob15_mission/README.md). |
+| `ob15_foxglove` | Foxglove access (websocket port 8766): read-only view by default, a short allowlist with `interact:=true`, and a ready layout. See [src/ob15_foxglove/README.md](src/ob15_foxglove/README.md). |
 | `robot_web_ui` | Browser panel (port 8080): drive, map, missions, body, system, self-test. See [src/robot_web_ui/docs/OPERATOR.md](src/robot_web_ui/docs/OPERATOR.md). |
 | `robot_safety` | `safety_monitor` with the latching software e-stop, and `cmd_vel_limiter`. |
 | `robot_zones`, `robot_zones_msgs` | Zone definitions, costmap filter masks and queries; the apartment map. |

@@ -1,0 +1,57 @@
+# ob15_foxglove
+
+[Foxglove](https://foxglove.dev) access to the OB15: a live 3D view (map, scan, plan, robot model, the dock's detected target), the head camera, mission events, and a few
+deliberate buttons. It uses the stock `foxglove_bridge` node with an allowlist, so a laptop on the LAN can look at the robot and, if you ask for it, do a short list of things.
+
+## Install (once, on the Jetson)
+
+```bash
+sudo apt install ros-humble-foxglove-bridge
+cd ~/ros2_ws && colcon build --packages-select ob15_foxglove && source install/setup.bash
+```
+
+## Run
+
+```bash
+ros2 launch ob15_foxglove foxglove.launch.py                  # read-only view
+ros2 launch ob15_foxglove foxglove.launch.py interact:=true   # + the few actions below
+```
+
+Then in Foxglove (desktop app, or the web app in a browser on the same network): **Open connection > Foxglove WebSocket >** `ws://<jetson-ip>:8766`, and **Layout > Import from file >**
+`share/ob15_foxglove/layouts/ob15_dock.json` (in the repo: `layouts/ob15_dock.json`).
+
+Port **8766**: 8765 is the inference panel and 8080 the web panel. Override with `port:=...`.
+
+## What a client can do
+
+| | read-only (default) | `interact:=true` |
+|---|---|---|
+| Topics it can see | `/tf`, `/tf_static`, `/robot_description`, `/joint_states`, `/odom`, `/amcl_pose`, `/map`, `/scan`, `/plan`, costmaps, `/e_stop`, `/diagnostics`, `/ob15/mission/events`, `/ob15/station/detected_pose`, the colour image, the dock's point cloud | same |
+| Topics it can publish | none | `/initialpose` (3D panel "set pose estimate"), `/goal_pose` (3D panel "publish pose" -> Nav2), `/ob15/mission/stop` |
+| Services it can call | none | `/ob15/relocalize` (scan match on the saved map), `/safety_monitor/trigger_estop` (ASSERT the software e-stop) |
+| Parameters | none | none |
+
+Never reachable from a client, in either profile: velocity commands (`/cmd_vel*`), clearing the e-stop (`set_estop`, `reset_estop`), arm / head / gantry commands, parameters. The tests
+(`test/test_profiles.py`) fail if an allowlist ever grows one of those, or if the layout uses anything outside the lists. Navigation goals still go through Nav2's own chain
+(velocity smoother, `cmd_vel_limiter`, `safety_monitor`).
+
+**The bridge has no authentication.** Anyone on the same network who can reach the port sees the robot's sensors, and in `interact` mode can send the commands above. Use it on a
+network you trust, start `interact:=true` only while someone is watching the robot, and stop the bridge afterwards.
+
+## The layout
+
+`layouts/ob15_dock.json`: 3D view (follows `base_link`; map, scan, plan, robot model, AMCL pose, the dock's detected target as a yellow arrow; costmaps and the depth cloud are off until you
+switch them on), the colour camera, the mission events, and three buttons (STOP MISSION, RELOCALIZE, ASSERT E-STOP) that only work in `interact` mode. The 3D panel's publish tool is set to
+"set pose estimate"; switch it to "publish pose" to send a Nav2 goal. The colour image panel needs the compressed image topic (`image_transport` compressed plugin); if it stays empty,
+open the 3D panel's image or pick `/camera/camera/color/image_raw`.
+
+## See the dock before the robot moves
+
+While the station dock runs, `odom -> station_target` is broadcast and each accepted fix is published on `/ob15/station/detected_pose` (needs the station detected-pose commit).
+With the robot standing at the predock pose, call `measure_only` from the mission tools, or watch the yellow arrow during a dock: a wrong match is visible against the table in the point cloud.
+
+## Files
+
+- `ob15_foxglove/profiles.py`: the allowlists and `bridge_params()` (pure Python, tested).
+- `launch/foxglove.launch.py`: starts the bridge with a profile.
+- `layouts/ob15_dock.json`: the Foxglove layout.
