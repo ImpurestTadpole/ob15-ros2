@@ -99,11 +99,3 @@ cd src/ob15_description && python3 -m pytest test -q        # 42 at fb508fa
 ROS-graph tests set `ROS_LOCALHOST_ONLY=1` and a private `ROS_DOMAIN_ID`, so they never reach the robot. The tests that use a
 real rclpy graph need the Humble packages sourced. One timing test in `ob15_mission/test/test_relocalize.py` is flaky under load.
 
-## Syncing
-
-The Jetson holds the repository. After commits on the Jetson, `~/ob15_ros_tools/sync_github.sh` on PC1 pulls from it and pushes to GitHub.
-Do not commit on GitHub: the next sync would refuse or overwrite it.
-
-## Network addresses
-
-`10.0.0.79` (Jetson) and `10.0.0.122` (the policy server) appear in docs and config. They are DHCP addresses on one LAN and may change.
