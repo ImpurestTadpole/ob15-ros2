@@ -55,7 +55,8 @@ from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
 from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
-                                  LidarDebounce, StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
+                                  LidarDebounce, StationLocalizer, StationPlanner, check_stops, predock_older_than_target, resolve_station,
+                                  seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
 from ob15_mission.view_check import ViewWatch, pose_to_xyz_quat, table_view_check
 from ob15_mission.waypoints import NavGoalError, load_waypoints, resolve_nav_goal
@@ -1076,9 +1077,16 @@ class MissionNode(Node):
         # acq_window_s: stationary phases need acq_n fixes within this window. A fix takes ~1.8 s on the
         # Orin Nano (vs ~0.4 s on PC1), so the planner's 4 s default can never be met on the robot.
         scfg = StationConfig(tol_xy_m=st.tol_xy_m, tol_yaw_deg=st.tol_yaw_deg,
-                             acq_window_s=float(prm.get("acq_window_s", 12.0)))
-        loc = StationLocalizer(sig_t, sig_p, st.predock_offset, scfg.shape)
+                             acq_window_s=float(prm.get("acq_window_s", 12.0)),
+                             far_m=float(prm.get("far_m", 0.40)),
+                             handover_max_xy_m=float(prm.get("handover_max_xy_m", 0.06)),
+                             handover_max_yaw_deg=float(prm.get("handover_max_yaw_deg", 4.0)))
+        loc = StationLocalizer(sig_t, sig_p, st.predock_offset, scfg.shape, far_m=scfg.far_m)
         data: dict[str, Any] = {"station": name, "predock_signature": sig_p is not None}
+        stale, stale_why = predock_older_than_target(st)
+        if stale:
+            data["predock_stale"] = stale_why                  # the handover check below is the hard gate; this says why it may trip
+            self.get_logger().warn(f"station {name}: {stale_why}")
         if self.cfg["require_stowed_arms"]:
             ok, msg = self.arms_stowed()
             if not ok:
@@ -1107,7 +1115,7 @@ class MissionNode(Node):
 
         # the very first fix (robot just stopped by Nav2, maybe 0.35 m short / 25 deg off its predock pose) uses the wide capture
         # with a trusted map pose the first fix searches only a tight window around it; without one, the wide capture
-        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3] and not job[5],
+        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3] and not job[5], force_target=job[9],
                                               gate=((scfg.seed_gate_along_m, scfg.seed_gate_across_m, scfg.seed_gate_yaw_deg) if job[5]
                                                     else (scfg.acq_gate_along_m, scfg.acq_gate_across_m, scfg.acq_gate_yaw_deg)) if job[3] else None))
         from ob15_mission.mapid import LIVE, check as map_check
@@ -1167,11 +1175,11 @@ class MissionNode(Node):
                             if vmsg:
                                 action = planner._fail("view_changed", vmsg)
                                 break
-                        work.submit((lid, depth, guess, first, odom_stamp, self._cloud_t, t_depth, bool(seed) and first, view))
+                        work.submit((lid, depth, guess, first, odom_stamp, self._cloud_t, t_depth, bool(seed) and first, view, planner.use_target))
                 res = work.take()
                 fixobs = None
                 if res is not None:
-                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_, _seeded, fview), fx = res
+                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_, _seeded, fview, _ft), fx = res
                     fixobs = FixObs(fx, odom_stamp, t_cloud, fview)
                     n_fix += 1
                     last_good = fx.pose if fx.reliable else None
@@ -1251,7 +1259,7 @@ class MissionNode(Node):
                 raise
             except Exception as exc:    # never let the retreat hide the original failure
                 data["retreat"] = {"ok": False, "reason": "exception", "message": repr(exc)}
-        return Outcome(False, action.reason, action.message, data)
+        return Outcome(False, action.reason, action.message.replace("NAME", name), data)
 
     def _measure_seed(self, st):
         """Where the map pose says the robot is, in the station's target frame (same rules as the dock's seed), or (None, why)."""

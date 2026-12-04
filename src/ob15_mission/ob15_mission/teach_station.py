@@ -144,6 +144,7 @@ def main() -> None:
     sig.save(os.path.join(base, rel))
     taught = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), **{k: v for k, v in rep.stats.items()}}
     if not a.predock:
+        had_predock = bool(load_stations(a.file).get(a.name) and load_stations(a.file)[a.name].predock_signature)
         upsert_station(a.file, a.name, region=a.region, policy_profile=a.policy_profile, signature=rel,
                        target={"x": 0.0, "y": 0.0, "yaw_deg": 0.0, "taught": True},
                        tolerance={"xy_m": a.tol_xy if a.tol_xy is not None else 0.02,
@@ -166,10 +167,14 @@ def main() -> None:
                 print("no map pose / map id: the target's map pose was NOT recorded (SET STATION FROM HERE writes it later)")
         except Exception as exc:
             print(f"target map pose not recorded ({exc})")
+        if had_predock:
+            print(f"  WARNING: {a.name!r} already has a predock signature + offset, taught against the OLD target. The offset between the two is now "
+                  f"stale (a new hand placement shifts it by centimetres): re-teach the predock now.")
         print("next: put the robot ~0.7 m straight back and run:  teach_station " + a.name + " --predock --back 0.70")
         return
 
     fields = {"predock_signature": rel, "predock_offset": {"x": -abs(a.back), "y": 0.0, "yaw_deg": 0.0}}
+    fields["predock_taught"] = {"time": time.strftime("%Y-%m-%d %H:%M:%S")}
     if head:
         fields["predock_head"] = head
     st = None

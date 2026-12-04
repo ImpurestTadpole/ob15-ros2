@@ -267,6 +267,18 @@ carry no angle: not checked (re-teach). While docking, the live tabletop height 
 farther than 0.15 m, stop the dock with `view_changed` ("table height in view differs by N cm"). Every fix_log entry now has `inl_lidar` /
 `inl_depth` (inliers/points per source) and `table_z` / `table_z_exp`: a tilt change eats the depth inliers, not the lidar ones.
 
+### Signature handover (predock signature -> target signature)
+
+The predock signature localises from `far_m` (0.40 m, a `station` param) out, the target signature closer in; `predock_offset` links the two and is
+taught by hand, so after the target is re-taught from a new placement it can be stale by centimetres (2026-12-04: 3-4 cm / 2.5 deg, and the jump rule
+then failed the dock with "localization unreliable"). The dock now STOPS at `far_m`, settles, takes a stationary consensus (acq_n fixes) with the
+TARGET signature only and re-anchors the target from it (no comparison with the predock prediction); the cap and the advance stay anchored to
+odometry from d0. The re-anchor is logged (`data.handover`: rem before/after, jump x/y/xy/yaw; fix_log `mode: handover`, `handover_jump`, and a
+`sig` field on every fix). A re-anchor over `handover_max_xy_m` (6 cm) / `handover_max_yaw_deg` (4 deg), or one that would need more distance than
+the travel cap has left, fails with `signature_offset_stale` and says to re-teach the predock (`teach_station NAME --predock --back 0.70`). A dock that
+starts inside `far_m` never hands over. `teach_station` stores when the predock was taught (`predock_taught`) and warns when the target is re-taught
+over an existing predock; the dock logs `data.predock_stale` when the predock is older than the target.
+
 ### Zones drawn in the panel, and "set predock from here"
 
 * `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the
