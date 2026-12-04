@@ -27,6 +27,21 @@ branch; see [Syncing](#syncing). History starts on 2026-08-30. What happened on 
 Not in this repository, but needed to build: `bno055`, `ldlidar_stl_ros2`, `realsense-ros`, `pinc_open_driver`, `SCServo_Linux`,
 `ros2_icm20948`. See [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) and `scripts/fetch_deps.sh`.
 
+## Maps
+
+Maps are specific to a site and are not in this repository. Build one with SLAM (the panel's SYSTEM tab starts SLAM with the
+mapping tuning, or `map_mode:=slam`), save it to `~/maps`, then localize on it. Without a map argument `nav_bringup` looks for the
+original apartment map in `robot_zones/maps`, which a public checkout does not have, and stops with `map:=... does not exist`. So always pass your own map:
+
+```bash
+ros2 launch ob15_description nav_bringup.launch.py imu_type:=bno055 map_mode:=localize \
+    map:=$HOME/maps/NAME.yaml static_map:=none use_costmap_filters:=false
+```
+
+The same default applies to `navigation.launch.py` (keepout and speed masks, used only with `use_costmap_filters:=true`) and to
+`go_to_zone_node.py` (`expected_map_yaml`). `robot_zones/config/apartment_zones.yaml` describes the original apartment; redraw zones on your own map
+(panel EDIT ZONE, saved to `~/ob15_missions/zones.yaml`).
+
 ## Build
 
 ```bash

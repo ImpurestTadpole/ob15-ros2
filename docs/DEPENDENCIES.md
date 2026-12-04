@@ -44,3 +44,8 @@ The Jetson's working copies of these drivers may also hold build output (`build/
 
 This list comes from the imports, `package.xml` files and NAV_RUNBOOK, not from a clean-machine install. A build from scratch
 has not been tried; treat missing packages as expected and add them here.
+
+## Site data that is not in the repository
+
+The apartment lidar maps, costmap filter masks and the 3D scan (`apartment_scan_reference/`, `src/robot_zones/maps/`) were removed
+before publication. See the "Maps" section of the README for the launch arguments that work without them.
