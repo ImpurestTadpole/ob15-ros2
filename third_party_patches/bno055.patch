@@ -1,0 +1,134 @@
+From b84d22befe2b7fa87f1ddd7cb96b64f68de30666 Mon Sep 17 00:00:00 2001
+From: ImpurestTadpole <2002oweno@gmail.com>
+Date: Mon, 2 Nov 2026 06:07:02 +0000
+Subject: [PATCH] OB15: local bno055 driver changes used by the ob15 workspace
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QRzWMtpx82e58Fhh5QhUuM
+---
+ bno055/bno055.py                | 34 ++++++++++++++++++++-------------
+ bno055/params/NodeParameters.py | 11 ++++++-----
+ setup.py                        |  2 +-
+ 3 files changed, 28 insertions(+), 19 deletions(-)
+
+diff --git a/bno055/bno055.py b/bno055/bno055.py
+index 950a863..f0ece25 100755
+--- a/bno055/bno055.py
++++ b/bno055/bno055.py
+@@ -30,8 +30,6 @@
+ import sys
+ import threading
+ 
+-from bno055.connectors.i2c import I2C
+-from bno055.connectors.uart import UART
+ from bno055.error_handling.exceptions import BusOverRunException
+ from bno055.params.NodeParameters import NodeParameters
+ from bno055.sensor.SensorService import SensorService
+@@ -59,16 +57,25 @@ class Bno055Node(Node):
+         # Initialize ROS2 Node Parameters:
+         self.param = NodeParameters(self)
+ 
+-        # Get connector according to configured sensor connection type:
+-        if self.param.connection_type.value == UART.CONNECTIONTYPE_UART:
+-            connector = UART(self,
+-                             self.param.uart_baudrate.value,
+-                             self.param.uart_port.value,
+-                             self.param.uart_timeout.value)
+-        elif self.param.connection_type.value == I2C.CONNECTIONTYPE_I2C:
+-            connector = I2C(self,
+-                            self.param.i2c_bus.value,
+-                            self.param.i2c_addr.value)
++        # Lazy-import connectors so I2C mode does not require pyserial, UART mode not smbus.
++        conn = self.param.connection_type.value
++        if conn == "uart":
++            from bno055.connectors.uart import UART
++
++            connector = UART(
++                self,
++                self.param.uart_baudrate.value,
++                self.param.uart_port.value,
++                self.param.uart_timeout.value,
++            )
++        elif conn == "i2c":
++            from bno055.connectors.i2c import I2C
++
++            connector = I2C(
++                self,
++                self.param.i2c_bus.value,
++                self.param.i2c_addr.value,
++            )
+         else:
+             raise NotImplementedError('Unsupported connection type: '
+                                       + str(self.param.connection_type.value))
+@@ -165,7 +172,8 @@ def main(args=None):
+         except UnboundLocalError:
+             node.get_logger().info('No timers to shutdown')
+         node.destroy_node()
+-        rclpy.shutdown()
++        if rclpy.ok():
++            rclpy.shutdown()
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/bno055/params/NodeParameters.py b/bno055/params/NodeParameters.py
+index 947fdaf..0985af5 100644
+--- a/bno055/params/NodeParameters.py
++++ b/bno055/params/NodeParameters.py
+@@ -27,11 +27,12 @@
+ # POSSIBILITY OF SUCH DAMAGE.
+ 
+ 
+-from bno055.connectors.uart import UART
+-from bno055.connectors.i2c import I2C
+ from bno055 import registers
+ from rclpy.node import Node
+ 
++CONNECTIONTYPE_UART = "uart"
++CONNECTIONTYPE_I2C = "i2c"
++
+ 
+ class NodeParameters:
+     """
+@@ -54,7 +55,7 @@ class NodeParameters:
+         # The topic prefix to use (can be empty if not required)
+         node.declare_parameter(name='ros_topic_prefix', value='bno055/')
+         # The type of the sensor connection. Either "uart" or "i2c":
+-        node.declare_parameter(name='connection_type', value=UART.CONNECTIONTYPE_UART)
++        node.declare_parameter(name='connection_type', value=CONNECTIONTYPE_UART)
+         # I2C bus number
+         node.declare_parameter('i2c_bus', value=0)
+         # I2C address
+@@ -111,7 +112,7 @@ class NodeParameters:
+             self.connection_type = node.get_parameter('connection_type')
+             node.get_logger().info('\tconnection_type:\t"%s"' % self.connection_type.value)
+ 
+-            if self.connection_type.value == I2C.CONNECTIONTYPE_I2C:
++            if self.connection_type.value == CONNECTIONTYPE_I2C:
+ 
+                 self.i2c_bus = node.get_parameter('i2c_bus')
+                 node.get_logger().info('\ti2c_bus:\t\t"%s"' % self.i2c_bus.value)
+@@ -119,7 +120,7 @@ class NodeParameters:
+                 self.i2c_addr = node.get_parameter('i2c_addr')
+                 node.get_logger().info('\ti2c_addr:\t\t"%s"' % self.i2c_addr.value)
+ 
+-            elif self.connection_type.value == UART.CONNECTIONTYPE_UART:
++            elif self.connection_type.value == CONNECTIONTYPE_UART:
+ 
+                 self.uart_port = node.get_parameter('uart_port')
+                 node.get_logger().info('\tuart_port:\t\t"%s"' % self.uart_port.value)
+diff --git a/setup.py b/setup.py
+index eb36166..ba5aa15 100644
+--- a/setup.py
++++ b/setup.py
+@@ -21,7 +21,7 @@ setup(
+         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
+         (os.path.join('share', package_name, 'config'), glob('bno055/params/*.yaml'))
+     ],
+-    install_requires=['setuptools'],
++    install_requires=['setuptools', 'pyserial'],
+     zip_safe=True,
+     author='flynneva',
+     author_email='evanflynn.msu@gmail.com',
+-- 
+2.34.1
+

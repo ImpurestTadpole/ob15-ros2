@@ -1,7 +1,7 @@
 # OB15 operator runbook
 
 Short and practical. Written against the code as committed on the Jetson (2026-12-05, `fa5980d`).
-Things marked **(queued)** need a patch that is not applied yet; things marked **(ask the maintainer)** are facts nobody has written down.
+Things marked **(ask the maintainer)** are facts nobody has written down yet.
 
 Panel: `http://10.0.0.79:8080` (the robot's current LAN IP, it may change: `hostname -I` on the robot).
 Everything that moves something needs the **token**: `~/.config/robot_web_ui/token`, also printed when the panel starts. Paste it in SETUP > ACCESS TOKEN. Latching the e-stop never needs it.
@@ -29,7 +29,7 @@ Everything that moves something needs the **token**: `~/.config/robot_web_ui/tok
 
 ## 2. Mapping a new area
 
-1. **SYSTEM > NAV STACK**: **MAP: build a new map (SLAM)**, START STACK. If another stack is running, stop it first (the panel only stops what it started; otherwise stop it where it was started). **(queued)** the SLAM start then uses `slam_toolbox_mapping.yaml` (denser scans, keeps thin walls); there is a checkbox to turn that off.
+1. **SYSTEM > NAV STACK**: **MAP: build a new map (SLAM)**, START STACK. If another stack is running, stop it first (the panel only stops what it started; otherwise stop it where it was started). The SLAM start then uses `slam_toolbox_mapping.yaml` (denser scans, keeps thin walls); there is a checkbox to turn that off.
 2. Map by **driving** slowly on DRIVE (caps 0.15 m/s, 0.4 rad/s; slip is what damages a map) or by letting the **MISSIONS > MAPPING** card do it: name, fence radius (metres around the start), max minutes, **EXPLORE & MAP**. Tick *dry run* first to see where it would go without moving. The explorer keeps goals inside the fence; if the base ever gets further out than the fence plus its margin it cancels and **latches the software e-stop** (clear it yourself). **STOP EXPLORING** at any time, then carry on by hand. The explorer saves the map itself when it finishes.
 3. **SAVE MAP NOW** (as the name in the box; letters, digits, `_`, `-`; tick *overwrite* to replace) writes the picture and the pose graph.
 4. Keep **bind SLAM-session waypoints to it** ticked: waypoints and station predock poses made during the SLAM session are tagged `live` (an unsaved map). Saving re-tags them to the saved map. If you forgot: `ros2 run ob15_mission tag_map --from live --to ~/maps/<name>.yaml` (`--dry-run` first).
@@ -53,7 +53,7 @@ Nothing moves while teaching; the robot only listens (lidar, depth cloud). Arms 
 
 **MISSIONS > DO TASK**: pick zone, station, policy, optional task text and seconds, whether to drive back to the start, undock, and relocalize-if-unsure. **PLAN (no motion)** lists the steps and every reason it cannot run. **RUN TASK** needs the token and is refused while the e-stop is latched or something else is driving.
 
-The steps: *preflight* (refuses before any motion) > relocalize (only if AMCL is unsure) > Nav2 to the predock (skipped if already within 0.30 m, 10 deg and 5 cm sideways) > dock (one automatic retry) > policy > undock > optional drive back. Stand at the e-stop. **STOP MISSION** stops the runner; **FORCE KILL RUNNER** is the last resort. CLI: `ros2 run ob15_mission do_task ZONE [--dry-run]` (exit 0 done, 1 failed, 2 refused).
+The steps: *preflight* (refuses before any motion) > relocalize (only if AMCL is unsure) > Nav2 to the predock (skipped if already within 0.30 m, 10 deg and 5 cm sideways) > relocalize again at the predock (only if the long drive made AMCL unsure; it gives the dock a trusted seed) > dock (one automatic retry) > policy > undock > optional drive back. Stand at the e-stop. **STOP MISSION** stops the runner; **FORCE KILL RUNNER** is the last resort. CLI: `ros2 run ob15_mission do_task ZONE [--dry-run]` (exit 0 done, 1 failed, 2 refused).
 
 If a dock fails, the robot backs out along its own trail (undock on failure) and the reason is in the mission log (MISSIONS tab) and SYSTEM > MISSION EVENTS.
 
@@ -89,4 +89,4 @@ Guided motion (the robot moves: person at the e-stop, a wall straight ahead for 
 `ros2 run ob15_description selftest --motion fwd10 turn90 ramp linear_scale spin_truth estop_stop --i-am-at-the-estop`
 `estop_stop` always runs last and **leaves the e-stop latched**: clear it yourself. `linear_scale` prints the effective wheel radius implied by the lidar (current setting 0.045; pass `--wheel-radius` if it changes).
 
-**(queued)** The same checks appear on **SYSTEM > SELF-TEST** with a results table; motion tests there need the token and a tick that you are at the e-stop.
+The same checks appear on **SYSTEM > SELF-TEST** with a results table; motion tests there need the token and a tick that you are at the e-stop.

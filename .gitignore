@@ -3,9 +3,29 @@
 /install/
 /log/
 
-# Python bytecode
+# Python bytecode and caches
 __pycache__/
 *.pyc
+.pytest_cache/
 
-# Claude Code worktrees
+# ROS bags and runtime data (recordings are large; maps worth keeping go in src/*/maps)
+*.bag
+*.db3
+*.mcap
+rosbag2_*/
+*.posegraph
+*.data
+
+# Nested third-party repos: not part of this repository, see docs/DEPENDENCIES.md
+/src/SCServo_Linux/
+/src/bno055/
+/src/ldlidar_stl_ros2/
+/src/pinc_open_driver/
+/src/realsense-ros/
+/src/archive/ros2_icm20948/
+/src/archive/m-explore-ros2/
+
+# Local agent/editor state
+/.agent_home/
+/.vscode/
 /.claude/worktrees/

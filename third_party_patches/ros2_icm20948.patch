@@ -1,0 +1,108 @@
+From d33aaadc9d63fd24b424615585375706cf755309 Mon Sep 17 00:00:00 2001
+From: ImpurestTadpole <2002oweno@gmail.com>
+Date: Mon, 2 Nov 2026 06:07:31 +0000
+Subject: [PATCH] OB15: local icm20948 node changes used by the ob15 workspace
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QRzWMtpx82e58Fhh5QhUuM
+---
+ ros2_icm20948/icm20948_node.py | 51 ++++++++++++++++++++++++++++------
+ 1 file changed, 43 insertions(+), 8 deletions(-)
+
+diff --git a/ros2_icm20948/icm20948_node.py b/ros2_icm20948/icm20948_node.py
+index 29e16c0..9f1c5f1 100644
+--- a/ros2_icm20948/icm20948_node.py
++++ b/ros2_icm20948/icm20948_node.py
+@@ -1,6 +1,7 @@
+ import math
+ 
+ import qwiic_icm20948
++import qwiic_i2c
+ import rclpy
+ import sensor_msgs.msg
+ from rclpy.node import Node
+@@ -18,6 +19,9 @@ class ICM20948Node(Node):
+         i2c_addr = self.get_parameter("i2c_address").get_parameter_value().integer_value
+         self.i2c_addr = i2c_addr
+ 
++        self.declare_parameter("i2c_bus", 1)
++        i2c_bus = self.get_parameter("i2c_bus").get_parameter_value().integer_value
++
+         self.declare_parameter("frame_id", "imu_icm20948")
+         frame_id = self.get_parameter("frame_id").get_parameter_value().string_value
+         self.frame_id = frame_id
+@@ -26,15 +30,45 @@ class ICM20948Node(Node):
+         pub_rate = self.get_parameter("pub_rate").get_parameter_value().integer_value
+         self.pub_rate = pub_rate
+ 
++        # Open the requested I2C bus explicitly, then pass the driver to the IMU
++        self.logger.info(
++            f"Opening ICM-20948 at I2C bus /dev/i2c-{i2c_bus}, address 0x{i2c_addr:02X}"
++        )
++        i2c_driver = qwiic_i2c.getI2CDriver(iBus=i2c_bus)
++        if i2c_driver is None:
++            self.logger.error(
++                f"Could not open /dev/i2c-{i2c_bus}. "
++                "Check wiring and run: sudo usermod -aG i2c $USER (then re-login)."
++            )
++            raise RuntimeError(f"Failed to open I2C bus {i2c_bus}")
++
+         # IMU instance
+-        self.imu = qwiic_icm20948.QwiicIcm20948(address=self.i2c_addr)
+-        if not self.imu.connected:
+-            self.logger.info(
+-                "The Qwiic ICM20948 device isn't connected to the system. Please check your connection."
++        self.imu = qwiic_icm20948.QwiicIcm20948(
++            address=self.i2c_addr,
++            i2c_driver=i2c_driver,
++        )
++        # Do NOT trust self.imu.connected: SparkFun's isDeviceConnected() uses
++        # SMBus write_quick(), which many chips (including ICM-20948) do not
++        # support — it returns False even when read_byte / WHO_AM_I work.
++        try:
++            initialized = self.imu.begin()
++        except OSError as e:
++            self.logger.error(
++                f"I2C error talking to ICM-20948 at 0x{i2c_addr:02X} on bus "
++                f"{i2c_bus}: {e}"
++            )
++            raise RuntimeError("ICM-20948 I/O failed") from e
++        if not initialized:
++            self.logger.error(
++                "begin() failed (bad WHO_AM_I or init). Check address and wiring."
+             )
+-        self.imu.begin()
++            raise RuntimeError("ICM-20948 begin() failed")
+         self.imu.setFullScaleRangeGyro(qwiic_icm20948.dps2000)
+         self.imu.setFullScaleRangeAccel(qwiic_icm20948.gpm16)
++        self.logger.info(
++            f"ICM-20948 connected on bus {i2c_bus} at 0x{i2c_addr:02X}, "
++            f"publishing at {pub_rate} Hz with frame_id='{frame_id}'"
++        )
+ 
+         # Publishers
+         self.imu_pub_ = self.create_publisher(sensor_msgs.msg.Imu, "/imu/data_raw", 10)
+@@ -50,7 +84,8 @@ class ICM20948Node(Node):
+             try:
+                 self.imu.getAgmt()
+             except Exception as e:
+-                self.logger.info(str(e))
++                self.logger.warning(str(e))
++                return
+ 
+             imu_msg.header.stamp = self.get_clock().now().to_msg()
+             imu_msg.header.frame_id = self.frame_id
+@@ -68,8 +103,8 @@ class ICM20948Node(Node):
+             mag_msg.magnetic_field.y = self.imu.myRaw * 1e-6 / 0.15
+             mag_msg.magnetic_field.z = self.imu.mzRaw * 1e-6 / 0.15
+ 
+-        self.imu_pub_.publish(imu_msg)
+-        self.mag_pub_.publish(mag_msg)
++            self.imu_pub_.publish(imu_msg)
++            self.mag_pub_.publish(mag_msg)
+ 
+ 
+ def main(args=None):
+-- 
+2.34.1
+

@@ -1,0 +1,660 @@
+From 4e85410f3aed1b7cc27057a01db4d63e4998edda Mon Sep 17 00:00:00 2001
+From: ImpurestTadpole <2002oweno@gmail.com>
+Date: Mon, 2 Nov 2026 06:07:31 +0000
+Subject: [PATCH] OB15: local gripper driver changes and new finger mesh used
+ by the ob15 workspace
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QRzWMtpx82e58Fhh5QhUuM
+---
+ include/pinc_open_driver/gripper.hpp |   2 +-
+ meshes/new_finger.STL                | Bin 0 -> 33084 bytes
+ src/gripper.cpp                      | 130 +++++++++++++--------------
+ 3 files changed, 66 insertions(+), 66 deletions(-)
+ create mode 100755 meshes/new_finger.STL
+
+diff --git a/include/pinc_open_driver/gripper.hpp b/include/pinc_open_driver/gripper.hpp
+index f948e1e..27f7833 100644
+--- a/include/pinc_open_driver/gripper.hpp
++++ b/include/pinc_open_driver/gripper.hpp
+@@ -47,7 +47,7 @@ public:
+ 
+   // Lifecycle callbacks
+   hardware_interface::CallbackReturn on_init(
+-    const hardware_interface::HardwareComponentInterfaceParams & params) override;
++    const hardware_interface::HardwareInfo & info) override;
+ 
+   hardware_interface::CallbackReturn on_configure(
+     const rclcpp_lifecycle::State & previous_state) override;
+diff --git a/meshes/new_finger.STL b/meshes/new_finger.STL
+new file mode 100755
+index 0000000000000000000000000000000000000000..0aed12a7984b58db4b7860980fa0fd3d685fe4a0
+GIT binary patch
+literal 33084
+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
+
+literal 0
+HcmV?d00001
+
+diff --git a/src/gripper.cpp b/src/gripper.cpp
+index f1689c0..918e7b4 100644
+--- a/src/gripper.cpp
++++ b/src/gripper.cpp
+@@ -27,12 +27,12 @@ namespace pinc_open_driver
+ {
+ 
+ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+-  const hardware_interface::HardwareComponentInterfaceParams & params)
++  const hardware_interface::HardwareInfo & info)
+ {
+-  RCLCPP_INFO(get_logger(), "on_init() called");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "on_init() called");
+ 
+   if (
+-    hardware_interface::SystemInterface::on_init(params) !=
++    hardware_interface::SystemInterface::on_init(info) !=
+     hardware_interface::CallbackReturn::SUCCESS) {
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+@@ -40,15 +40,15 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+   if (info_.hardware_parameters.count("serial_port")) {
+     serial_port_ = info_.hardware_parameters.at("serial_port");
+   } else {
+-    RCLCPP_FATAL(get_logger(), "Serial port not specified!");
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "Serial port not specified!");
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+-  RCLCPP_INFO(get_logger(), "Serial port = %s", serial_port_.c_str());
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Serial port = %s", serial_port_.c_str());
+ 
+   servo_id_ = info_.hardware_parameters.count("servo_id")
+                 ? static_cast<uint8_t>(std::stoi(info_.hardware_parameters.at("servo_id")))
+                 : 1;
+-  RCLCPP_INFO(get_logger(), "Servo ID = %d", servo_id_);
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Servo ID = %d", servo_id_);
+ 
+   // Speed conversion (1 rev / 4096 steps) * (2pi rad/rev)
+   rad_per_step_ = (2.0 * M_PI) / 4096;  // radians/step
+@@ -58,7 +58,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+   if (info_.hardware_parameters.count("baud_rate")) {
+     uint32_t baud_rate =
+       static_cast<uint32_t>(std::stoi(info_.hardware_parameters.at("baud_rate")));
+-    RCLCPP_INFO(get_logger(), "Request serial baud rate = %u", baud_rate);
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Request serial baud rate = %u", baud_rate);
+     switch (baud_rate) {
+       case 9600:
+         baud_rate_termios_ = B9600;
+@@ -73,11 +73,11 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+         baud_rate_termios_ = B1000000;
+         break;
+       default:
+-        RCLCPP_ERROR(get_logger(), "Unknown serial baud rate = %u", baud_rate);
++        RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "Unknown serial baud rate = %u", baud_rate);
+         throw std::runtime_error("Unsupported baud for termios: " + std::to_string(baud_rate));
+     }
+   } else {
+-    RCLCPP_FATAL(get_logger(), "Baud rate not specified - using default 1000000!");
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "Baud rate not specified - using default 1000000!");
+   }
+ 
+   comm_config_delay_ms_ = 100;
+@@ -85,16 +85,16 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+     comm_config_delay_ms_ =
+       static_cast<uint32_t>(std::stoi(info_.hardware_parameters.at("comm_config_delay_ms")));
+   }
+-  RCLCPP_INFO(get_logger(), "Use %u for comm_config_delay_ms", comm_config_delay_ms_);
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Use %u for comm_config_delay_ms", comm_config_delay_ms_);
+ 
+   read_timeout_ms_ = std::chrono::milliseconds(20);  // 50 Hz default rate
+   if (info_.hardware_parameters.count("serial_timeout")) {
+     read_timeout_ms_ = std::chrono::milliseconds(
+       static_cast<uint32_t>(std::stoi(info_.hardware_parameters.at("serial_timeout"))));
+   } else {
+-    RCLCPP_FATAL(get_logger(), "Timeout not specified!");
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "Timeout not specified!");
+   }
+-  RCLCPP_INFO(get_logger(), "Serial timeout = %ld ms", read_timeout_ms_.count());
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Serial timeout = %ld ms", read_timeout_ms_.count());
+ 
+   hw_commands_pos.resize(info_.joints.size(), 0.0);
+   hw_states_pos.resize(info_.joints.size(), 0.0);
+@@ -104,7 +104,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+   joint_upper_.clear();
+ 
+   for (const auto & joint : info_.joints) {
+-    RCLCPP_INFO(get_logger(), "Joint detected: %s", joint.name.c_str());
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Joint detected: %s", joint.name.c_str());
+ 
+     bool has_position_cmd = false;
+     bool has_position_state = false;
+@@ -120,25 +120,25 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+ 
+     if (!has_position_cmd || !has_position_state) {
+       RCLCPP_FATAL(
+-        get_logger(), "Joint '%s' must have position command/state interfaces at minimum.",
++        rclcpp::get_logger("pinc_open_driver"), "Joint '%s' must have position command/state interfaces at minimum.",
+         joint.name.c_str());
+       return hardware_interface::CallbackReturn::ERROR;
+     }
+ 
+     if (!has_velocity_state) {
+-      RCLCPP_INFO(get_logger(), "Only using position interface for %s", joint.name.c_str());
++      RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Only using position interface for %s", joint.name.c_str());
+     }
+ 
+     double lower = -std::numeric_limits<double>::infinity();
+     double upper = std::numeric_limits<double>::infinity();
+ 
+-    if (joint.command_interfaces[0].parameters.count("min"))
+-      lower = std::stod(joint.command_interfaces[0].parameters.at("min"));
++    if (!joint.command_interfaces[0].min.empty())
++      lower = std::stod(joint.command_interfaces[0].min);
+ 
+-    if (joint.command_interfaces[0].parameters.count("max"))
+-      upper = std::stod(joint.command_interfaces[0].parameters.at("max"));
++    if (!joint.command_interfaces[0].max.empty())
++      upper = std::stod(joint.command_interfaces[0].max);
+ 
+-    RCLCPP_INFO(get_logger(), "Joint '%s' limits: [%f, %f]", joint.name.c_str(), lower, upper);
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Joint '%s' limits: [%f, %f]", joint.name.c_str(), lower, upper);
+ 
+     joint_lower_[joint.name] = lower;
+     joint_upper_[joint.name] = upper;
+@@ -149,7 +149,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_init(
+ 
+ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lifecycle::State &)
+ {
+-  RCLCPP_INFO(get_logger(), "Configuring hardware...");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Configuring hardware...");
+   std::fill(hw_states_pos.begin(), hw_states_pos.end(), 0.0);
+   std::fill(hw_commands_pos.begin(), hw_commands_pos.end(), 0.0);
+   std::fill(hw_states_vel.begin(), hw_states_vel.end(), 0.0);
+@@ -163,11 +163,11 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   tx_posn_request.clear();
+   tx_posn_request.insert(tx_posn_request.end(), posn_request.begin(), posn_request.end());
+ 
+-  RCLCPP_INFO(get_logger(), "Opening serial port");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Opening serial port");
+ 
+   SerialPort = ::open(serial_port_.c_str(), O_RDWR | O_NOCTTY);  // not using O_SYNC);
+   if (SerialPort < 0) {
+-    RCLCPP_FATAL(get_logger(), "Failed to open serial port %s", serial_port_.c_str());
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "Failed to open serial port %s", serial_port_.c_str());
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+   int status = 0;
+@@ -175,13 +175,13 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   if (rc != 0) {
+     // This is not fatal because some interfaces (e.g. socat) do not support this action
+     RCLCPP_WARN(
+-      get_logger(), "Unable to check serial port '%s' status: rc=%d err=%d (%s)!",
++      rclcpp::get_logger("pinc_open_driver"), "Unable to check serial port '%s' status: rc=%d err=%d (%s)!",
+       serial_port_.c_str(), rc, errno, strerror(errno));
+   } else {
+     RCLCPP_INFO(
+-      get_logger(), "Initial TIOCM status for '%s' mask: 0x%08X", serial_port_.c_str(), status);
++      rclcpp::get_logger("pinc_open_driver"), "Initial TIOCM status for '%s' mask: 0x%08X", serial_port_.c_str(), status);
+     RCLCPP_INFO(
+-      get_logger(), "    CTS=%d DSR=%d DCD=%d RI=%d DTR=%d RTS=%d", !!(status & TIOCM_CTS),
++      rclcpp::get_logger("pinc_open_driver"), "    CTS=%d DSR=%d DCD=%d RI=%d DTR=%d RTS=%d", !!(status & TIOCM_CTS),
+       !!(status & TIOCM_DSR), !!(status & TIOCM_CAR), !!(status & TIOCM_RI), !!(status & TIOCM_DTR),
+       !!(status & TIOCM_RTS));
+   }
+@@ -189,7 +189,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+ 
+   termios tio{};
+   if (tcgetattr(SerialPort, &tio) != 0) {
+-    RCLCPP_FATAL(get_logger(), "tcgetattr failed!");
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "tcgetattr failed!");
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+ 
+@@ -212,7 +212,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+ 
+   // Set baud rate
+   if (cfsetispeed(&tio, baud_rate_termios_) != 0 || cfsetospeed(&tio, baud_rate_termios_) != 0) {
+-    RCLCPP_FATAL(get_logger(), "cfset*speed failed errno=%d (%s)", errno, strerror(errno));
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "cfset*speed failed errno=%d (%s)", errno, strerror(errno));
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+ 
+@@ -223,7 +223,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   tio.c_cc[VTIME] = 0;  // non-blocking zero wait
+   tio.c_cflag &= ~HUPCL;
+   if (tcsetattr(SerialPort, TCSAFLUSH, &tio) != 0) {
+-    RCLCPP_FATAL(get_logger(), "tcsetattr failed:");
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "tcsetattr failed:");
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+ 
+@@ -232,12 +232,12 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   if (rc != 0) {
+     // This is not fatal because some interfaces (e.g. socat) do not support this action
+     RCLCPP_WARN(
+-      get_logger(), "Unable to check serial port '%s' status rc=%d err=%d (%s)!",
++      rclcpp::get_logger("pinc_open_driver"), "Unable to check serial port '%s' status rc=%d err=%d (%s)!",
+       serial_port_.c_str(), rc, errno, strerror(errno));
+   } else {
+-    RCLCPP_INFO(get_logger(), "TIOCM status for '%s' mask: 0x%08X", serial_port_.c_str(), status);
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "TIOCM status for '%s' mask: 0x%08X", serial_port_.c_str(), status);
+     RCLCPP_INFO(
+-      get_logger(), "    CTS=%d DSR=%d DCD=%d RI=%d DTR=%d RTS=%d", !!(status & TIOCM_CTS),
++      rclcpp::get_logger("pinc_open_driver"), "    CTS=%d DSR=%d DCD=%d RI=%d DTR=%d RTS=%d", !!(status & TIOCM_CTS),
+       !!(status & TIOCM_DSR), !!(status & TIOCM_CAR), !!(status & TIOCM_RI), !!(status & TIOCM_DTR),
+       !!(status & TIOCM_RTS));
+   }
+@@ -246,7 +246,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   // Start clean: drop any stale RX/TX bytes
+   rc = tcflush(SerialPort, TCIOFLUSH);
+   if (rc < 0) {
+-    RCLCPP_ERROR(get_logger(), "configure: tcflush rc=%d errno=%d %s", rc, errno, strerror(errno));
++    RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "configure: tcflush rc=%d errno=%d %s", rc, errno, strerror(errno));
+   }
+   std::this_thread::sleep_for(std::chrono::milliseconds(comm_config_delay_ms_));
+ 
+@@ -256,7 +256,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   // Tell servo not to respond to every command
+   rc = sendInstruction(0x03, {0x08, 0});
+   if (rc < 0) {
+-    RCLCPP_FATAL(get_logger(), "Failed to turn off responses!");
++    RCLCPP_FATAL(rclcpp::get_logger("pinc_open_driver"), "Failed to turn off responses!");
+     return hardware_interface::CallbackReturn::ERROR;
+   }
+   std::this_thread::sleep_for(std::chrono::milliseconds(comm_config_delay_ms_));
+@@ -264,44 +264,44 @@ hardware_interface::CallbackReturn PincOpenDriver::on_configure(const rclcpp_lif
+   // clean up any stray bits in buffer from prior echos
+   rc = tcflush(SerialPort, TCIOFLUSH);
+   if (rc < 0) {
+-    RCLCPP_ERROR(get_logger(), "configure: tcflush rc=%d errno=%d %s", rc, errno, strerror(errno));
++    RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "configure: tcflush rc=%d errno=%d %s", rc, errno, strerror(errno));
+   }
+   std::this_thread::sleep_for(std::chrono::milliseconds(comm_config_delay_ms_));
+ 
+   polling.fd = SerialPort;
+   polling.events = POLLIN | POLLERR | POLLHUP | POLLNVAL;
+ 
+-  RCLCPP_INFO(get_logger(), "Successfully configured");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Successfully configured");
+   return hardware_interface::CallbackReturn::SUCCESS;
+ }
+ 
+ hardware_interface::CallbackReturn PincOpenDriver::on_activate(const rclcpp_lifecycle::State &)
+ {
+-  RCLCPP_INFO(get_logger(), "Activating gripper hardware...");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Activating gripper hardware...");
+   setTorque(true);  // Enable torque
+-  RCLCPP_INFO(get_logger(), "Gripper - torque mode activated");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Gripper - torque mode activated");
+   return hardware_interface::CallbackReturn::SUCCESS;
+ }
+ 
+ hardware_interface::CallbackReturn PincOpenDriver::on_deactivate(const rclcpp_lifecycle::State &)
+ {
+-  RCLCPP_INFO(get_logger(), "Deactivating gripper hardware  ...");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Deactivating gripper hardware  ...");
+   if (SerialPort >= 0) {
+     setTorque(false);
+     initialize_command_ = true;
+-    RCLCPP_INFO(get_logger(), "Deactivated gripper torque mode");
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Deactivated gripper torque mode");
+   }
+   return hardware_interface::CallbackReturn::SUCCESS;
+ }
+ 
+ hardware_interface::CallbackReturn PincOpenDriver::on_cleanup(const rclcpp_lifecycle::State &)
+ {
+-  RCLCPP_INFO(get_logger(), "Cleaning up hardware...");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Cleaning up hardware...");
+   if (SerialPort >= 0) {
+-    RCLCPP_INFO(get_logger(), "Disabling torque...");
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Disabling torque...");
+     setTorque(false);
+     ::close(SerialPort);
+-    RCLCPP_INFO(get_logger(), "Closed gripper serial port");
++    RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Closed gripper serial port");
+   }
+   SerialPort = -1;
+   std::fill(hw_states_pos.begin(), hw_states_pos.end(), 0.0);
+@@ -309,7 +309,7 @@ hardware_interface::CallbackReturn PincOpenDriver::on_cleanup(const rclcpp_lifec
+   std::fill(hw_commands_pos.begin(), hw_commands_pos.end(), 0.0);
+   tx_posn_request.clear();
+   initialize_command_ = false;
+-  RCLCPP_INFO(get_logger(), "Hardware cleanup complete");
++  RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "Hardware cleanup complete");
+   return hardware_interface::CallbackReturn::SUCCESS;
+ }
+ 
+@@ -345,7 +345,7 @@ std::vector<hardware_interface::CommandInterface> PincOpenDriver::export_command
+ void PincOpenDriver::setTorque(bool on)
+ {
+   if (sendInstruction(0x03, {0x28, static_cast<uint8_t>(on ? 1 : 0)}) < 0) {
+-    RCLCPP_WARN(get_logger(), "Failed to setTorque control %d!", on);
++    RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "Failed to setTorque control %d!", on);
+   }
+ }
+ 
+@@ -355,7 +355,7 @@ int32_t PincOpenDriver::write_all(const std::vector<uint8_t> & packet)
+   while (written < static_cast<int>(packet.size())) {
+     int rc = ::write(SerialPort, packet.data() + written, packet.size() - written);
+     if (rc == 0) {
+-      RCLCPP_WARN(get_logger(), "write_all unexpected rc=%d - delay and retry!", rc);
++      RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "write_all unexpected rc=%d - delay and retry!", rc);
+       std::this_thread::sleep_for(std::chrono::milliseconds(1));
+     } else if (rc > 0) {
+       written += rc;
+@@ -363,7 +363,7 @@ int32_t PincOpenDriver::write_all(const std::vector<uint8_t> & packet)
+       if (errno == EINTR) {
+         continue;
+       }
+-      RCLCPP_WARN(get_logger(), "write_all error rc=%d errno=%d (%s)!", rc, errno, strerror(errno));
++      RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "write_all error rc=%d errno=%d (%s)!", rc, errno, strerror(errno));
+       return -1;
+     }
+   }
+@@ -386,20 +386,20 @@ int32_t PincOpenDriver::get_data(
+       rc = tcflush(SerialPort, TCIFLUSH);  // flush receive buffers if error
+       if (rc < 0) {
+         RCLCPP_ERROR(
+-          get_logger(), "Flush serial before request error to 0x%02X  rc=%d", servo_id_, rc);
++          rclcpp::get_logger("pinc_open_driver"), "Flush serial before request error to 0x%02X  rc=%d", servo_id_, rc);
+         return -1;
+       }
+ 
+       // Send request to read data
+       rc = write_all(tx_request);
+       if (rc < 0) {
+-        RCLCPP_ERROR(get_logger(), "Failed to write read request to 0x%02X  rc=%d", servo_id_, rc);
++        RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "Failed to write read request to 0x%02X  rc=%d", servo_id_, rc);
+         return -1;
+       }
+       rc = tcdrain(SerialPort);
+       if (rc < 0) {
+         RCLCPP_ERROR(
+-          get_logger(), "sendInstruction: tcdrain rc=%d errno=%d %s", rc, errno, strerror(errno));
++          rclcpp::get_logger("pinc_open_driver"), "sendInstruction: tcdrain rc=%d errno=%d %s", rc, errno, strerror(errno));
+       }
+       request = false;
+     }
+@@ -412,20 +412,20 @@ int32_t PincOpenDriver::get_data(
+       if (elapsed_ms > read_timeout_ms_) {
+         rc = tcflush(SerialPort, TCIOFLUSH);  // flush buffers if error
+         RCLCPP_ERROR(
+-          get_logger(), "Serial port timeout with %d ms rx=%ld",
++          rclcpp::get_logger("pinc_open_driver"), "Serial port timeout with %d ms rx=%ld",
+           static_cast<int>(elapsed_ms.count()), rx_buffer.size());
+         return -1;
+       }
+       continue;  // normal condition while waiting
+     } else if (rc < 0) {
+       if (errno == EINTR) continue;  // system interrupt, try again
+-      RCLCPP_ERROR(get_logger(), "Polling error on serial port %d (%s)", errno, strerror(errno));
++      RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "Polling error on serial port %d (%s)", errno, strerror(errno));
+       return -1;  // real poll error
+     }
+ 
+     // polling event - double check for error from poll() before reading
+     if (polling.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+-      RCLCPP_ERROR(get_logger(), "Polling revents error on serial port 0x%x", polling.revents);
++      RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "Polling revents error on serial port 0x%x", polling.revents);
+       return -1;
+     }
+     if (!(polling.revents & POLLIN)) {
+@@ -438,7 +438,7 @@ int32_t PincOpenDriver::get_data(
+       rx_buffer.insert(rx_buffer.end(), tmp, tmp + rc);
+       if (rx_buffer.size() > 1024) {
+         rx_buffer.erase(rx_buffer.begin(), rx_buffer.begin() + (rx_buffer.size() - 512));
+-        RCLCPP_WARN(get_logger(), "RX buffer overflow, trimming...");
++        RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "RX buffer overflow, trimming...");
+       }
+     } else if (rc == 0) {
+       elapsed = clk::now() - frame_start_;
+@@ -446,17 +446,17 @@ int32_t PincOpenDriver::get_data(
+       if (elapsed_ms > read_timeout_ms_) {
+         rc = tcflush(SerialPort, TCIOFLUSH);  // flush buffers if error
+         RCLCPP_ERROR(
+-          get_logger(), "Serial port timeout with %d ms rx=%ld",
++          rclcpp::get_logger("pinc_open_driver"), "Serial port timeout with %d ms rx=%ld",
+           static_cast<int>(elapsed_ms.count()), rx_buffer.size());
+         return -1;
+       }
+       continue;
+     } else {
+-      RCLCPP_WARN(get_logger(), "RX buffer read=%d errno=%d rx=%ld", rc, errno, rx_buffer.size());
++      RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "RX buffer read=%d errno=%d rx=%ld", rc, errno, rx_buffer.size());
+       if (errno == EIO || errno == ENODEV) {
+-        RCLCPP_ERROR(get_logger(), "Serial port – remote closed connection");
++        RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "Serial port – remote closed connection");
+       } else {
+-        RCLCPP_ERROR(get_logger(), "Serial port read error: errno=%d (%s)", errno, strerror(errno));
++        RCLCPP_ERROR(rclcpp::get_logger("pinc_open_driver"), "Serial port read error: errno=%d (%s)", errno, strerror(errno));
+       }
+       return -1;
+     }
+@@ -495,7 +495,7 @@ int32_t PincOpenDriver::get_data(
+ 
+       if (packet[4] != 0) {
+         error |= packet[4];
+-        RCLCPP_WARN(get_logger(), "Servo error byte: 0x%x", packet[4]);
++        RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "Servo error byte: 0x%x", packet[4]);
+         // Dynamixel protocol v.1 error codes
+         // Bit 6 Instruction Error   In case of sending an undefined instruction or
+         // delivering the action instruction without the
+@@ -516,7 +516,7 @@ int32_t PincOpenDriver::get_data(
+       }
+ 
+       if (length < 4) {
+-        RCLCPP_INFO(get_logger(), "In read, rcv not a data message, length = %d ", length);
++        RCLCPP_INFO(rclcpp::get_logger("pinc_open_driver"), "In read, rcv not a data message, length = %d ", length);
+         continue;  // Not a data message
+       }
+ 
+@@ -529,14 +529,14 @@ int32_t PincOpenDriver::get_data(
+     elapsed = clk::now() - frame_start_;
+     elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
+     RCLCPP_INFO(
+-      get_logger(), "Servo %d ms r=%3d size=%ld error=0x%x - loop for more data",
++      rclcpp::get_logger("pinc_open_driver"), "Servo %d ms r=%3d size=%ld error=0x%x - loop for more data",
+       static_cast<int>(elapsed_ms.count()), rc, rx_buffer.size(), error);
+   }
+ 
+   tcflush(SerialPort, TCIFLUSH);  // flush receive buffers before request
+ 
+   RCLCPP_INFO(
+-    get_logger(), "Servo %d ms size=%ld error=0x%x - failed to read data properly",
++    rclcpp::get_logger("pinc_open_driver"), "Servo %d ms size=%ld error=0x%x - failed to read data properly",
+     static_cast<int>(elapsed_ms.count()), rx_buffer.size(), error);
+   return -1;
+ }
+@@ -579,7 +579,7 @@ hardware_interface::return_type PincOpenDriver::read(const rclcpp::Time &, const
+   }
+ 
+   if (error) {
+-    RCLCPP_WARN(get_logger(), "Final Servo reading error byte: 0x%x !", error);
++    RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "Final Servo reading error byte: 0x%x !", error);
+     // Dynamixel protocol v.1 error codes
+     // Bit 6 Instruction Error   In case of sending an undefined instruction or
+     // delivering the action instruction without the Reg Write instruction, it is set as 1
+@@ -627,7 +627,7 @@ hardware_interface::return_type PincOpenDriver::write(
+     static_cast<uint8_t>(~std::accumulate(pos_packet.begin() + 2, pos_packet.end(), 0) & 0xFF));
+   int rc = write_all(pos_packet);
+   if (rc < 0) {
+-    RCLCPP_WARN(get_logger(), "Servo write error rc=%d!", rc);
++    RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "Servo write error rc=%d!", rc);
+     return hardware_interface::return_type::ERROR;
+   }
+   return hardware_interface::return_type::OK;
+@@ -644,7 +644,7 @@ int32_t PincOpenDriver::sendInstruction(uint8_t instr, const std::vector<uint8_t
+ 
+   int rc = write_all(packet);
+   if (rc < 0) {
+-    RCLCPP_WARN(get_logger(), "sendInstruction write error rc=%d!", rc);
++    RCLCPP_WARN(rclcpp::get_logger("pinc_open_driver"), "sendInstruction write error rc=%d!", rc);
+   }
+   return rc;
+ }
+-- 
+2.34.1
+

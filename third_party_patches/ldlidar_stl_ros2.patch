@@ -1,0 +1,32 @@
+From ef23f326ae07654f0753eac692e3fc6182bbe3b2 Mon Sep 17 00:00:00 2001
+From: ImpurestTadpole <2002oweno@gmail.com>
+Date: Mon, 2 Nov 2026 06:07:02 +0000
+Subject: [PATCH] OB15: local ldlidar driver changes used by the ob15 workspace
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QRzWMtpx82e58Fhh5QhUuM
+---
+ src/demo.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/demo.cpp b/src/demo.cpp
+index fe8401d..518fe5b 100644
+--- a/src/demo.cpp
++++ b/src/demo.cpp
+@@ -165,8 +165,11 @@ void  ToLaserscanMessagePublish(ldlidar::Points2D& src,  double lidar_spin_freq,
+   angle_max = (2 * M_PI);
+   range_min = 0.02;
+   range_max = 25;
+-  int beam_size = static_cast<int>(src.size());
+-  angle_increment = (angle_max - angle_min) / (float)(beam_size -1);
++  // LD06 packet size varies slightly (454–456 points). slam_toolbox / karto expect a
++  // stable LaserScan.ranges.size(); varying length breaks scan matching on rotation.
++  static constexpr int kFixedBeamCount = 455;
++  const int beam_size = kFixedBeamCount;
++  angle_increment = (angle_max - angle_min) / static_cast<float>(beam_size - 1);
+   // Calculate the number of scanning points
+   if (lidar_spin_freq > 0) {
+     sensor_msgs::msg::LaserScan output;
+-- 
+2.34.1
+

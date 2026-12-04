@@ -1,0 +1,1027 @@
+From 02b83358c1273ffd26a253aef596f1b2ee1b0fa8 Mon Sep 17 00:00:00 2001
+From: ImpurestTadpole <2002oweno@gmail.com>
+Date: Mon, 2 Nov 2026 06:07:02 +0000
+Subject: [PATCH] OB15: local realsense-ros changes and notes used by the ob15
+ workspace
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QRzWMtpx82e58Fhh5QhUuM
+---
+ guide.md                                    | 525 ++++++++++++++++++++
+ realsense2_camera/launch/rs_launch.py       |   4 +
+ realsense2_camera/src/pointcloud_filter.cpp |   2 +-
+ scripts/ply_to_obj.py                       | 441 ++++++++++++++++
+ 4 files changed, 971 insertions(+), 1 deletion(-)
+ create mode 100644 guide.md
+ create mode 100755 scripts/ply_to_obj.py
+
+diff --git a/guide.md b/guide.md
+new file mode 100644
+index 00000000..7cb84ff4
+--- /dev/null
++++ b/guide.md
+@@ -0,0 +1,525 @@
++# RealSense D435i + RTAB-Map (ROS 2 Humble)
++
++**Flow:** camera → RTAB-Map → **`.db`** → optional **Pipeline: 2D map (YAML + PGM)** for Nav2 / lidar-style maps → optional **Pipeline: DB → PLY → OBJ** for 3D exports. See **Using these outputs in future projects** and **JetBot-style robot: lidar + RealSense** for how each artifact plugs into later work.
++
++```bash
++source /opt/ros/humble/setup.bash
++source ~/ros2_ws/install/setup.bash
++```
++
++Two terminals while mapping; same **`ROS_DOMAIN_ID`**. Replace **`/home/owen`** if needed.
++
++---
++
++## What actually runs (packages, executables, launch files)
++
++| Layer | Launch file | Package | Main executables / nodes |
++|--------|-------------|---------|---------------------------|
++| **Camera** | **`realsense2_camera/launch/rs_launch.py`** (in your workspace: `src/realsense-ros/realsense2_camera/`) | `realsense2_camera` | **`realsense2_camera_node`** — publishes RGB, depth, `camera_info`, TF (`camera_link` … per `base_frame_id` / namespace). Optional lifecycle mode from `config/global_settings.yaml`. |
++| **SLAM + viz** | **`/opt/ros/humble/share/rtabmap_launch/launch/rtabmap.launch.py`** (apt: `ros-humble-rtabmap-launch`) | `rtabmap_sync`, `rtabmap_odom`, `rtabmap_slam`, `rtabmap_viz`, `rtabmap_util`, `image_transport`, `rviz2` | **`rgbd_odometry`**, **`rtabmap`**, optional **`rgbd_sync`**, **`point_cloud_xyzrgb`**, **`rtabmap_viz`**, **`rviz2`**, compressed **`republish`** nodes when enabled. |
++| **Offline / CLI** | (no launch) | `ros-humble-rtabmap` | **`rtabmap-export`**, **`rtabmap-databaseViewer`** — read **`rtabmap.db`**. |
++| **2D map save** | (no launch) | `ros-humble-nav2-map-server` | **`map_saver_cli`** — subscribes to **`/rtabmap/map`**, writes **`yaml`/`pgm`**. |
++| **PLY → OBJ** | (no launch) | (your repo) | **`src/realsense-ros/scripts/ply_to_obj.py`** — Open3D. |
++| **Robot model** (optional but recommended) | Your robot package | `realsense2_description` (apt) | **`xacro`** + **`robot_state_publisher`** — static TF from URDF for **`camera_link`** on the robot; must match **`frame_id`** you pass to RTAB-Map. |
++
++**CLI you type** only *starts* those launch graphs; there is no separate “scan script” beyond **`ply_to_obj.py`** for mesh conversion.
++
++---
++
++## Robot description + bringup launches (pattern)
++
++**Goal:** one launch starts **TF tree** (URDF) + **camera** + **SLAM**, with topics aligned to your robot.
++
++### 1) URDF / xacro (`your_robot_description`)
++
++- Include the official camera model, e.g. from **`realsense2_description`** (`d435i` xacro), mounted on your **`base_link`** with a fixed joint to **`camera_link`** (or the frame name you use in RTAB-Map).
++- Add **`laser`** (or `base_scan`) for a future lidar the same way.
++- Run **`robot_state_publisher`** so **`base_link` → `camera_link`** (and lidar) are published **before** or **with** the camera node.
++
++**Important:** RealSense’s node also publishes **camera optical frames** when `publish_tf:=true`. Avoid **double parents** for the same frame: either let the **camera node** publish camera TFs, or turn **`publish_tf:=false`** on the camera and publish all sensor extrinsics from URDF only (advanced; easiest for beginners is **URDF for robot + mount**, camera node for **intrinsics / optical** chain as today).
++
++### 2) Bringup launch (`your_robot_bringup`)
++
++Use **`IncludeLaunchDescription`** twice (order: often **`robot_state_publisher`** first, then camera, then SLAM):
++
++```python
++from launch import LaunchDescription
++from launch.actions import IncludeLaunchDescription
++from launch.launch_description_sources import PythonLaunchDescriptionSource
++from launch_ros.actions import Node
++from ament_index_python.packages import get_package_share_directory
++import os
++
++def generate_launch_description():
++    rs_share = get_package_share_directory('realsense2_camera')
++    rtabmap_share = get_package_share_directory('rtabmap_launch')
++
++    return LaunchDescription([
++        # 1) Robot model + static TF (your package)
++        IncludeLaunchDescription(
++            PythonLaunchDescriptionSource(
++                os.path.join(get_package_share_directory('YOUR_ROBOT_DESCRIPTION'),
++                               'launch', 'rsp.launch.py'))),
++
++        # 2) RealSense (same args as guide; paths are share paths)
++        IncludeLaunchDescription(
++            PythonLaunchDescriptionSource(os.path.join(rs_share, 'launch', 'rs_launch.py')),
++            launch_arguments={
++                'align_depth.enable': 'true',
++                'enable_sync': 'true',
++                # ... spatial_filter, etc.
++            }.items()),
++
++        # 3) RTAB-Map — set topics to match camera_namespace (default /camera/camera/...)
++        IncludeLaunchDescription(
++            PythonLaunchDescriptionSource(os.path.join(rtabmap_share, 'launch', 'rtabmap.launch.py')),
++            launch_arguments={
++                'rgb_topic': '/camera/camera/color/image_raw',
++                'depth_topic': '/camera/camera/aligned_depth_to_color/image_raw',
++                'camera_info_topic': '/camera/camera/color/camera_info',
++                'frame_id': 'camera_link',
++                'database_path': '/home/owen/ros_maps/rtabmap.db',
++                'approx_sync': 'true',
++                'qos_image': '2',
++                'qos_camera_info': '2',
++                'qos_odom': '2',
++                'qos_imu': '2',
++                'wait_imu_to_init': 'false',
++                'rviz': 'true',
++            }.items()),
++    ])
++```
++
++Replace **`YOUR_ROBOT_DESCRIPTION`**, paths, and **`frame_id`** / **`database_path`** with your robot. If you namespace the camera, **remap** or pass the full **`rgb_topic`** / **`depth_topic`** strings RTAB-Map expects.
++
++### 3) Optional: Nav2 + map server (second launch file)
++
++After you have **`yaml`/`pgm`**, a separate **`nav2_bringup`** launch (or minimal **`map_server` + `amcl`**) loads the map; that stack is independent of **`rs_launch.py`** but must use the **same `map` / `odom` / `base_link`** TF conventions.
++
++---
++
++## Camera (A)
++
++**Baseline** (minimal):
++
++```bash
++ros2 launch realsense2_camera rs_launch.py \
++  depth_module.depth_profile:=640x480x30 \
++  rgb_camera.color_profile:=640x480x30 \
++  align_depth.enable:=true \
++  enable_sync:=true
++```
++
++**Quieter depth (fewer spikes / flying pixels)** — enable RealSense **on-camera filters** before RTAB-Map:
++
++```bash
++ros2 launch realsense2_camera rs_launch.py \
++  depth_module.depth_profile:=640x480x30 \
++  rgb_camera.color_profile:=640x480x30 \
++  align_depth.enable:=true \
++  enable_sync:=true \
++  spatial_filter.enable:=true \
++  temporal_filter.enable:=true \
++  decimation_filter.enable:=true \
++  decimation_filter.filter_magnitude:=2
++```
++
++- **`temporal_filter`** helps when you move **slowly**; set **`temporal_filter.enable:=false`** if you scan **fast** (less smear/ghost).
++- **`decimation_filter`** trades a bit of resolution for stability; try **`filter_magnitude:=1`** if depth looks too blocky.
++
++Optional: **`hole_filling_filter.enable:=true`** fills holes but can **hallucinate** surfaces — use only if you accept that.
++
++## RTAB-Map (B)
++
++```bash
++mkdir -p ~/ros_maps
++
++ros2 launch rtabmap_launch rtabmap.launch.py \
++  database_path:=/home/owen/ros_maps/rtabmap.db \
++  rgb_topic:=/camera/camera/color/image_raw \
++  depth_topic:=/camera/camera/aligned_depth_to_color/image_raw \
++  camera_info_topic:=/camera/camera/color/camera_info \
++  frame_id:=camera_link \
++  approx_sync:=true \
++  approx_sync_max_interval:=0.05 \
++  odom_sensor_sync:=true \
++  wait_imu_to_init:=false \
++  always_check_imu_tf:=true \
++  qos_image:=2 \
++  qos_camera_info:=2 \
++  qos_odom:=2 \
++  qos_imu:=2 \
++  rviz:=true
++```
++
++Optional: **`rtabmap_args:="--delete_db_on_start"`** to wipe each run. Ctrl+C RTAB-Map once and wait for **database saved**. Check the map topic with **QoS-aware** commands (see **Pipeline: 2D map** — Step B).
++
++---
++
++## Pipeline: 2D occupancy map (YAML + PGM) — Nav2 / “lidar-style” map files
++
++The Intel / RealSense wiki [SLAM with D435i](https://github.com/realsenseai/realsense-ros/wiki/SLAM-with-D435i) describes **ROS 1** (`map_saver`, `pcl_ros`, …). On **ROS 2 Humble** you get the **same deliverable for navigation**: a **`map.yaml` + `map.pgm`** pair that **`nav2_map_server`** loads — the same **OccupancyGrid** style as typical **2D lidar SLAM** maps (format matches; RGB-D builds the grid by projecting depth, so fine detail may differ from a horizontal lidar slice).
++
++### Step A — Run mapping
++
++Keep **Camera (A)** and **RTAB-Map (B)** running as already configured.
++
++### Step B — Confirm RTAB-Map is publishing the 2D grid
++
++**Label:** Verify **`/rtabmap/map`** (or another **`.../map`** topic from RTAB-Map).
++
++**Why `ros2 topic hz /rtabmap/map` can “hang”:** it waits until it receives messages. If RTAB-Map is not running, **`ROS_DOMAIN_ID`** differs, or **QoS does not match** (RTAB-Map often publishes the map with **transient local** durability), the default subscriber may never print a rate — use **`Ctrl+C`** or wrap with **`timeout`**, and match durability:
++
++```bash
++source /opt/ros/humble/setup.bash
++source ~/ros2_ws/install/setup.bash
++
++timeout 15 ros2 topic hz /rtabmap/map \
++  --qos-durability transient_local --qos-reliability reliable
++```
++
++One message (enough to confirm the topic works):
++
++```bash
++ros2 topic echo /rtabmap/map --once \
++  --qos-durability transient_local --qos-reliability reliable
++```
++
++Inspect publishers / QoS:
++
++```bash
++ros2 topic info /rtabmap/map -v
++```
++
++If the rate is still empty:
++
++```bash
++ros2 topic list | grep -E 'rtabmap|/map'
++```
++
++Use the occupancy topic you see (often **`/rtabmap/map`**) in Step C as **`-t ...`**.
++
++### Step B2 — If **`map_saver_cli`** fails with **Failed to spin map subscription**
++
++RTAB-Map’s map is usually **transient local**; Nav2’s saver must subscribe with the same. Pass **`map_subscribe_transient_local`** and optionally a longer timeout (see [Nav2 discussion](https://github.com/ros-planning/navigation2/issues/3048)):
++
++```bash
++ros2 run nav2_map_server map_saver_cli -f ~/ros_maps/my_map -t /rtabmap/map --ros-args \
++  -p map_subscribe_transient_local:=true \
++  -p save_map_timeout:=10.0
++```
++
++### Step C — Save **`yaml` + `pgm`** (while SLAM is still running)
++
++**Label:** One-shot save of the live occupancy grid (same role as saving a lidar map after a drive).
++
++```bash
++source /opt/ros/humble/setup.bash
++source ~/ros2_ws/install/setup.bash
++mkdir -p ~/ros_maps
++
++ros2 run nav2_map_server map_saver_cli -f ~/ros_maps/my_map -t /rtabmap/map --ros-args \
++  -p map_subscribe_transient_local:=true \
++  -p save_map_timeout:=10.0
++```
++
++**Creates:**
++
++- **`~/ros_maps/my_map.yaml`** — metadata (resolution, origin, `image: my_map.pgm`, …)
++- **`~/ros_maps/my_map.pgm`** — occupancy image
++
++**`-f`** is the **path without extension**. Use **`map_saver_cli`** (CLI); do **not** confuse with the lifecycle node **`map_saver`** unless you configure and activate it.
++
++Install if needed:
++
++```bash
++sudo apt install ros-humble-nav2-map-server
++```
++
++### How this relates to the `.db`
++
++| Artifact | Role |
++|----------|------|
++| **`rtabmap.db`** | Full SLAM session (poses, loop closures, 3D); written on clean RTAB-Map exit. |
++| **`my_map.yaml` + `my_map.pgm`** | **2D occupancy** for Nav2 / RViz **`map_server`** — the “floor plan” style map files stacks expect next to lidar maps. |
++
++RTAB-Map also stores grid data internally; **`map_saver_cli`** captures the **live** **`/rtabmap/map`** snapshot into yaml/pgm.
++
++---
++
++## Save (quick reference)
++
++| What | Command / note |
++|------|----------------|
++| **`.db`** | From **`database_path`** on clean RTAB-Map shutdown (default **`~/.ros/rtabmap.db`**). |
++| **`yaml` + `pgm`** | **Pipeline: 2D map** above — **`map_saver_cli`** on **`/rtabmap/map`**. |
++
++---
++
++## Pipeline: DB → PLY → OBJ
++
++Use this when mapping is done and **`rtabmap.db`** exists (here: **`~/ros_maps/rtabmap.db`**). Every **`rtabmap-export`** line ends with **`"$DB"`** — the **`.db` file must be the last argument**.
++
++### Step 0 — Output folder and database path
++
++```bash
++mkdir -p ~/ros_maps/export
++export DB=/home/owen/ros_maps/rtabmap.db
++```
++
++---
++
++### Step 1 — **`.db` → PLY** (assembled point cloud)
++
++**Label:** Export **colored point cloud** from the database.  
++**Creates:** **`~/ros_maps/export/map_cloud.ply`** (pattern **`{--output}_cloud.ply`** with **`--output map`**).
++
++```bash
++rtabmap-export --cloud \
++  --output_dir ~/ros_maps/export \
++  --output map \
++  "$DB"
++```
++
++**Check:** `ls -la ~/ros_maps/export/map_cloud.ply`
++
++---
++
++### Step 1b — (Optional) **`.db` → PLY** (triangle mesh)
++
++**Label:** Export **Poisson mesh** as PLY (no separate OBJ yet).  
++**Creates:** **`~/ros_maps/export/slam_mesh.ply`** (pattern **`{--output}_mesh.ply`** with **`--output slam`** — do not use **`--output slam_mesh`** or the name doubles).
++
++```bash
++rtabmap-export --mesh \
++  --output_dir ~/ros_maps/export \
++  --output slam \
++  "$DB"
++```
++
++**Check:** `ls -la ~/ros_maps/export/slam_mesh.ply`
++
++---
++
++### Step 2 — **PLY → OBJ** (Open3D script)
++
++**Label:** Reconstruct or copy mesh to **Wavefront OBJ** (use after Step 1 or 1b).  
++**Requires:** a venv with **`numpy<2`** and **`open3d`** (install once).
++
++```bash
++python3 -m venv ~/.venvs/open3d-rtab
++source ~/.venvs/open3d-rtab/bin/activate
++pip install 'numpy>=1.21,<2' open3d
++```
++
++**2a — Point cloud PLY → OBJ**
++
++**Input → output:** **`map_cloud.ply`** → **`map_cloud_clean.obj`**
++
++```bash
++python3 ~/ros2_ws/src/realsense-ros/scripts/ply_to_obj.py --preset clean \
++  -i ~/ros_maps/export/map_cloud.ply \
++  -o ~/ros_maps/export/map_cloud_clean.obj
++```
++
++**2b — Mesh PLY → OBJ**
++
++**Input → output:** **`slam_mesh.ply`** → **`slam_mesh.obj`**
++
++```bash
++python3 ~/ros2_ws/src/realsense-ros/scripts/ply_to_obj.py --preset clean \
++  -i ~/ros_maps/export/slam_mesh.ply \
++  -o ~/ros_maps/export/slam_mesh.obj
++```
++
++**2c — Batch (every `*_mesh.ply` in a folder)**
++
++```bash
++python3 ~/ros2_ws/src/realsense-ros/scripts/ply_to_obj.py --preset clean \
++  --input-dir ~/ros_maps/export \
++  --suffix _mesh
++```
++
++---
++
++### Shortcut — **`.db` → textured OBJ** (skips standalone PLY)
++
++**Label:** Mesh + texture in one step (OBJ + JPG). **Does not** replace Step 1 if you need a **`.ply`** file.
++
++**Creates (typical):** **`~/ros_maps/export/tex_mesh.obj`** + **`tex_mesh.jpg`** — exact names are printed at the end of the log.
++
++```bash
++rtabmap-export --mesh --texture \
++  --output_dir ~/ros_maps/export \
++  --output tex \
++  --texture_blur 0 \
++  "$DB"
++```
++
++Use **`--texture_blur 0`** unless you intentionally want to drop blurry keyframes (see **Better scan quality**).
++
++---
++
++## Better scan quality (capture + export)
++
++Your log is **normal**: Poisson warnings and “Failed to find match for field rgb” happen on reconstructed meshes; texturing reports **occluded / spurious** faces when a surface was never seen well from any camera. Quality comes mostly from **data**, then **export knobs**.
++
++### While recording (biggest win)
++
++- **Move slowly**, especially rotation; blur hurts RGB-D alignment and textures.
++- **Good, even lighting**; avoid pointing at glass, mirrors, black/shiny surfaces.
++- **Stay in depth range** (D435i is strongest roughly **0.5–3 m**; clip far junk in export if needed).
++- **Overlap**: pan so each wall/object is seen from **several** viewpoints; gaps cause holes and weak textures.
++- Optional on RealSense: lock **exposure** for color if the scene is static (reduces flicker in texture); see RealSense ROS params (`rgb_camera.*`, `depth_module.*`).
++
++### When exporting from `.db` (`rtabmap-export`) — **less spiking / noisy output**
++
++Spikes usually come from **noisy depth + high Poisson detail**. Add flags **before** `"$DB"` (see **`rtabmap-export --help`**):
++
++| Goal | Flags |
++|------|--------|
++| Clip far flying pixels | **`--max_range 3.0`** (m; tune to your room) |
++| Depth edge bleed | **`--edge_bleeding_error 0.01`** … **`0.03`** |
++| Stricter stereo confidence | **`--depth_confidence 50`** … **`90`** (0–100; default 0 is low) |
++| Smoother fused cloud | **`--voxel 0.02`** … **`0.04`**, **`--decimation 2`** |
++| Less spiky Poisson mesh | **`--poisson_depth 6`** … **`7`** (lower = smoother) |
++| Speckle removal | **`--noise_radius 0.04`**, **`--noise_k 8`** (0 = off) |
++| Radial outlier cull | **`--prop_radius_factor 0.02`** (0 = off; increase slowly) |
++| Lighter mesh | **`--max_polygons 150000`** |
++| Motion-blur reject (use carefully) | **`--texture_blur 0`** disables (recommended while tuning). If set **> 0**, images with **texture variance below** that value are skipped; **too high** → “**Textured 0**”, **`cameraModels=0`**, no usable OBJ/texture. |
++
++Full example (tune **`max_range`** / **`voxel`** to your scale):
++
++```bash
++export DB=/home/owen/ros_maps/rtabmap.db
++rtabmap-export --mesh --texture \
++  --output_dir ~/ros_maps/export --output tex \
++  --voxel 0.025 --max_range 3.0 --decimation 2 \
++  --edge_bleeding_error 0.02 --depth_confidence 50 \
++  --poisson_depth 7 --noise_radius 0.04 --noise_k 8 \
++  --texture_angle 45 --texture_range 2.5 --texture_blur 0 \
++  "$DB"
++```
++
++Cloud-only:
++
++```bash
++rtabmap-export --cloud \
++  --output_dir ~/ros_maps/export --output map \
++  --voxel 0.03 --max_range 3.0 --decimation 2 \
++  --edge_bleeding_error 0.02 --noise_radius 0.05 --noise_k 8 \
++  "$DB"
++```
++
++### After export (OBJ from PLY)
++
++- **`ply_to_obj.py --preset clean`**; increase **`--voxel`** / **`--smooth`** if still rough (**`--help`**).
++- Blender / MeshLab: keep largest part, smooth, decimate.
++
++---
++
++## From `.db`: reference + denoised exports
++
++**Filename rules:** **`--cloud`** + **`--output NAME`** → **`NAME_cloud.ply`**. **`--mesh`** → **`NAME_mesh.ply`**. **`--mesh --texture`** → **`NAME_mesh.obj`** + texture image (see log).
++
++**Linear pipeline:** see **Pipeline: DB → PLY → OBJ** for labeled steps. Below: optional **noise-reducing** `rtabmap-export` variants (same **Step 0** + **`"$DB"`** rule).
++
++```bash
++mkdir -p ~/ros_maps/export
++export DB=/home/owen/ros_maps/rtabmap.db
++
++# Denoised point cloud PLY (Step 1 variant)
++rtabmap-export --cloud --output_dir ~/ros_maps/export --output map \
++  --voxel 0.03 --max_range 3.0 --decimation 2 --edge_bleeding_error 0.02 \
++  --noise_radius 0.05 --noise_k 8 "$DB"
++
++# Denoised mesh PLY (Step 1b variant)
++rtabmap-export --mesh --output_dir ~/ros_maps/export --output slam \
++  --voxel 0.025 --max_range 3.0 --decimation 2 --poisson_depth 7 \
++  --noise_radius 0.04 --noise_k 8 "$DB"
++
++# Denoised textured OBJ shortcut (no PLY intermediate)
++rtabmap-export --mesh --texture --output_dir ~/ros_maps/export --output tex \
++  --voxel 0.025 --max_range 3.0 --decimation 2 --poisson_depth 7 \
++  --edge_bleeding_error 0.02 --depth_confidence 50 \
++  --noise_radius 0.04 --noise_k 8 \
++  --texture_angle 45 --texture_range 2.5 --texture_blur 0 "$DB"
++```
++
++**If texturing prints `Textured 0/...` or `cameraModels=0`:** your **`--texture_blur`** was rejecting almost all keyframes (variance below threshold ⇒ “blurry”). Use **`--texture_blur 0`** (off) first; only raise it if you need to drop motion blur.
++
++**If no `.ply` appears in `export/`:** the run may have failed before “Saving …”; confirm with **`ls -la ~/ros_maps/export/`** and look for **`Saving … done!`** in the log. You must run **`--cloud`** / **`--mesh`** to create PLY; **`ply_to_obj.py`** only converts an **existing** PLY—it does not create **`map_cloud.ply`** by itself.
++
++Poisson **`Vertex pair not in list`** / missing **`rgb`** on the mesh are common and usually harmless.
++
++---
++
++## PLY → OBJ (script details)
++
++Step-by-step commands are in **Pipeline: DB → PLY → OBJ** (Step 2 + venv).
++
++- **`--preset clean`** — stronger denoise / smooth defaults; tune with **`--help`** (`--voxel`, `--smooth`, `--depth`, …).
++- **`--suffix _mesh`** — batch-convert only files like **`slam_mesh.ply`**; **`--suffix _cloud`** for **`map_cloud.ply`**; omit **`--suffix`** to convert every **`.ply`** in **`--input-dir`**.
++- Prefer **`rtabmap-export --mesh --texture`** in the **Pipeline** shortcut when you only need a **textured OBJ** and not a standalone PLY.
++
++---
++
++## Using these outputs in future projects (D435i)
++
++| Output | Typical reuse |
++|--------|----------------|
++| **`my_map.yaml` + `my_map.pgm`** | **Nav2** `map_server`, **AMCL** / localization, global costmap static layer, RViz **Map** display — same workflow as a lidar map. Copy paths into your robot’s bringup or **`nav2_bringup`** YAML. |
++| **`rtabmap.db`** | **Relocalization** with RTAB-Map (load same DB), **offline exports** (`rtabmap-export`, **`rtabmap-databaseViewer`**), teaching/dataset capture. Archive with a git tag or date-stamped folder per environment. |
++| **`.ply` / `.obj`** | **Perception** (collision mesh after simplification in Blender), **Gazebo / Isaac** rough world meshes, **RViz** markers, **Open3D** / Python tooling, documentation visuals. |
++| **Live D435i topics** | Any stack needing **RGB + aligned depth** (`aligned_depth_to_color`), **ICP**, **VIO** (with IMU enabled), **ArUco**, **pick-and-place** — same `rs_launch.py` pattern; tune filters for your motion speed. |
++
++**Practices:** version maps and DBs (`site_2026-04-29/`); document **`ROS_DOMAIN_ID`**; for Nav2 always test **`map_saver_cli`** with **`map_subscribe_transient_local:=true`** if the saver times out.
++
++---
++
++## JetBot-style robot: lidar + RealSense D435i for room navigation
++
++**Idea:** Nav2 needs a **global frame**, a **2D occupancy map** (`yaml`/`pgm`), and **live obstacle data**. A small robot usually gets the **map** from one SLAM modality and feeds **both** lidar **and** depth into **different Nav2 costmap layers** at run time.
++
++| Piece | Lidar (e.g. 2D scan) | RealSense (this guide) |
++|--------|----------------------|---------------------------|
++| **Strengths** | Fast **horizontal** obstacles, range, lighting-agnostic for walls | **Short–mid range** 3D, texture, desks/chairs at camera height |
++| **Typical role** | **Primary `LaserScan`** for **AMCL** + **local costmap** obstacle layer | **Depth → scan** or **voxel / obstacle** layer for low/high obstacles lidar misses; RGB for vision apps |
++| **Map source** | Often **slam_toolbox** / Cartographer → same **`map.yaml` + `map.pgm`** format | **This pipeline:** RTAB-Map + **`map_saver_cli`** → **same format** |
++
++**How this pipeline fits:** Anything you save here (**`yaml`/`pgm`**) is a **normal Nav2 static map** — interchangeable with a lidar-built map for **`map_server`**. You do **not** run two `map_server`s; you pick **one** canonical 2D map per environment (often **lidar** if you want maximum consistency with **`/scan`**, or **RTAB-Map** if you only have the camera).
++
++**Common JetBot-style wiring:**
++
++1. **TF:** Publish **`base_link` → `laser`** and **`base_link` → `camera_link`** (URDF/xacro).
++2. **Localization:** **AMCL** (or similar) subscribed to **`/scan`** from the lidar — standard 2D localization.
++3. **Global costmap:** Static layer from your chosen **`map.yaml`/`pgm`** (from lidar SLAM **or** from this RealSense + RTAB-Map pipeline).
++4. **Local costmap:** **`ObstacleLayer`** on **`/scan`** (lidar) **plus** either:
++   - **`depthimage_to_laserscan`** (or **`pointcloud_to_laserscan`**) from aligned depth → extra virtual **`LaserScan`**, or  
++   - A **3D / voxel** obstacle source if you use `spatio_temporal_voxel_layer` or Nav2’s obstacle plugins that accept point clouds.
++
++**SLAM / mapping (choose a strategy):**
++
++- **A — Lidar maps, camera assists:** Build and save **`yaml`/`pgm`** with **slam_toolbox** + lidar; use RealSense only for **obstacle layers** / perception (no RTAB-Map map required).
++- **B — Camera maps, lidar assists:** Use **this guide** for mapping + **`map_saver_cli`**; still run **AMCL on lidar `scan`** if it matches the map frame (maps must be consistent — best if both SLAMs use the same **`map`** origin or you remap).
++- **C — Single fused stack:** Advanced: one SLAM node configured for **multi-sensor** (if supported), or offline merge — higher effort.
++
++**`rtabmap.db` / PLY / OBJ:** Useful for **3D relocalization**, **offline analysis**, **sim world meshes** — not required for basic **2D Nav2** room driving, which is **`scan` + one `yaml`/`pgm` + costmaps**.
++
++---
++
++## Inspect DB
++
++```bash
++rtabmap-databaseViewer /home/owen/ros_maps/rtabmap.db
++```
++
++---
++
++## apt packages
++
++`ros-humble-realsense2-camera`, `ros-humble-rtabmap-launch`, `ros-humble-nav2-map-server`, `ros-humble-rtabmap`.
++
++## Optional IMU
++
++RealSense: `enable_gyro:=true enable_accel:=true unite_imu_method:=1`. RTAB-Map: `imu_topic:=/camera/camera/imu`, `wait_imu_to_init:=true`, `qos_imu:=2`.
+diff --git a/realsense2_camera/launch/rs_launch.py b/realsense2_camera/launch/rs_launch.py
+index d0950ca0..408245d1 100644
+--- a/realsense2_camera/launch/rs_launch.py
++++ b/realsense2_camera/launch/rs_launch.py
+@@ -128,6 +128,10 @@ def launch_setup(context, params, param_name_suffix=''):
+     if params_from_file:
+         for param_name in params_from_file.keys():
+             if param_name not in supported_params:
++                # rs2 post-processing blocks (e.g. LibRealSense 2.57 NEON pointcloud) register as
++                # pointcloud__neon_.<option> on the node — not listed in configurable_parameters above.
++                if param_name.startswith("pointcloud__"):
++                    continue
+                 print(f"\033[33mWarning: Parameter '{param_name}' in config file is not supported. Supported parameters are:\n{sorted(supported_params)}\033[0m")
+ 
+     # Load lifecycle nodes setting from YAML dynamically generated by CMAKE instead of environment variable
+diff --git a/realsense2_camera/src/pointcloud_filter.cpp b/realsense2_camera/src/pointcloud_filter.cpp
+index f2bc7cc6..27fd84e4 100644
+--- a/realsense2_camera/src/pointcloud_filter.cpp
++++ b/realsense2_camera/src/pointcloud_filter.cpp
+@@ -92,7 +92,7 @@ void PointcloudFilter::Publish(rs2::points pc, const rclcpp::Time& t, const rs2:
+ {
+     {
+         std::lock_guard<std::mutex> lock_guard(_mutex_publisher);
+-        if ((!_pointcloud_publisher) || (!(_pointcloud_publisher->get_subscription_count())))
++        if (!_pointcloud_publisher)
+             return;
+     }
+     
+diff --git a/scripts/ply_to_obj.py b/scripts/ply_to_obj.py
+new file mode 100755
+index 00000000..5d48c0d2
+--- /dev/null
++++ b/scripts/ply_to_obj.py
+@@ -0,0 +1,441 @@
++#!/usr/bin/env python3
++"""
++Convert PLY to OBJ using Open3D.
++
++Point cloud PLY (e.g. rtabmap-export --cloud): Poisson surface reconstruction.
++Mesh PLY (e.g. rtabmap-export --mesh): triangles preserved; optional smoothing.
++
++Requires a venv or user install with compatible NumPy (often numpy<2 on
++Ubuntu, so Open3D's optional sklearn path does not break against system SciPy).
++
++Examples:
++
++  python3 ply_to_obj.py -i cloud.ply -o cloud.obj --preset clean
++  python3 ply_to_obj.py --input-dir ~/ros_maps/export --suffix _mesh \\
++      --voxel 0.02 --depth 7 --smooth 8 --largest-component
++"""
++
++from __future__ import annotations
++
++import argparse
++import sys
++from dataclasses import dataclass
++from pathlib import Path
++
++try:
++    import open3d as o3d
++except Exception as e:
++    print("Open3D failed to import:", e, file=sys.stderr)
++    print(
++        "Install example (avoids NumPy 2.x vs system SciPy/sklearn issues):\n"
++        "  python3 -m venv ~/.venvs/open3d-rtab && "
++        "source ~/.venvs/open3d-rtab/bin/activate\n"
++        "  pip install 'numpy>=1.21,<2' open3d",
++        file=sys.stderr,
++    )
++    raise SystemExit(1) from e
++
++import numpy as np
++
++
++@dataclass
++class ReconParams:
++    depth: int = 9
++    voxel_size: float = 0.0
++    stat_nb: int = 20
++    stat_std: float = 2.0
++    radius_outlier: float = 0.0
++    radius_nb_points: int = 16
++    normal_radius: float = 0.1
++    normal_max_nn: int = 30
++    density_quantile: float = 0.01
++    skip_statistical: bool = False
++    smooth_iterations: int = 0
++    largest_component: bool = False
++    simplify_voxel: float = 0.0
++
++
++def _remove_small_clusters(mesh: o3d.geometry.TriangleMesh, min_triangles: int) -> None:
++    if min_triangles <= 0 or len(mesh.triangles) == 0:
++        return
++    labels, counts, _ = mesh.cluster_connected_triangles()
++    labels = np.asarray(labels)
++    counts = np.asarray(counts)
++    if labels.size == 0:
++        return
++    keep_labels = set(int(i) for i, c in enumerate(counts) if c >= min_triangles)
++    if not keep_labels:
++        keep_labels = {int(np.argmax(counts))}
++    mask = np.isin(labels, list(keep_labels))
++    mesh.remove_triangles_by_mask(~mask)
++    mesh.remove_unreferenced_vertices()
++
++
++def _keep_largest_cluster(mesh: o3d.geometry.TriangleMesh) -> None:
++    if len(mesh.triangles) == 0:
++        return
++    labels, counts, _ = mesh.cluster_connected_triangles()
++    labels = np.asarray(labels)
++    counts = np.asarray(counts)
++    if labels.size == 0 or counts.size == 0:
++        return
++    keep = int(np.argmax(counts))
++    mesh.remove_triangles_by_mask(labels != keep)
++    mesh.remove_unreferenced_vertices()
++
++
++def _clean_mesh_topology(mesh: o3d.geometry.TriangleMesh) -> None:
++    mesh.remove_degenerate_triangles()
++    mesh.remove_duplicated_triangles()
++    mesh.remove_duplicated_vertices()
++    mesh.remove_non_manifold_edges()
++    mesh.remove_unreferenced_vertices()
++
++
++def refine_mesh(
++    mesh: o3d.geometry.TriangleMesh,
++    *,
++    smooth_iterations: int = 0,
++    largest_component: bool = False,
++    min_triangles: int = 0,
++    simplify_voxel: float = 0.0,
++) -> o3d.geometry.TriangleMesh:
++    _clean_mesh_topology(mesh)
++    if largest_component:
++        _keep_largest_cluster(mesh)
++    if min_triangles > 0:
++        _remove_small_clusters(mesh, min_triangles)
++    if smooth_iterations > 0:
++        try:
++            mesh.filter_smooth_taubin(
++                number_of_iterations=smooth_iterations,
++                lambda_filter=0.5,
++                mu=-0.53,
++            )
++        except TypeError:
++            mesh.filter_smooth_taubin(number_of_iterations=smooth_iterations)
++    if simplify_voxel > 0:
++        try:
++            mesh = mesh.simplify_vertex_clustering(
++                voxel_size=float(simplify_voxel),
++                contraction=o3d.geometry.SimplificationContraction.Average,
++            )
++        except AttributeError:
++            mesh = mesh.simplify_vertex_clustering(
++                voxel_size=float(simplify_voxel),
++            )
++    mesh.compute_vertex_normals()
++    return mesh
++
++
++def _finite_point_cloud(pcd: o3d.geometry.PointCloud) -> o3d.geometry.PointCloud:
++    if hasattr(pcd, "remove_non_finite_points"):
++        return pcd.remove_non_finite_points()
++    pts = np.asarray(pcd.points)
++    if pts.size == 0:
++        return pcd
++    ok = np.isfinite(pts).all(axis=1)
++    idx = np.nonzero(ok)[0].tolist()
++    return pcd.select_by_index(idx)
++
++
++def _prepare_point_cloud(pcd: o3d.geometry.PointCloud, rp: ReconParams) -> o3d.geometry.PointCloud:
++    pcd = _finite_point_cloud(pcd)
++    if len(pcd.points) == 0:
++        raise RuntimeError("Point cloud is empty after removing non-finite points.")
++
++    if not rp.skip_statistical and len(pcd.points) > rp.stat_nb:
++        _, ind = pcd.remove_statistical_outlier(
++            nb_neighbors=rp.stat_nb,
++            std_ratio=rp.stat_std,
++        )
++        pcd = pcd.select_by_index(ind)
++
++    if rp.radius_outlier > 0 and len(pcd.points) > rp.radius_nb_points:
++        pcd, _ = pcd.remove_radius_outlier(
++            nb_points=rp.radius_nb_points,
++            radius=rp.radius_outlier,
++        )
++
++    if rp.voxel_size and rp.voxel_size > 0:
++        pcd = pcd.voxel_down_sample(voxel_size=float(rp.voxel_size))
++
++    if len(pcd.points) == 0:
++        raise RuntimeError("Point cloud is empty after cleaning.")
++
++    pcd.estimate_normals(
++        search_param=o3d.geometry.KDTreeSearchParamHybrid(
++            radius=rp.normal_radius,
++            max_nn=rp.normal_max_nn,
++        )
++    )
++    pcd.orient_normals_consistent_tangent_plane(10)
++    return pcd
++
++
++def poisson_mesh_from_pcd(
++    pcd: o3d.geometry.PointCloud,
++    rp: ReconParams,
++) -> o3d.geometry.TriangleMesh:
++    pcd = _prepare_point_cloud(pcd, rp)
++    mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(
++        pcd,
++        depth=rp.depth,
++    )
++    densities = np.asarray(densities)
++    if densities.size > 0 and rp.density_quantile > 0:
++        thr = float(np.quantile(densities, rp.density_quantile))
++        mesh.remove_vertices_by_mask(densities < thr)
++    return mesh
++
++
++def convert_ply_to_obj(
++    input_path: Path,
++    output_path: Path,
++    rp: ReconParams,
++    *,
++    min_triangles: int = 0,
++) -> None:
++    """Load PLY (mesh or points), reconstruct if needed, refine mesh, write OBJ."""
++    input_path = input_path.expanduser().resolve()
++    output_path = output_path.expanduser().resolve()
++    if not input_path.is_file():
++        raise FileNotFoundError(
++            f"PLY not found (check path and spelling): {input_path}"
++        )
++
++    output_path.parent.mkdir(parents=True, exist_ok=True)
++
++    mesh_try = o3d.io.read_triangle_mesh(str(input_path))
++    if len(mesh_try.triangles) > 0:
++        mesh_try = refine_mesh(
++            mesh_try,
++            smooth_iterations=rp.smooth_iterations,
++            largest_component=rp.largest_component,
++            min_triangles=min_triangles,
++            simplify_voxel=rp.simplify_voxel,
++        )
++        if not o3d.io.write_triangle_mesh(str(output_path), mesh_try):
++            raise RuntimeError(f"Failed to write mesh: {output_path}")
++        return
++
++    pcd = o3d.io.read_point_cloud(str(input_path))
++    if len(pcd.points) == 0:
++        raise RuntimeError(f"No points in {input_path}")
++
++    mesh = poisson_mesh_from_pcd(pcd, rp)
++    mesh = refine_mesh(
++        mesh,
++        smooth_iterations=rp.smooth_iterations,
++        largest_component=rp.largest_component,
++        min_triangles=min_triangles,
++        simplify_voxel=rp.simplify_voxel,
++    )
++    if not o3d.io.write_triangle_mesh(str(output_path), mesh):
++        raise RuntimeError(f"Failed to write mesh: {output_path}")
++
++
++def _collect_ply_files(input_dir: Path, suffix: str | None) -> list[Path]:
++    input_dir = input_dir.expanduser().resolve()
++    if not input_dir.is_dir():
++        raise NotADirectoryError(str(input_dir))
++    files = sorted(input_dir.glob("*.ply"))
++    if suffix:
++        files = [p for p in files if p.stem.endswith(suffix)]
++    return files
++
++
++def _preset_clean_defaults() -> dict:
++    return {
++        "depth": 8,
++        "voxel": 0.02,
++        "stat_nb": 30,
++        "stat_std": 1.5,
++        "radius_outlier": 0.06,
++        "radius_nb": 16,
++        "density_q": 0.04,
++        "smooth": 10,
++        "largest_component": True,
++        "simplify_voxel": 0.015,
++        "min_triangles": 200,
++    }
++
++
++def _argv_has_preset_clean(argv: list[str]) -> bool:
++    for i, a in enumerate(argv):
++        if a == "--preset" and i + 1 < len(argv) and argv[i + 1] == "clean":
++            return True
++        if a.startswith("--preset=") and a.split("=", 1)[-1] == "clean":
++            return True
++    return False
++
++
++def _params_from_args(args: argparse.Namespace) -> tuple[ReconParams, int]:
++    rp = ReconParams(
++        depth=args.depth,
++        voxel_size=args.voxel,
++        stat_nb=args.stat_nb,
++        stat_std=args.stat_std,
++        radius_outlier=args.radius_outlier,
++        radius_nb_points=args.radius_nb,
++        normal_radius=args.normal_radius,
++        normal_max_nn=args.normal_max_nn,
++        density_quantile=args.density_q,
++        skip_statistical=args.no_outliers,
++        smooth_iterations=args.smooth,
++        largest_component=args.largest_component,
++        simplify_voxel=args.simplify_voxel,
++    )
++    return rp, int(args.min_triangles)
++
++
++def main() -> int:
++    argv = sys.argv[1:]
++    p = argparse.ArgumentParser(
++        description="Convert PLY (point cloud or mesh) to OBJ via Open3D.",
++        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
++    )
++    p.add_argument("-i", "--input", type=Path, help="Input .ply file")
++    p.add_argument("-o", "--output", type=Path, help="Output .obj file")
++    p.add_argument(
++        "--input-dir",
++        type=Path,
++        help="Convert each .ply here (writes .obj beside each)",
++    )
++    p.add_argument(
++        "--output-dir",
++        type=Path,
++        help="With --input-dir, write .obj files here",
++    )
++    p.add_argument(
++        "--suffix",
++        type=str,
++        default="",
++        help="With --input-dir, only stems ending with this (e.g. _mesh)",
++    )
++    p.add_argument(
++        "--preset",
++        choices=("clean",),
++        default=None,
++        help="Aggressive denoise / smooth defaults (see --help); tune with flags",
++    )
++    p.add_argument(
++        "--depth",
++        type=int,
++        default=9,
++        help="Poisson depth (lower = smoother, less detail)",
++    )
++    p.add_argument(
++        "--voxel",
++        type=float,
++        default=0.0,
++        help="Voxel downsample size in meters before Poisson (0=off)",
++    )
++    p.add_argument("--stat-nb", type=int, default=20, help="Statistical outlier nb_neighbors")
++    p.add_argument(
++        "--stat-std",
++        type=float,
++        default=2.0,
++        help="Statistical outlier std_ratio (lower = stricter)",
++    )
++    p.add_argument(
++        "--radius-outlier",
++        type=float,
++        default=0.0,
++        help="Radius outlier removal (m); 0=off",
++    )
++    p.add_argument(
++        "--radius-nb",
++        type=int,
++        default=16,
++        help="Min neighbors inside radius for radius outlier filter",
++    )
++    p.add_argument("--normal-radius", type=float, default=0.1)
++    p.add_argument("--normal-max-nn", type=int, default=30)
++    p.add_argument(
++        "--density-q",
++        type=float,
++        default=0.01,
++        help="Drop Poisson vertices below this density quantile (0=off)",
++    )
++    p.add_argument(
++        "--no-outliers",
++        action="store_true",
++        help="Skip statistical outlier removal",
++    )
++    p.add_argument(
++        "--smooth",
++        type=int,
++        default=0,
++        help="Taubin smooth iterations on mesh (try 5–15)",
++    )
++    p.add_argument(
++        "--largest-component",
++        action="store_true",
++        help="Keep only largest connected mesh component",
++    )
++    p.add_argument(
++        "--min-triangles",
++        type=int,
++        default=0,
++        help="Drop triangle clusters smaller than this (0=off)",
++    )
++    p.add_argument(
++        "--simplify-voxel",
++        type=float,
++        default=0.0,
++        help="Vertex clustering decimation (m); 0=off",
++    )
++
++    if _argv_has_preset_clean(argv):
++        p.set_defaults(**_preset_clean_defaults())
++
++    args = p.parse_args(argv)
++
++    rp, min_tri = _params_from_args(args)
++
++    if args.input_dir:
++        out_dir = (args.output_dir or args.input_dir).expanduser().resolve()
++        out_dir.mkdir(parents=True, exist_ok=True)
++        suffix = args.suffix or None
++        files = _collect_ply_files(args.input_dir, suffix)
++        if not files:
++            print("No matching .ply files found.", file=sys.stderr)
++            print(
++                "Hint: mesh PLY is often named * _mesh.ply (--suffix _mesh); "
++                "cloud PLY is * _cloud.ply or omit --suffix.",
++                file=sys.stderr,
++            )
++            return 1
++        for ply in files:
++            obj = out_dir / (ply.stem + ".obj")
++            print(f"{ply} -> {obj}")
++            convert_ply_to_obj(ply, obj, rp, min_triangles=min_tri)
++        return 0
++
++    if not args.input or not args.output:
++        p.error("Provide (-i and -o) or --input-dir")
++
++    print(
++        f"Converting:\n  {args.input.expanduser().resolve()}\n"
++        f"  -> {args.output.expanduser().resolve()}",
++        flush=True,
++    )
++    convert_ply_to_obj(args.input, args.output, rp, min_triangles=min_tri)
++    print(f"Done: {args.output.expanduser().resolve()}", flush=True)
++    return 0
++
++
++if __name__ == "__main__":
++    try:
++        raise SystemExit(main())
++    except FileNotFoundError as e:
++        print(e, file=sys.stderr)
++        print(
++            "Tip: list exports with: ls -la ~/ros_maps/export/*.ply",
++            file=sys.stderr,
++        )
++        raise SystemExit(1) from e
++    except (NotADirectoryError, RuntimeError) as e:
++        print(e, file=sys.stderr)
++        raise SystemExit(1) from e
+\ No newline at end of file
+-- 
+2.34.1
+
