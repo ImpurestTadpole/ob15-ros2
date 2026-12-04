@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,9 @@ def _yaml(path: str | Path) -> dict[str, Any]:
     return yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 
 
+TASKS_FILE = os.path.expanduser("~/ob15_missions/tasks.yaml")           # the operator's tasks; when it is missing the packaged config/tasks.yaml is used
+TASK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$")
+TASK_DURATION_MAX_S = 900.0
 ZONES_OVERLAY = os.path.expanduser("~/ob15_missions/zones.yaml")     # zones drawn in the web panel: same format, tagged with a map id
 
 
@@ -62,6 +66,68 @@ def load_zones(path: str | Path = ZONES_FILE, overlay: str | Path | None = ZONES
             if isinstance(z, Mapping) and z.get("name"):
                 out[str(z["name"])] = {**dict(z), "source": "overlay"}
     return out
+
+
+def _packaged_tasks_file() -> Path:
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        p = Path(get_package_share_directory("ob15_mission")) / "config" / "tasks.yaml"
+        if p.exists():
+            return p
+    except Exception:
+        pass
+    return Path(__file__).resolve().parents[1] / "config" / "tasks.yaml"
+
+
+def load_task_defs(path: str | Path | None = TASKS_FILE) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """The task registry: ({name: {name, station, policy, task, duration_s, return_to}}, problems). Each entry is checked for its shape only
+    (the station / profile / map are checked by plan_task); a bad entry is dropped and named in the problems, the others still load.
+    `path` missing -> the packaged config/tasks.yaml; path None -> no tasks."""
+    if path is None:
+        return {}, []
+    p = Path(path).expanduser()
+    if not p.exists():
+        p = _packaged_tasks_file()
+    try:
+        raw = _yaml(p).get("tasks") or []
+    except (OSError, yaml.YAMLError) as exc:
+        return {}, [f"cannot read {p}: {exc}"]
+    out: dict[str, dict[str, Any]] = {}
+    bad: list[str] = []
+    if not isinstance(raw, list):
+        return {}, [f"{p}: `tasks:` must be a list"]
+    for i, e in enumerate(raw):
+        label = f"{p.name} task #{i + 1}"
+        if not isinstance(e, Mapping):
+            bad.append(f"{label}: not a mapping")
+            continue
+        name = str(e.get("name") or "")
+        label = f"task {name!r}" if name else label
+        if not TASK_NAME_RE.match(name):
+            bad.append(f"{label}: name must be letters, digits, _ . - (up to 60 characters)")
+        elif name in out:
+            bad.append(f"{label}: defined twice")
+        elif not (isinstance(e.get("station"), str) and e["station"]):
+            bad.append(f"{label}: `station` is required (a taught station)")
+        elif not (isinstance(e.get("policy"), str) and e["policy"]):
+            bad.append(f"{label}: `policy` is required (a profile in policies.yaml)")
+        elif e.get("duration_s") not in (None, "") and (isinstance(e["duration_s"], bool) or not isinstance(e["duration_s"], (int, float))
+                                                       or not 1.0 <= float(e["duration_s"]) <= TASK_DURATION_MAX_S):
+            bad.append(f"{label}: duration_s must be between 1 and {TASK_DURATION_MAX_S:g} seconds")
+        elif e.get("task") not in (None, "") and not isinstance(e["task"], str):
+            bad.append(f"{label}: `task` must be text")
+        elif e.get("return_to") not in (None, "") and not (isinstance(e["return_to"], str) and TASK_NAME_RE.match(e["return_to"])):
+            bad.append(f"{label}: return_to must be a waypoint name or 'start'")
+        else:
+            out[name] = {"name": name, "station": e["station"], "policy": e["policy"], "task": str(e.get("task") or ""),
+                         "duration_s": float(e["duration_s"]) if e.get("duration_s") not in (None, "") else None,
+                         "return_to": str(e.get("return_to") or "")}
+    return out, bad
+
+
+def resolve_target(name: str, tasks: Mapping[str, Any]) -> tuple[str, str]:
+    """A plain `do_task NAME`: a task name wins over a zone name. -> ("task" | "zone", name)."""
+    return ("task", name) if name in tasks else ("zone", name)
 
 
 def zone_names(zones: Mapping[str, Any], stations: Mapping[str, Any]) -> list[str]:
@@ -138,6 +204,7 @@ def preflight_problems(f: Mapping[str, Any]) -> list[str]:
 class TaskPlan:
     zone: str
     station: str = ""
+    task_name: str = ""
     policy: str = ""
     task_text: str = ""
     duration_s: float = 0.0
@@ -150,7 +217,7 @@ class TaskPlan:
         return not self.reasons
 
     def to_dict(self) -> dict[str, Any]:
-        return {"ok": self.ok, "zone": self.zone, "station": self.station, "policy": self.policy, "task": self.task_text,
+        return {"ok": self.ok, "zone": self.zone, "task_name": self.task_name, "station": self.station, "policy": self.policy, "task": self.task_text,
                 "duration_s": self.duration_s, "reasons": self.reasons, "notes": self.notes,
                 "steps": [{"id": t["id"], "backend": t["backend"], "params": t.get("params", {})} for t in self.graph.get("subtasks", [])]}
 
@@ -163,7 +230,35 @@ def _predock_pose(entry: Mapping[str, Any]) -> tuple[float, float, float] | None
         return None
 
 
-def plan_task(zone: str, *, station: str | None = None, policy: str | None = None, task_text: str | None = None,
+def _choose_station(plan: "TaskPlan", zone: str, station: str | None, stations: Mapping[str, Any], zones: Mapping[str, Any]) -> str | None:
+    """The station to use in ZONE (or None, with the reason in plan.reasons)."""
+    known = zone_names(zones, stations)
+    if zone not in known:
+        plan.reasons.append(f"unknown zone {zone!r}; known: {', '.join(known) or '(none)'}")
+        return None
+    candidates = stations_in_zone(zone, zones, stations)
+    if station:
+        if station not in stations:
+            plan.reasons.append(f"unknown station {station!r}; taught: {', '.join(sorted(stations)) or '(none)'}")
+            return None
+        if station not in candidates:
+            plan.reasons.append(f"station {station!r} belongs to zone {stations[station].region or '(none)'!r}, not {zone!r}")
+            return None
+        return station
+    if not candidates:
+        plan.reasons.append(f"zone {zone!r} has no taught station (teach one with `teach_station`, set its region to {zone!r})")
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    default = str(zones.get(zone, {}).get("default_station") or "")
+    if default in candidates:
+        return default
+    plan.reasons.append(f"zone {zone!r} has several stations ({', '.join(candidates)}): pass --station")
+    return None
+
+
+def plan_task(zone: str = "", *, task_name: str | None = None, current_map: str | None = None, tasks_file: str | Path | None = TASKS_FILE,
+              station: str | None = None, policy: str | None = None, task_text: str | None = None,
               duration_s: float | None = None, return_to: str | None = None, relocalize: bool = True, undock: bool = True, align: bool = True,
               stations_file: str | Path = STATIONS_FILE, zones_file: str | Path = ZONES_FILE, policies_file: str | Path | None = None,
               profiles: Mapping[str, Any] | None = None, zones_overlay: str | Path | None = ZONES_OVERLAY) -> TaskPlan:
@@ -176,31 +271,35 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
         plan.reasons.append(f"cannot read {stations_file}: {exc}")
         return plan
     zones = load_zones(zones_file, zones_overlay)
-    known = zone_names(zones, stations)
-    if zone not in known:
-        plan.reasons.append(f"unknown zone {zone!r}; known: {', '.join(known) or '(none)'}")
-        return plan
-    candidates = stations_in_zone(zone, zones, stations)
-    if station:
-        if station not in stations:
-            plan.reasons.append(f"unknown station {station!r}; taught: {', '.join(sorted(stations)) or '(none)'}")
+    if task_name:
+        # TASK first: the task names its station (the predefined location), policy, text, duration and return point; a call may still override them
+        tasks, _bad = load_task_defs(tasks_file)
+        td = tasks.get(task_name)
+        plan.task_name = task_name
+        if td is None:
+            why = next((b for b in _bad if f"task {task_name!r}" in b), "")
+            plan.reasons.append(why or f"unknown task {task_name!r}; known: {', '.join(sorted(tasks)) or '(none)'}")
             return plan
-        if station not in candidates:
-            plan.reasons.append(f"station {station!r} belongs to zone {stations[station].region or '(none)'!r}, not {zone!r}")
+        if td["station"] not in stations:
+            plan.reasons.append(f"task {task_name!r}: station {td['station']!r} does not exist; taught: {', '.join(sorted(stations)) or '(none)'}")
             return plan
-        chosen = station
-    elif not candidates:
-        plan.reasons.append(f"zone {zone!r} has no taught station (teach one with `teach_station`, set its region to {zone!r})")
-        return plan
-    elif len(candidates) == 1:
-        chosen = candidates[0]
+        if station and station != td["station"]:
+            plan.reasons.append(f"task {task_name!r} runs at station {td['station']!r}, not {station!r}")
+            return plan
+        if zone and zone != stations[td["station"]].region:
+            plan.reasons.append(f"task {task_name!r} runs at station {td['station']!r} (zone {stations[td['station']].region or '(none)'!r}), not zone {zone!r}")
+            return plan
+        chosen = td["station"]
+        plan.zone = stations[chosen].region or ""
+        policy = policy or td["policy"]
+        task_text = task_text if task_text is not None else (td["task"] or None)
+        duration_s = duration_s if duration_s is not None else td["duration_s"]
+        return_to = return_to or td["return_to"] or None
     else:
-        default = str(zones.get(zone, {}).get("default_station") or "")
-        if default in candidates:
-            chosen = default
-        else:
-            plan.reasons.append(f"zone {zone!r} has several stations ({', '.join(candidates)}): pass --station")
+        picked = _choose_station(plan, zone, station, stations, zones)
+        if picked is None:
             return plan
+        chosen = picked
     plan.station = chosen
     st = stations[chosen]
     raw = next((e for e in (_yaml(stations_file).get("stations") or []) if str(e.get("name")) == chosen), {})
@@ -219,6 +318,12 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
     pose = _predock_pose(raw)
     if pose is None:
         plan.reasons.append(f"station {chosen!r} has no predock pose (x, y, yaw_deg): run `rederive_predock` or `teach_station --predock`")
+    elif current_map:
+        verdict, why = check_map_id((st.predock or {}).get("map_id"), current_map)
+        if verdict == "mismatch":
+            plan.reasons.append(f"station {chosen!r} predock pose: {why}")
+        elif verdict == "untagged":
+            plan.notes.append(f"station {chosen!r} predock pose: {why}")
 
     # policy: station default, overridable per call
     plan.policy = policy or st.policy_profile
@@ -276,14 +381,15 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
         add("go-back", "nav2", **({"mission_start": True} if return_to == "start" else {"waypoint": return_to}))
     elif not undock:
         plan.notes.append("no undock: the robot stays at the table")
-    plan.graph = {"schema": "ob15.taskgraph/v1", "name": f"do_task_{zone}_{stamp}", "subtasks": sub}
+    plan.graph = {"schema": "ob15.taskgraph/v1", "name": f"do_task_{task_name or zone}_{stamp}", "subtasks": sub}
     from ob15_mission.graph import validate_graph
     validate_graph(plan.graph)
     return plan
 
 
 def registry(stations_file: str | Path = STATIONS_FILE, zones_file: str | Path = ZONES_FILE, policies_file: str | Path | None = None,
-             current_map: str | None = None, zones_overlay: str | Path | None = ZONES_OVERLAY) -> dict[str, Any]:
+             current_map: str | None = None, zones_overlay: str | Path | None = ZONES_OVERLAY,
+             tasks_file: str | Path | None = TASKS_FILE) -> dict[str, Any]:
     """Everything the panel / `do_task --list` shows: zones with their stations, and per station whether it can run."""
     stations = load_stations(stations_file)
     zones = load_zones(zones_file, zones_overlay)
@@ -305,6 +411,17 @@ def registry(stations_file: str | Path = STATIONS_FILE, zones_file: str | Path =
             taught = False
         out_st[n] = {"zone": s.region, "policy": s.policy_profile, "task": raw.get(n, {}).get("task", ""), "duration_s": raw.get(n, {}).get("duration_s"),
                      "taught": taught, "predock": pose is not None, "predock_map": verdict}
+    tdefs, task_errors = load_task_defs(tasks_file)
+    task_rows = []
+    for n, t in sorted(tdefs.items()):
+        p = plan_task(task_name=n, stations_file=stations_file, zones_file=zones_file, profiles=prof, current_map=current_map,
+                      tasks_file=tasks_file, zones_overlay=zones_overlay)
+        row_reasons = list(p.reasons)
+        task_rows.append({"name": n, "station": t["station"], "zone": p.zone, "policy": t["policy"], "task": p.task_text or t["task"],
+                          "duration_s": p.duration_s or t["duration_s"], "return_to": t["return_to"],
+                          "runnable": p.ok, "reason": "; ".join(row_reasons),
+                          "predock_map": out_st.get(t["station"], {}).get("predock_map", "none")})
     return {"zones": [{"name": z, "type": zones.get(z, {}).get("type", ""), "stations": stations_in_zone(z, zones, stations)}
                       for z in zone_names(zones, stations)],
-            "stations": out_st, "policies": sorted((prof or {}).get("profiles", {})), "current_map": current_map}
+            "stations": out_st, "policies": sorted((prof or {}).get("profiles", {})), "current_map": current_map,
+            "tasks": task_rows, "task_errors": task_errors}

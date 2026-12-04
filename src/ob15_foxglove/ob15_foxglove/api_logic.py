@@ -18,6 +18,39 @@ def check_zone(zone: str) -> str:
     return "" if isinstance(zone, str) and NAME_RE.match(zone or "") else "zone must be a name (letters, digits, _ . -, up to 60 characters)"
 
 
+def resolve_do_task(task: str, zone: str, skip_policy: bool, task_names) -> tuple[str, str, str]:
+    """What a do_task request asks for: (kind, name, error). kind is "task" or "zone".
+    A task is named in `task`; a plain name in `zone` is a task if one has that name (a task wins over a zone), unless skip_policy says to only drive there."""
+    if task and zone:
+        return "", "", "give a task or a zone, not both"
+    if task and skip_policy:
+        return "", "", "a task runs its policy: skip_policy only applies to going to a zone"
+    if not task and not zone:
+        return "", "", "give a task (or a zone to drive to)"
+    err = check_zone(task or zone)
+    if err:
+        return "", "", err.replace("zone must be", "task or zone must be")
+    if task:
+        return "task", task, ""
+    if not skip_policy and zone in set(task_names):
+        return "task", zone, ""
+    return "zone", zone, ""
+
+
+def task_rows(reg: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], str, list[str]]:
+    """(rows, current_map, problems) from the launcher's /ob15/task/list JSON, for the typed /ob15/tasks topic."""
+    reg = reg or {}
+    rows = []
+    for t in reg.get("tasks", []) or []:
+        try:
+            dur = float(t.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            dur = 0.0
+        rows.append({"name": str(t.get("name", "")), "station": str(t.get("station", "")), "zone": str(t.get("zone", "")), "policy": str(t.get("policy", "")),
+                     "task": str(t.get("task", "")), "duration_s": dur, "runnable": bool(t.get("runnable")), "reason": str(t.get("reason", ""))})
+    return rows, str(reg.get("current_map") or ""), [str(e) for e in reg.get("task_errors", []) or []]
+
+
 def _failed_text(src: str, d: Mapping[str, Any]) -> str:
     why = d.get("reason") or d.get("message") or ""
     return f"{src}: {d.get('state')}" + (f" ({why})" if why else "")
@@ -41,7 +74,7 @@ def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mappin
     """The one status. Priority: a running task, then go-to-zone, then a click-to-navigate goal. Failures become last_error (the caller keeps it)."""
     goto, nav, task = goto or {}, nav or {}, task or {}
     out: dict[str, Any] = {"mode": "idle", "phase": "", "zone": "", "detail": "", "remaining_m": math.nan, "last_error": last_error,
-                           "estop": bool(estop), "estop_known": estop is not None}
+                           "estop": bool(estop), "estop_known": estop is not None, "task": ""}
     ph, ev_err = mission_phase(event)
     errors: list[str] = []
     if task.get("state") in ("refused", "failed"):
@@ -55,7 +88,8 @@ def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mappin
     if errors:
         out["last_error"] = errors[0]
     if task.get("state") == "running":
-        out.update(mode="task", phase=ph or "starting", zone=str(task.get("zone", "")), detail=str(task.get("task") or task.get("policy") or ""))
+        out.update(mode="task", phase=ph or "starting", zone=str(task.get("zone", "")), task=str(task.get("task_name", "")),
+                   detail=str(task.get("task") or task.get("policy") or ""))
     elif goto.get("state") == "navigating":
         out.update(mode="going_to_zone", phase="driving", zone=str(goto.get("zone", "")), detail=str(goto.get("message", "")))
         try:
@@ -70,8 +104,8 @@ def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mappin
             pass
     else:
         for src in (task, goto, nav):
-            if src.get("zone"):
-                out["zone"] = str(src["zone"])
+            if src.get("zone") or src.get("task_name"):
+                out["zone"], out["task"] = str(src.get("zone", "")), str(src.get("task_name", ""))
                 break
     if stopping:
         out["mode"] = "stopping"

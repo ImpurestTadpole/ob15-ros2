@@ -1,7 +1,8 @@
-# /ob15/do_task: go to a zone, or go there, dock and run its policy. Returns once the request is accepted or refused (progress is on /ob15/status).
-string zone
+# /ob15/do_task: do a TASK (its station, dock, policy, undock), or go to a zone. Returns once the request is accepted or refused (progress is on /ob15/status).
+string zone          # to go somewhere (skip_policy true), or a plain name that is resolved as a task first (see task)
 bool dry_run         # true: check and describe the plan, move nothing
 bool skip_policy     # true: only drive to the zone (no dock, no policy); false: the full task
+string task          # the task to do (see /ob15/tasks); when set, zone must be empty. A task never combines with skip_policy
 ---
 bool accepted
 string message       # why it was refused, or what is now happening

@@ -1,8 +1,11 @@
-"""do_task: go to a zone, dock at its station, run the station's policy, undock.
+"""do_task: do a TASK (drive to its station, dock, run its policy, undock), or go to a zone, dock at its station and run the station's policy.
 
-    ros2 run ob15_mission do_task ZONE [--station S] [--policy P] [--task "text"] [--duration SECONDS]
+    ros2 run ob15_mission do_task TASK_OR_ZONE [--station S] [--policy P] [--task "text"] [--duration SECONDS]
                                   [--return-to WAYPOINT|start] [--no-relocalize] [--no-align] [--no-undock] [--dry-run] [--json]
     ros2 run ob15_mission do_task --list [--json]
+
+A task (~/ob15_missions/tasks.yaml, see tasks.py) names its station, policy, text and duration; a plain name is looked up as a task first, then as a
+zone. `--task-name NAME` forces a task (`--task "text"` is still the policy's task text).
 
 The plan is built from stations.yaml / the zones file / policies.yaml (see tasks.py). Anything wrong with the files is refused here,
 before ROS starts, with every reason listed. What needs the live robot (e-stop, arms stowed, Nav2, map->base_link, fresh sensors, the
@@ -20,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ob15_mission.tasks import ZONES_FILE, plan_task, registry
+from ob15_mission.tasks import TASKS_FILE, ZONES_FILE, load_task_defs, plan_task, registry, resolve_target
 from ob15_mission.station import DEFAULT_FILE as STATIONS_FILE
 
 
@@ -34,7 +37,9 @@ def _share_policies() -> str:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="do_task", description=__doc__.split("\n\n")[0])
-    ap.add_argument("zone", nargs="?")
+    ap.add_argument("zone", nargs="?", help="a task name (looked up first) or a zone name")
+    ap.add_argument("--task-name", help="run this task (its station, policy, text, duration); same as giving the task name alone")
+    ap.add_argument("--tasks-file", default=TASKS_FILE)
     ap.add_argument("--station")
     ap.add_argument("--policy", help="policy profile (default: the station's)")
     ap.add_argument("--task", help="task text for the policy (default: the station's / the profile's)")
@@ -53,7 +58,7 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     if a.list:
-        reg = registry(a.stations_file, a.zones_file, a.policies_file)
+        reg = registry(a.stations_file, a.zones_file, a.policies_file, tasks_file=a.tasks_file)
         if a.json:
             print(json.dumps(reg, indent=2))
         else:
@@ -61,17 +66,24 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"{z['name']:<18} {z['type'] or '-':<16} stations: {', '.join(z['stations']) or '(none)'}")
             for n, s in reg["stations"].items():
                 print(f"  station {n:<20} zone {s['zone'] or '-':<14} policy {s['policy'] or '-':<24} taught {s['taught']} predock {s['predock']}")
+            for t in reg["tasks"]:
+                print(f"  task    {t['name']:<20} station {t['station']:<20} policy {t['policy']:<24} " + ("runnable" if t["runnable"] else f"NOT runnable: {t['reason']}"))
+            for e in reg["task_errors"]:
+                print("  task file:", e)
             print("policies:", ", ".join(reg["policies"]))
         return
-    if not a.zone:
-        ap.error("ZONE is required (or --list)")
-    plan = plan_task(a.zone, station=a.station, policy=a.policy, task_text=a.task, duration_s=a.duration, return_to=a.return_to,
+    if not a.zone and not a.task_name:
+        ap.error("a task or zone name is required (or --list)")
+    task_name, zone = a.task_name, a.zone or ""
+    if zone and not task_name and resolve_target(zone, load_task_defs(a.tasks_file)[0])[0] == "task":
+        task_name, zone = zone, ""
+    plan = plan_task(zone, task_name=task_name, tasks_file=a.tasks_file, station=a.station, policy=a.policy, task_text=a.task, duration_s=a.duration, return_to=a.return_to,
                      relocalize=not a.no_relocalize, align=not a.no_align, undock=not a.no_undock, stations_file=a.stations_file,
                      zones_file=a.zones_file, policies_file=a.policies_file)
     if a.json:
         print(json.dumps(plan.to_dict(), indent=2))
     else:
-        print(f"zone {plan.zone}  station {plan.station or '-'}  policy {plan.policy or '-'}  duration {plan.duration_s:g}s")
+        print(f"{'task ' + plan.task_name + '  ' if plan.task_name else ''}zone {plan.zone}  station {plan.station or '-'}  policy {plan.policy or '-'}  duration {plan.duration_s:g}s")
         for n in plan.notes:
             print("  note:", n)
         for t in plan.graph.get("subtasks", []):

@@ -437,3 +437,117 @@ def test_from_here_refuses_a_target_signature_taught_somewhere_else():
     f = Fake(None)                                                          # signature cannot localise from here: written, with a note
     d = {}
     assert MissionNode._station_from_here(f, None, d, {}, loc=object(), scfg=object()) == "written" and "not cross-checked" in d["signature_reading_note"]
+
+
+# ── task-first: a task names its station, policy, text, duration ─────────────────────────────────────────
+from ob15_mission.tasks import load_task_defs, resolve_target   # noqa: E402
+
+
+@pytest.fixture
+def tfiles(files, tmp_path):
+    tf = tmp_path / "tasks.yaml"
+    tf.write_text(yaml.safe_dump({"tasks": [
+        {"name": "pass", "station": "tbl", "policy": "blockpass", "task": "pass it", "duration_s": 20},
+        {"name": "pass_long", "station": "tbl", "policy": "blockpass", "return_to": "start"},          # shares the station, text + duration from the profile
+        {"name": "tidy_desk", "station": "desk", "policy": "tidy"},
+        {"name": "ghost_station", "station": "nowhere", "policy": "tidy"},
+        {"name": "ghost_policy", "station": "tbl", "policy": "nope"},
+        {"name": "bad name", "station": "tbl", "policy": "tidy"},
+        {"name": "no_policy", "station": "tbl"},
+    ]}))
+    return {**files, "tasks_file": tf}
+
+
+def test_task_file_is_validated_entry_by_entry(tfiles):
+    tasks, bad = load_task_defs(tfiles["tasks_file"])
+    assert set(tasks) == {"pass", "pass_long", "tidy_desk", "ghost_station", "ghost_policy"}
+    assert any("bad name" in b for b in bad) and any("no_policy" in b and "policy" in b for b in bad)
+    assert load_task_defs(None) == ({}, [])
+
+
+def test_packaged_default_has_the_seed_task_when_the_operator_file_is_missing(tmp_path):
+    tasks, bad = load_task_defs(tmp_path / "missing.yaml")
+    assert bad == [] and tasks["blockpass"]["station"] == "blockpass_table" and tasks["blockpass"]["policy"] == "blockpass_jepa_smooth"
+    assert tasks["blockpass"]["duration_s"] == 60.0 and tasks["blockpass"]["task"]
+
+
+def test_a_task_plans_the_same_graph_as_its_zone(tfiles):
+    byzone = plan_task("workroom", **{k: v for k, v in tfiles.items() if k != "tasks_file"})
+    bytask = plan_task(task_name="pass_long", **tfiles)
+    assert bytask.ok and bytask.task_name == "pass_long" and bytask.zone == "workroom" and bytask.station == "tbl"
+    ids = lambda p: [(t["id"], t["backend"]) for t in p.graph["subtasks"]]   # noqa: E731
+    assert ids(bytask)[:8] == ids(byzone)[:8] and ids(bytask)[-1] == ("go-back", "nav2")     # only the return leg is new
+    assert bytask.graph["name"].startswith("do_task_pass_long_") and bytask.to_dict()["task_name"] == "pass_long"
+
+
+def test_a_task_brings_its_policy_text_and_duration_and_a_call_may_override(tfiles):
+    p = plan_task(task_name="pass", **tfiles)
+    pol = [t for t in p.graph["subtasks"] if t["backend"] == "policy"][0]["params"]
+    assert pol == {"profile": "blockpass", "duration_s": 20.0, "task": "pass it"}
+    p = plan_task(task_name="pass", duration_s=5, task_text="x", **tfiles)
+    assert [t for t in p.graph["subtasks"] if t["backend"] == "policy"][0]["params"] == {"profile": "blockpass", "duration_s": 5.0, "task": "x"}
+    p = plan_task(task_name="tidy_desk", **tfiles)                      # nothing in the task: the station's own defaults (then the profile's)
+    assert p.task_text == "tidy the desk" and p.duration_s == 45
+    p = plan_task(task_name="pass_long", **tfiles)                      # a station without any: the profile's
+    assert p.task_text == "pass the block" and p.duration_s == 60
+
+
+def test_two_tasks_can_share_one_station(tfiles):
+    a, b = plan_task(task_name="pass", **tfiles), plan_task(task_name="pass_long", **tfiles)
+    assert a.ok and b.ok and a.station == b.station == "tbl" and a.duration_s != b.duration_s
+
+
+@pytest.mark.parametrize("args,text", [
+    (dict(task_name="nope"), "unknown task 'nope'"),
+    (dict(task_name="ghost_station"), "station 'nowhere' does not exist"),
+    (dict(task_name="ghost_policy"), "nope"),
+    (dict(task_name="pass", station="desk"), "runs at station 'tbl'"),
+    (dict(task_name="pass", zone="office"), "not zone 'office'"),
+    (dict(task_name="pass", current_map="other@123"), "recorded on map wr@abc, but other@123 is loaded"),
+    (dict(task_name="no_policy"), "`policy` is required"),
+])
+def test_task_refusals_say_why(tfiles, args, text):
+    zone = args.pop("zone", "")
+    p = plan_task(zone, **args, **tfiles)
+    assert not p.ok and text in "; ".join(p.reasons) and not p.graph
+
+
+def test_the_current_map_decides_whether_the_task_may_run(tfiles):
+    assert plan_task(task_name="pass", current_map="wr@abc", **tfiles).ok
+    assert plan_task(task_name="pass", current_map="renamed@abc", **tfiles).ok         # same map content under another name (same hash)
+    untagged = plan_task(task_name="tidy_desk", current_map="wr@abc", **tfiles)         # the desk predock has no map id: allowed, with a note
+    assert untagged.ok and any("no map id" in n for n in untagged.notes)
+    assert plan_task("workroom", current_map="x@1", **{k: v for k, v in tfiles.items() if k != "tasks_file"}).reasons    # zone runs get the same check
+
+
+def test_task_name_wins_over_a_zone_of_the_same_name():
+    assert resolve_target("pass", {"pass": {}}) == ("task", "pass") and resolve_target("office", {"pass": {}}) == ("zone", "office")
+
+
+def test_registry_lists_tasks_with_runnable_and_why(tfiles):
+    r = registry(tfiles["stations_file"], tfiles["zones_file"], None, current_map="wr@abc", tasks_file=tfiles["tasks_file"])
+    rows = {t["name"]: t for t in r["tasks"]}
+    assert rows["pass"]["runnable"] and rows["pass"]["reason"] == "" and rows["pass"]["station"] == "tbl" and rows["pass"]["zone"] == "workroom"
+    assert rows["pass"]["policy"] == "blockpass" and rows["pass"]["duration_s"] == 20.0 and rows["pass"]["predock_map"] == "ok"
+    assert not rows["ghost_station"]["runnable"] and "does not exist" in rows["ghost_station"]["reason"]
+    assert r["task_errors"] and r["current_map"] == "wr@abc"
+    other = registry(tfiles["stations_file"], tfiles["zones_file"], None, current_map="x@1", tasks_file=tfiles["tasks_file"])
+    assert {t["name"]: t for t in other["tasks"]}["pass"]["runnable"] is False and "x@1" in {t["name"]: t for t in other["tasks"]}["pass"]["reason"]
+
+
+def test_cli_runs_a_task_by_plain_name_or_flag(tfiles, tmp_path, capsys):
+    pol = tmp_path / "policies.yaml"
+    pol.write_text(yaml.safe_dump(PROFILES))
+    base = ["--stations-file", str(tfiles["stations_file"]), "--zones-file", str(tfiles["zones_file"]), "--policies-file", str(pol),
+            "--tasks-file", str(tfiles["tasks_file"])]
+    for argv in (["pass", "--dry-run", "--json"], ["--task-name", "pass", "--dry-run", "--json"]):
+        do_task.main([*argv, *base])
+        out = json.loads(capsys.readouterr().out)
+        assert out["ok"] and out["task_name"] == "pass" and out["station"] == "tbl" and out["duration_s"] == 20
+    do_task.main(["workroom", "--dry-run", "--json", *base])                    # not a task name: a zone, as before
+    assert json.loads(capsys.readouterr().out)["task_name"] == ""
+    with pytest.raises(SystemExit) as e:
+        do_task.main(["--task-name", "nope", "--dry-run", *base])
+    assert e.value.code == 2 and "unknown task" in capsys.readouterr().out
+    do_task.main(["--list", *base])
+    assert "task    pass" in capsys.readouterr().out
