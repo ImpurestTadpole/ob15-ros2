@@ -1,0 +1,68 @@
+"""What a Foxglove client may see and do on the OB15 (pure Python, no ROS: the launch file and the tests both use it).
+
+Two profiles:
+  view      (default) read-only: a fixed list of topics, no publishing, no services, no parameters.
+  interact  adds a SHORT allowlist of things a person at a laptop may trigger: set the initial pose, send a Nav2 goal,
+            stop the mission, relocalize, assert the software e-stop. Never velocity commands, never clearing the e-stop,
+            never changing parameters or the arms.
+
+foxglove_bridge matches these as full-string regular expressions. The bridge has NO authentication: run it on a trusted LAN only.
+"""
+
+from __future__ import annotations
+
+import re
+
+BRIDGE_PORT = 8766          # 8765 is the XLeRobot inference panel on the Jetson
+WEB_UI_PORT = 8080
+
+# ── what a client can SEE (view and interact) ─────────────────────────────────────────────
+VIEW_TOPICS = [
+    r"^/tf$", r"^/tf_static$", r"^/robot_description$", r"^/joint_states$", r"^/odom$", r"^/amcl_pose$",
+    r"^/map$", r"^/map_updates$", r"^/scan$", r"^/plan$", r"^/local_plan$",
+    r"^/(local|global)_costmap/costmap$",
+    r"^/e_stop$", r"^/self_collision$", r"^/diagnostics$",
+    r"^/ob15/mission/events$", r"^/ob15/station/detected_pose$",
+    r"^/camera/camera/color/image_raw(/compressed)?$",
+    r"^/camera/camera/depth/color/points_self_filtered$",      # heavy (the dock's cloud): subscribe only when needed
+]
+
+# ── what a client can DO in the interact profile ─────────────────────────────────────────
+CLIENT_TOPICS_INTERACT = [
+    r"^/initialpose$",          # 3D panel "Set pose estimate" -> AMCL
+    r"^/goal_pose$",            # 3D panel "Publish pose"      -> Nav2 (its own safety chain: velocity smoother, cmd_vel_limiter, safety_monitor)
+    r"^/ob15/mission/stop$",    # Empty: stops the running mission
+]
+SERVICES_INTERACT = [
+    r"^/ob15/relocalize$",                  # Trigger: scan match on the saved map (publishes /initialpose only when unambiguous)
+    r"^/safety_monitor/trigger_estop$",     # Trigger: ASSERT the software e-stop (clearing it stays on the web panel / hardware)
+]
+
+# patterns that must never be reachable from a client; the tests enforce it
+FORBIDDEN_CLIENT_TOPICS = ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_nav", "/e_stop", "/joint_trajectory", "/gantry", "/arm", "/head")
+FORBIDDEN_SERVICES = ("set_estop", "reset_estop", "set_parameters", "/lerobot", "/controller_manager")
+
+CAPABILITIES_VIEW = ["connectionGraph", "assets"]
+CAPABILITIES_INTERACT = ["connectionGraph", "assets", "clientPublish", "services"]
+
+
+def bridge_params(interact: bool = False, port: int = BRIDGE_PORT, address: str = "0.0.0.0") -> dict:
+    """The foxglove_bridge node parameters for a profile."""
+    p: dict = {
+        "port": int(port),
+        "address": address,
+        "topic_whitelist": list(VIEW_TOPICS),
+        "param_whitelist": ["^$"],                  # parameters are not exposed (the 'parameters' capability is off anyway)
+        "capabilities": list(CAPABILITIES_INTERACT if interact else CAPABILITIES_VIEW),
+        "client_topic_whitelist": list(CLIENT_TOPICS_INTERACT) if interact else ["^$"],
+        "service_whitelist": list(SERVICES_INTERACT) if interact else ["^$"],
+        "send_buffer_limit": 20_000_000,            # bytes per client: a slow laptop drops frames instead of growing the Jetson's memory
+        "use_compression": False,
+        "min_qos_depth": 1,
+        "max_qos_depth": 10,
+    }
+    return p
+
+
+def matches(patterns: list[str], name: str) -> bool:
+    return any(re.fullmatch(p, name) for p in patterns)

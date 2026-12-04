@@ -33,6 +33,8 @@ The Jetson's working copies of these drivers may also hold build output (`build/
 
 ## System dependencies (not in this repository)
 
+- `ros-humble-foxglove-bridge` (apt) for `ob15_foxglove`: `sudo apt install ros-humble-foxglove-bridge`.
+
 - Ubuntu 22.04 (JetPack) and ROS 2 Humble, Python 3.10. The tests run with the system Python plus `source /opt/ros/humble/setup.bash`.
 - ROS packages from apt: Nav2, `slam_toolbox`, `robot_localization`, `ros2_control` / `ros2_controllers`, `xacro`, `rviz2`,
   `ros-humble-spatio-temporal-voxel-layer` (STVL, the 3D local costmap; the runbook says Nav2's VoxelLayer is the fallback),

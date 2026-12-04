@@ -279,6 +279,15 @@ the travel cap has left, fails with `signature_offset_stale` and says to re-teac
 starts inside `far_m` never hands over. `teach_station` stores when the predock was taught (`predock_taught`) and warns when the target is re-taught
 over an existing predock; the dock logs `data.predock_stale` when the predock is older than the target.
 
+### The map seed must not decide the dock
+
+The first station fix starts from the map pose when it is trusted (tight seed gate, no wide search), else unseeded with the wide search and the
+0.5 m / 30 deg acquisition gate (`make_fix_job`; before, a job-index bug made every first fix use the seed gate). When `acq_n` seeded fixes in a
+row are refused ONLY for "outside the gate" and agree with each other, the seed is wrong (the saved map may hardly contain the table): the seed is
+dropped, once per attempt, a fresh acquisition window starts and the first fixes are retaken unseeded and wide, with every reliability rule (inliers,
+rms, coverage, information, start range) unchanged. `data.seed_fallback` has the seed, what the gated fixes agreed on, the unseeded consensus and the
+differences; `data.seed_source` has the map pose, AMCL sigma, the predock it was taken against and the last relocalize score/margin with its age.
+
 ### Zones drawn in the panel, and "set predock from here"
 
 * `tasks.load_zones` reads the zones file (read only) plus `~/ob15_missions/zones.yaml`, the panel's overlay (same format, each zone tagged with the
