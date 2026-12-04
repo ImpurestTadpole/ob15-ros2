@@ -40,6 +40,26 @@ Never reachable from a client, in either profile: velocity commands (`/cmd_vel*`
 **The bridge has no authentication.** Anyone on the same network who can reach the port sees the robot's sensors, and in `interact` mode can send the commands above. Use it on a
 network you trust, start `interact:=true` only while someone is watching the robot, and stop the bridge afterwards.
 
+## The simple operator interface: one command, one status, one stop (all profiles; the services from interact up)
+
+Added so a panel needs no JSON typing and no knowledge of the older nodes (which all still exist, unchanged, as the layer underneath: this is a facade, to be switched over in layouts first and the old topics removed later).
+Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api` (started by the launch file in every profile).
+
+| What | Interface |
+|---|---|
+| **Do something** | service `/ob15/do_task` (`ob15_interfaces/srv/DoTask`): `zone`, `dry_run`, `skip_policy` -> `accepted`, `message`, `steps[]` |
+| **See what is happening** | topic `/ob15/status` (`ob15_interfaces/msg/Status`, 2 Hz and latched): `mode` (idle / going_to_zone / navigating / task / stopping), `phase`, `zone`, `last_error`, `detail`, `estop`, `estop_known`, `remaining_m` |
+| **Stop** | service `/ob15/stop` (`std_srvs/Trigger`) |
+| **Choose a zone** | topic `/ob15/zones` (`ob15_interfaces/msg/Zones`, latched): `zones` (measured, can be driven to) and `tasks` (zones with a taught station + policy) |
+
+- `skip_policy: true` is "go to zone" (go_to_zone_node, Nav2 to the zone's pose); `false` is the full task (preflight, drive to the predock, dock, policy, undock) through the task launcher. A full task needs the bridge launched with `tasks:=true`, otherwise the service says so and refuses.
+  `dry_run: true` checks and returns the plan without moving anything.
+- Refused while something is already running (`busy`), while the e-stop is latched or unknown (a dry run is still allowed), and for an unknown or unmeasured zone, with the reason in `message`. The last refusal or failure stays in `last_error` until the next accepted request.
+- `/ob15/stop` is idempotent and always safe: it publishes `/ob15/mission/stop` (dock, policy, undock), cancels go_to_zone, the click-to-navigate goal and every Nav2 goal (action cancel-all), then publishes zero velocity on `/cmd_vel_raw` for 0.5 s. The reply lists which parts answered.
+- Why a service and not an action: Foxglove (and `foxglove_bridge`) can call services and publish topics but cannot send ROS actions, so progress is on `/ob15/status` and the request returns when accepted or refused.
+- Try it from the Jetson: `ros2 service call /ob15/do_task ob15_interfaces/srv/DoTask "{zone: workroom, dry_run: true, skip_policy: false}"`, `ros2 topic echo /ob15/status`, `ros2 service call /ob15/stop std_srvs/srv/Trigger`.
+- The software stop over a WebSocket can be delayed: keep the hardware e-stop within reach.
+
 ## Click to navigate (interact and drive)
 
 In the 3D panel pick the **Publish pose** tool (toolbar, top right of the panel), click the goal on the map and drag to set the heading. The pose goes to `/ob15/nav_goal`; `nav_relay` checks it and sends it to Nav2's
@@ -112,6 +132,7 @@ With the robot standing at the predock pose, call `measure_only` from the missio
 ## Files
 
 - `ob15_foxglove/profiles.py`: the allowlists and `bridge_params()` (pure Python, tested).
+- `ob15_foxglove/ob15_api.py`, `api_logic.py`: the simple operator interface (see above); `../ob15_interfaces`: its typed messages.
 - `ob15_foxglove/task_launcher.py`, `task_logic.py`: the task launcher (`tasks:=true`) and its request parsing.
 - `ob15_foxglove/nav_relay.py`, `nav_logic.py`: click-to-navigate (the goal checks are pure and tested).
 - `ob15_foxglove/waypoint_saver.py`, `waypoint_logic.py`: the waypoint save node (started with interact / drive) and its request parsing.

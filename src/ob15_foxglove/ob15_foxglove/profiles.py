@@ -25,6 +25,7 @@ VIEW_TOPICS = [
     r"^/(local|global)_costmap/costmap$",
     r"^/e_stop$", r"^/self_collision$", r"^/diagnostics$",
     r"^/ob15/mission/events$", r"^/ob15/station/detected_pose$",
+    r"^/ob15/status$", r"^/ob15/zones$",                                                   # the simple operator interface: one status, the zone names (typed, ob15_interfaces)
     r"^/ob15/task/status$", r"^/ob15/task/list$",                                         # task launcher state and the tasks that can run (read-only)
     r"^/ob15/nav_goal/status$",                                                           # click-to-navigate state (refused / navigating / succeeded ...)
     r"^/go_to_zone/status$", r"^/go_to_zone/zones$", r"^/ob15/waypoint/saved$",          # GO TO ZONE state, the zone names, the last waypoint save result
@@ -46,6 +47,8 @@ SERVICES_INTERACT = [
     r"^/safety_monitor/trigger_estop$",     # Trigger: ASSERT the software e-stop (clearing it stays on the web panel / hardware)
     r"^/go_to_zone/cancel$",                # Trigger: cancel the GO TO ZONE goal
     r"^/ob15/nav_goal/cancel$",             # Trigger: cancel the click-to-navigate goal
+    r"^/ob15/do_task$",                     # ob15_interfaces/DoTask: go to a zone (skip_policy) or run its task; a policy only with tasks:=true (checked in ob15_api)
+    r"^/ob15/stop$",                        # Trigger: cancel Nav2, the dock and the policy and zero the base
 ]
 
 # patterns that must never be reachable from a client; the tests enforce it

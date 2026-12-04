@@ -361,3 +361,63 @@ def test_task_request_parsing():
                 '{"zone": "z", "duration": "40"}', '{"zone": "z", "duration": NaN}', '{"zone": "z", "task": "a\\u0000b"}', '{"zone": "z", "task": "' + "x" * 201 + '"}',
                 '{"zone": "z", "extra_args": ["--x"]}', '{"zone": "z", "command": "rm"}'):
         assert parse_request(bad)[1], bad
+
+
+# ── the simple operator interface (/ob15/do_task, /ob15/status, /ob15/stop) ───────────────────────────────
+from ob15_foxglove.profiles import FORBIDDEN_SERVICES   # noqa: E402
+from ob15_foxglove.api_logic import check_zone, merge_status, mission_phase, zone_lists   # noqa: E402
+
+
+def test_api_topics_and_services_are_where_they_should_be():
+    assert matches(VIEW_TOPICS, "/ob15/status") and matches(VIEW_TOPICS, "/ob15/zones") and not matches(VIEW_TOPICS, "/ob15/status2")
+    assert not matches(bridge_params()["service_whitelist"], "/ob15/do_task") and not matches(bridge_params()["service_whitelist"], "/ob15/stop")
+    for prm in (bridge_params(interact=True), bridge_params(drive=True), bridge_params(tasks=True)):
+        for svc in ("/ob15/do_task", "/ob15/stop"):
+            assert matches(prm["service_whitelist"], svc)
+        assert not matches(prm["service_whitelist"], "/ob15/do_task2") and not matches(prm["client_topic_whitelist"], "/ob15/status")
+    for bad in FORBIDDEN_SERVICES:
+        assert not any(matches(bridge_params(tasks=True)["service_whitelist"], b) for b in (bad,))
+
+
+def test_zone_names_are_validated():
+    assert check_zone("workroom") == "" and check_zone("kitchen_counter") == ""
+    for bad in ("", "a b", "../x", "x" * 61, "a;b", "-a"):
+        assert check_zone(bad), bad
+
+
+def test_status_idle_and_estop_flags():
+    s = merge_status(None, None, None, None, None)
+    assert s["mode"] == "idle" and s["estop_known"] is False and s["last_error"] == "" and math.isnan(s["remaining_m"])
+    s = merge_status(True, None, None, None, None)
+    assert s["estop"] is True and s["estop_known"] is True
+
+
+def test_status_follows_the_running_task_then_go_to_zone_then_click_navigation():
+    ev = {"status": "running", "subtask": "dock", "backend": "station"}
+    s = merge_status(False, {"state": "navigating", "zone": "kitchen", "distance_remaining": 2.0},
+                     {"state": "navigating", "remaining_m": 1.0}, {"state": "running", "zone": "workroom", "task": "pass the block"}, ev)
+    assert (s["mode"], s["phase"], s["zone"], s["detail"]) == ("task", "dock", "workroom", "pass the block")
+    s = merge_status(False, {"state": "navigating", "zone": "kitchen", "distance_remaining": 2.0, "message": "driving to kitchen"}, {"state": "navigating"}, None, None)
+    assert (s["mode"], s["phase"], s["zone"]) == ("going_to_zone", "driving", "kitchen") and s["remaining_m"] == 2.0
+    s = merge_status(False, None, {"state": "navigating", "remaining_m": 1.5}, None, None)
+    assert s["mode"] == "navigating" and s["remaining_m"] == 1.5
+    assert merge_status(False, None, None, None, None, stopping=True)["mode"] == "stopping"
+
+
+def test_status_reports_the_failure_reason_and_keeps_the_last_error():
+    s = merge_status(False, None, None, {"state": "refused", "reason": "e-stop is latched", "zone": "workroom"}, None)
+    assert s["mode"] == "idle" and "e-stop is latched" in s["last_error"] and s["zone"] == "workroom"
+    s = merge_status(False, {"state": "rejected", "zone": "x", "message": "unknown zone 'x'"}, None, None, None)
+    assert "unknown zone" in s["last_error"]
+    assert merge_status(False, None, None, None, None, last_error="old problem")["last_error"] == "old problem"
+    ev = {"status": "failed", "subtask": "dock", "reason": "wheel_slip", "message": "wheel slip or blocked"}
+    s = merge_status(False, None, None, {"state": "running", "zone": "w"}, ev)
+    assert "wheel_slip" in s["last_error"] and mission_phase(ev) == ("dock", "dock: wheel_slip wheel slip or blocked")
+
+
+def test_zone_lists_offer_measured_zones_and_runnable_tasks():
+    zones = [{"name": "kitchen", "unmeasured": False}, {"name": "bath", "unmeasured": True}, {"name": "workroom"}]
+    reg = {"zones": [{"name": "workroom", "stations": ["tbl"]}, {"name": "kitchen", "stations": ["raw"]}],
+           "stations": {"tbl": {"taught": True, "predock": True, "policy": "blockpass"}, "raw": {"taught": False, "predock": True, "policy": "x"}}}
+    assert zone_lists(zones, reg) == (["kitchen", "workroom"], ["workroom"])
+    assert zone_lists(None, None) == ([], [])
