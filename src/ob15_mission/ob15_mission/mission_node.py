@@ -122,6 +122,14 @@ class _FixWorker:
                 self._res, self._busy = res, False
 
 
+def dataclasses_replace_yaw(pose, yaw):
+    """The goal as taught (before a travel-direction heading was substituted)."""
+    if yaw is None:
+        return pose
+    import dataclasses
+    return dataclasses.replace(pose, yaw=yaw)
+
+
 class MissionNode(Node):
     def __init__(self) -> None:
         super().__init__("ob15_mission_runner")
@@ -380,6 +388,7 @@ class MissionNode(Node):
     def run_nav(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         try:
             prm0 = task.get("params") or {}
+            orig_yaw = None
             if prm0.get("mission_start"):
                 if self._start_pose is None:
                     return Outcome(False, "rejected", "mission_start: no map pose was available when the mission began")
@@ -391,6 +400,7 @@ class MissionNode(Node):
             pose = resolve_nav_goal(task.get("params") or {}, wps, cur, bool(self.cfg.get("require_map_id")), check_map=named)
             if prm0.get("yaw_mode") == "travel":
                 here = self.robot_pose("map")
+                orig_yaw = pose.yaw
                 if here is not None:
                     import dataclasses
                     from ob15_mission.waypoints import travel_yaw
@@ -408,6 +418,17 @@ class MissionNode(Node):
             ok, why = self.arms_stowed()
             if not ok:
                 return Outcome(False, "arms_not_stowed", f"refusing to drive: {why}")
+        if prm0.get("skip_if_within_m") is not None:
+            # already at the goal with a trustworthy pose: no Nav2 leg (its final turn is what oscillated)
+            from ob15_mission.tasks import amcl_is_poor
+            from ob15_mission.waypoints import already_there
+            here = self.robot_pose("map")
+            poor, why_poor = amcl_is_poor(self._amcl_cov)
+            if here is not None and not poor:
+                want = dataclasses_replace_yaw(pose, orig_yaw)
+                near, how = already_there(here, want, float(prm0["skip_if_within_m"]), float(prm0.get("skip_if_within_deg", 15.0)))
+                if near:
+                    return Outcome(True, "already_there", f"skipped the Nav2 leg: {how}; {why_poor}", {"skipped": True})
         if not self.nav.wait_for_server(timeout_sec=10.0):
             return Outcome(False, "rejected", "navigate_to_pose action server not available (Nav2 not active?)")
         timeout = float((task.get("params") or {}).get("timeout_s", self.cfg["nav_timeout_s"]))
@@ -947,6 +968,28 @@ class MissionNode(Node):
         return pb
 
     def run_station(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """The dock, tried up to 1 + params.retries times (default 0): after a failure whose retreat confirmed (see station.should_retry)
+        the robot is back near the predock pose and the whole dock starts again with fresh fixes. Never after an e-stop reason."""
+        from ob15_mission.station import should_retry
+        retries = int((task.get("params") or {}).get("retries", 0))
+        attempt, history = 0, []
+        while True:
+            attempt += 1
+            out = self._run_station_once(task, progress)
+            if out.ok:
+                break
+            again, why = should_retry(out.reason, out.data, attempt, retries, self.cfg["station_estop_reasons"])
+            history.append({"attempt": attempt, "reason": out.reason, "message": out.message})
+            if not again:
+                break
+            self.get_logger().warning(f"station dock attempt {attempt} failed ({out.reason}: {out.message}); retrying once from the predock pose")
+            self.zero_base(0.5)
+            time.sleep(1.0)
+        if history:
+            out.data["attempts"] = history                 # the failed attempts that came before the final outcome
+        return out
+
+    def _run_station_once(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         """Tagless dock at a taught station: from its predock pose, localise by matching the table's own shape
         (legs, edge, tabletop height) to the signature taught at the policy's pose, then drive straight in (see
         station.py for the rules). params: station (name in stations.yaml), measure_only (localise, never move),

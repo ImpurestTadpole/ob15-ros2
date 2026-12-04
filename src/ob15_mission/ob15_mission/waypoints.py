@@ -111,6 +111,13 @@ def travel_yaw(start_xy: tuple[float, float], goal: NavPose, max_dev_deg: float 
     return bearing if abs(math.degrees(d)) <= max_dev_deg else goal.yaw
 
 
+def already_there(here: tuple[float, float, float], goal: NavPose, xy_m: float, yaw_deg: float) -> tuple[bool, str]:
+    """Is the robot (map pose x, y, yaw) within xy_m and yaw_deg of the goal's own pose? (-> skip the Nav2 leg)"""
+    d = math.hypot(here[0] - goal.x, here[1] - goal.y)
+    dy = abs(math.degrees(math.atan2(math.sin(here[2] - goal.yaw), math.cos(here[2] - goal.yaw))))
+    return (d <= xy_m and dy <= yaw_deg), f"{d:.2f} m / {dy:.0f} deg from {goal.name}"
+
+
 def resolve_nav_goal(params: Mapping[str, Any], poses: Mapping[str, NavPose], current_map: str | None = None,
                      require_map_id: bool = False, check_map: bool = False) -> NavPose:
     """Named waypoint, or an explicit pose (x, y, optional yaw in rad or yaw_deg).

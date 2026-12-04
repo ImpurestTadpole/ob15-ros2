@@ -232,8 +232,9 @@ def plan_task(zone: str, *, station: str | None = None, policy: str | None = Non
     add("preflight", "preflight", station=chosen, predock_map_id=str((st.predock or {}).get("map_id") or ""))
     if relocalize:
         add("relocalize", "relocalize", only_if_poor=True)
-    add("go-predock", "nav2", x=round(pose[0], 3), y=round(pose[1], 3), yaw_deg=round(pose[2], 1), label=f"{chosen}_predock", yaw_mode="travel")
-    add("dock", "station", station=chosen, undock_on_fail=True)
+    add("go-predock", "nav2", x=round(pose[0], 3), y=round(pose[1], 3), yaw_deg=round(pose[2], 1), label=f"{chosen}_predock", yaw_mode="travel",
+        skip_if_within_m=0.30, skip_if_within_deg=15.0)
+    add("dock", "station", station=chosen, undock_on_fail=True, retries=1)
     pp: dict[str, Any] = {"profile": plan.policy, "duration_s": plan.duration_s}
     if plan.task_text:
         pp["task"] = plan.task_text

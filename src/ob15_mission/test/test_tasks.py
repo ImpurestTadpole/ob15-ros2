@@ -42,7 +42,7 @@ def test_zone_to_station_to_policy_and_graph_order(files):
     nav = p.graph["subtasks"][2]["params"]
     assert (nav["x"], nav["y"], nav["yaw_deg"]) == (0.5, 0.35, -95.7) and nav["yaw_mode"] == "travel"
     assert p.graph["subtasks"][0]["params"]["predock_map_id"] == "wr@abc"
-    assert p.graph["subtasks"][3]["params"] == {"station": "tbl", "undock_on_fail": True}
+    assert p.graph["subtasks"][3]["params"] == {"station": "tbl", "undock_on_fail": True, "retries": 1}
 
 
 def test_station_defaults_and_per_task_overrides(files):
@@ -186,3 +186,73 @@ def test_travel_yaw_avoids_the_final_turn_only_when_the_station_can_fix_it():
     assert travel_yaw((3.0, 1.0), goal) == goal.yaw                       # bearing 180 deg is far from -90: keep the wanted heading
     assert travel_yaw((0.0, 1.3), goal) == goal.yaw                       # already within 0.6 m: no tinkering
     assert travel_yaw((1.5, 2.0), goal, max_dev_deg=10.0) == goal.yaw    # deviation 56 deg > limit
+
+
+# ── skip the Nav2 leg when already at the predock; retry the dock once after a confirmed retreat ──
+def test_already_there():
+    import math
+    from ob15_mission.waypoints import NavPose, already_there
+    goal = NavPose("p", 1.0, 2.0, math.radians(-90))
+    assert already_there((1.1, 2.1, math.radians(-80)), goal, 0.3, 15)[0]
+    assert not already_there((1.4, 2.0, math.radians(-90)), goal, 0.3, 15)[0]          # too far
+    assert not already_there((1.0, 2.0, math.radians(-60)), goal, 0.3, 15)[0]          # 30 deg off
+    assert already_there((1.0, 2.0, math.radians(270 + 5)), goal, 0.3, 15)[0]          # wraps around +-180
+
+
+def test_do_task_graph_asks_for_the_skip_and_one_retry(files):
+    p = plan_task("workroom", **files)
+    nav = [t for t in p.graph["subtasks"] if t["backend"] == "nav2"][0]["params"]
+    dock = [t for t in p.graph["subtasks"] if t["backend"] == "station"][0]["params"]
+    assert nav["skip_if_within_m"] == 0.30 and nav["skip_if_within_deg"] == 15.0 and dock["retries"] == 1
+
+
+@pytest.mark.parametrize("reason, data, attempt, retries, ok", [
+    ("localization", {}, 1, 1, True),
+    ("lateral_error", {"retreat": {"ok": True}}, 1, 1, True),
+    ("localization", {}, 2, 1, False),                                      # only one retry
+    ("localization", {"retreat": {"ok": False, "reason": "lidar_stop"}}, 1, 1, False),   # the retreat did not confirm: not at the predock
+    ("lidar_stop", {}, 1, 1, False), ("camera_stop", {}, 1, 1, False),      # something is in the way
+    ("overshoot", {}, 1, 1, False), ("travel_cap", {}, 1, 1, False),        # e-stop reasons
+    ("localization", {"estop_latched": True}, 1, 1, False),
+    ("no_sensor", {}, 1, 1, False), ("localization", {}, 1, 0, False),
+])
+def test_dock_retry_rules(reason, data, attempt, retries, ok):
+    from ob15_mission.station import should_retry
+    assert should_retry(reason, data, attempt, retries, ("travel_cap", "overshoot"))[0] is ok
+
+
+def test_run_station_retries_once_then_reports_every_attempt():
+    pytest.importorskip("rclpy")
+    from ob15_mission.mission_node import MissionNode
+
+    class Fake:
+        cfg = {"station_estop_reasons": ["travel_cap", "overshoot"]}
+        calls = 0
+
+        def __init__(self, outcomes):
+            self.outcomes = outcomes
+
+        def get_logger(self):
+            import logging
+            lg = logging.getLogger("x")
+            lg.warning = lg.info
+            return lg
+
+        def zero_base(self, s):
+            pass
+
+        def _run_station_once(self, task, progress):
+            self.calls += 1
+            return self.outcomes.pop(0)
+
+    f = Fake([Outcome(False, "localization", "no fixes", {}), Outcome(True, "docked", "ok", {})])
+    out = MissionNode.run_station(f, {"params": {"retries": 1}}, lambda p: None)
+    assert out.ok and f.calls == 2 and out.data["attempts"][0]["reason"] == "localization"
+    f = Fake([Outcome(False, "localization", "a", {}), Outcome(False, "lateral_error", "b", {})])
+    out = MissionNode.run_station(f, {"params": {"retries": 1}}, lambda p: None)
+    assert not out.ok and f.calls == 2 and [a["reason"] for a in out.data["attempts"]] == ["localization", "lateral_error"]
+    f = Fake([Outcome(False, "overshoot", "past", {})])
+    assert not MissionNode.run_station(f, {"params": {"retries": 1}}, lambda p: None).ok and f.calls == 1     # e-stop reason: never retried
+    f = Fake([Outcome(False, "localization", "a", {})])
+    MissionNode.run_station(f, {"params": {}}, lambda p: None)
+    assert f.calls == 1                                                                                          # default: no retry

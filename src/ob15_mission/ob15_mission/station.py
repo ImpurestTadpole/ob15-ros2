@@ -586,6 +586,26 @@ class StationPlanner:
                       data=self._data({"rem_m": round(rem, 4)}))
 
 
+# reasons a failed dock may be tried once more from the predock pose: localisation / geometry problems the retreat has fixed.
+# Never: stop rules (lidar/camera: something is in the way), the e-stop reasons (the caller's list), no sensor / no signature.
+RETRYABLE = frozenset({"localization", "lateral_error", "final_error", "heading_not_fixed", "bad_start", "timeout"})
+
+
+def should_retry(reason: str, data: Mapping[str, Any], attempt: int, retries: int, estop_reasons=()) -> tuple[bool, str]:
+    """After attempt number `attempt` (1-based) failed with `reason`: try the dock again? Only if the retreat left the robot
+    where it started (it confirmed ok, or the robot had not moved), the reason is retryable and not an e-stop reason."""
+    if attempt > retries:
+        return False, "no retries left"
+    if reason in estop_reasons or data.get("estop_latched"):
+        return False, f"{reason} latches the e-stop"
+    if reason not in RETRYABLE:
+        return False, f"{reason} is not retried"
+    retreat = data.get("retreat")
+    if retreat is not None and not retreat.get("ok"):
+        return False, f"the retreat did not confirm ({retreat.get('reason')}): the robot is not back at the predock pose"
+    return True, ""
+
+
 # ── localiser + stop rules (pure, used by the node and the tests) ─────────────────
 class StationLocalizer:
     """Robot pose in the TARGET frame from live points. Far from the target (> far_m) the predock signature is used

@@ -229,3 +229,11 @@ Graph: `preflight -> relocalize -> go-predock (nav2) -> dock (station) -> policy
   3 mutually consistent fixes. Moving fixes keep the tight 0.25 m / 15 deg gate.
 * Lateral corrections (turn, short drive, turn back) now work from 0.40 m out (was 0.5), with legs up to 25 deg (was 15) and 0.15 m left after
   the leg (was 0.25); closer than that it still refuses rather than strafe.
+
+### do_task: skip the Nav2 leg, retry the dock
+
+* The predock nav2 step carries `skip_if_within_m: 0.3, skip_if_within_deg: 15`: if the robot is already that close to the taught predock pose
+  and AMCL's sigma is below the "poor" limits (0.25 m / 10 deg), the step succeeds without driving ("already_there").
+* The dock step carries `retries: 1`: after a failure whose retreat confirmed (or that never moved), the dock runs once more from where the
+  retreat left the robot, with fresh fixes. Never after a stop rule (lidar/camera: something is in the way), an e-stop reason (travel cap,
+  overshoot) or a retreat that did not confirm. The failed attempts are listed in the step's `attempts`.
