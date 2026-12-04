@@ -13,6 +13,8 @@ setup(
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/launch", glob("launch/*.launch.py")),
         ("share/" + package_name + "/static", glob(package_name + "/static/*")),
+        # mode_*.sh for this robot (OB15 nav_bringup / moveit_live / lerobot bridge); run directly, keep +x
+        ("share/" + package_name + "/scripts", glob("scripts/*.sh")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,

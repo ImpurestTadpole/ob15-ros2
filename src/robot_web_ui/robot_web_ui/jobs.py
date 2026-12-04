@@ -1,0 +1,286 @@
+"""Missions, stations, waypoints and the subprocesses behind them (no rclpy: unit-testable).
+
+Everything here goes through the existing tools: `ros2 run ob15_mission mission_runner` (which handles stowed arms,
+handoff to LeRobot, undock) and `ros2 run ob15_mission teach_station`. The panel never drives the base itself for these.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+MISSIONS_DIR = Path("~/ob15_missions").expanduser()
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+
+
+class JobProcess:
+    """One subprocess (mission runner or teach_station) with a bounded log, in its own process group."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.proc: subprocess.Popen | None = None
+        self.cmd: list[str] = []
+        self.started_at: float | None = None
+        self.log: deque[str] = deque(maxlen=1500)
+        self.lock = threading.Lock()
+
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, cmd: list[str], cwd: str | None = None) -> None:
+        with self.lock:
+            if self.running():
+                raise RuntimeError(f"{self.label} is already running")
+            self.log.clear()
+            self.cmd = cmd
+            self.proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                         bufsize=1, preexec_fn=os.setsid)
+            self.started_at = time.time()
+            threading.Thread(target=self._pump, args=(self.proc,), daemon=True).start()
+
+    def _pump(self, proc: subprocess.Popen) -> None:
+        for line in proc.stdout:
+            self.log.append(line.rstrip("\n"))
+        self.log.append(f"[web_ui] exited (code={proc.poll()})")
+
+    def stop(self, timeout_s: float = 8.0) -> None:
+        """SIGINT the group (the mission runner then hands the hardware back and stops the base), SIGKILL after timeout_s."""
+        with self.lock:
+            if not self.running():
+                return
+            pgid = os.getpgid(self.proc.pid)
+            try:
+                os.killpg(pgid, signal.SIGINT)
+                self.proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                self.log.append("[web_ui] SIGINT timed out, sending SIGKILL")
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            except ProcessLookupError:
+                pass
+
+    def status(self) -> dict:
+        run = self.running()
+        return {"label": self.label, "running": run, "cmd": " ".join(self.cmd), "started_at": self.started_at if run else None,
+                "exit_code": None if run or self.proc is None else self.proc.poll(), "log": list(self.log)[-60:]}
+
+
+# ── missions ──────────────────────────────────────────────────────────────────
+def list_missions(dirs: list[Path] | None = None) -> list[dict]:
+    """Mission graph files (*.json with an ob15/ohho taskgraph schema) in ~/ob15_missions and the package examples."""
+    out = []
+    for d in dirs or [MISSIONS_DIR]:
+        for f in sorted(Path(d).expanduser().glob("*.json")) if Path(d).expanduser().is_dir() else []:
+            if f.name.startswith("_web_"):
+                continue
+            try:
+                g = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(g, dict) or "taskgraph" not in str(g.get("schema", "")):
+                continue
+            out.append({"file": str(f), "name": str(g.get("name") or f.stem),
+                        "subtasks": [{"id": t.get("id"), "backend": t.get("backend")} for t in g.get("subtasks", [])]})
+    return out
+
+
+def mission_cmd(path: str) -> list[str]:
+    return ["ros2", "run", "ob15_mission", "mission_runner", "--ros-args", "-p", f"mission:={path}"]
+
+
+def write_temp_graph(graph: dict, name: str, directory: Path = MISSIONS_DIR) -> str:
+    directory.mkdir(parents=True, exist_ok=True)
+    p = directory / f"_web_{name}.json"
+    p.write_text(json.dumps(graph, indent=2))
+    return str(p)
+
+
+def build_station_graph(station: str, *, go_predock: str = "", measure_only: bool = False, policy_profile: str = "",
+                        duration_s: float | None = None, undock_on_fail: bool = True) -> dict:
+    """[nav2 predock waypoint] -> station -> [policy]. All steps are existing mission backends."""
+    if not NAME_RE.match(station):
+        raise ValueError(f"bad station name {station!r}")
+    tasks: list[dict[str, Any]] = []
+    prev: list[str] = []
+    if go_predock:
+        tasks.append({"id": "go-predock", "backend": "nav2", "depends_on": [], "params": {"waypoint": go_predock}})
+        prev = ["go-predock"]
+    tasks.append({"id": "dock", "backend": "station", "depends_on": prev,
+                  "params": {"station": station, "measure_only": bool(measure_only), "undock_on_fail": bool(undock_on_fail)}})
+    if policy_profile and not measure_only:
+        params: dict[str, Any] = {"profile": policy_profile}
+        if duration_s:
+            params["duration_s"] = float(duration_s)
+        tasks.append({"id": "policy", "backend": "policy", "depends_on": ["dock"], "params": params})
+    return {"schema": "ob15.taskgraph/v1", "name": f"web_{station}{'_measure' if measure_only else ''}", "subtasks": tasks}
+
+
+# ── stations / waypoints (YAML written by the ob15_mission tools; read directly so no ROS import is needed) ──
+def read_stations(path: Path | None = None) -> list[dict]:
+    p = Path(path or MISSIONS_DIR / "stations.yaml").expanduser()
+    if not p.exists():
+        return []
+    try:
+        data = yaml.safe_load(p.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    out = []
+    for e in data.get("stations") or []:
+        sig = p.parent / str(e.get("signature") or "-")
+        pre = p.parent / str(e.get("predock_signature") or "-")
+        out.append({"name": e.get("name"), "region": e.get("region", ""), "policy_profile": e.get("policy_profile", ""),
+                    "predock": e.get("predock") or {}, "predock_offset": e.get("predock_offset"),
+                    "tolerance": e.get("tolerance") or {}, "taught": e.get("taught") or {},
+                    "has_signature": sig.is_file(), "has_predock_signature": pre.is_file()})
+    return out
+
+
+def read_waypoints(path: Path | None = None) -> list[dict]:
+    p = Path(path or MISSIONS_DIR / "waypoints.yaml").expanduser()
+    if not p.exists():
+        return []
+    try:
+        data = yaml.safe_load(p.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    out = []
+    for w in data.get("waypoints") or []:
+        pos = w.get("position") if isinstance(w.get("position"), dict) else w
+        try:
+            yaw = float(w["yaw"]) if "yaw" in w else float(w.get("yaw_deg", 0.0)) * 3.141592653589793 / 180.0
+            out.append({"name": str(w["name"]), "x": float(pos["x"]), "y": float(pos["y"]), "yaw": yaw})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def save_waypoint(name: str, x: float, y: float, yaw: float, path: Path | None = None) -> None:
+    """Same file/format as `ros2 run ob15_mission save_waypoint` (atomic replace, other entries kept)."""
+    import math
+    import tempfile
+    if not NAME_RE.match(name):
+        raise ValueError("waypoint names are letters, digits, _ and - (starting with a letter)")
+    p = Path(path or MISSIONS_DIR / "waypoints.yaml").expanduser()
+    data: dict = {}
+    if p.exists():
+        data = yaml.safe_load(p.read_text()) or {}
+    data.setdefault("frame_id", "map")
+    wps = [w for w in (data.get("waypoints") or []) if str(w.get("name")) != name]
+    wps.append({"name": name, "x": round(x, 3), "y": round(y, 3), "yaw_deg": round(math.degrees(yaw), 1)})
+    data["waypoints"] = wps
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
+    with os.fdopen(fd, "w") as fh:
+        yaml.safe_dump(data, fh, sort_keys=False)
+    os.replace(tmp, p)
+
+
+def delete_waypoint(name: str, path: Path | None = None) -> bool:
+    p = Path(path or MISSIONS_DIR / "waypoints.yaml").expanduser()
+    if not p.exists():
+        return False
+    import tempfile
+    data = yaml.safe_load(p.read_text()) or {}
+    before = data.get("waypoints") or []
+    after = [w for w in before if str(w.get("name")) != name]
+    if len(after) == len(before):
+        return False
+    data["waypoints"] = after
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
+    with os.fdopen(fd, "w") as fh:
+        yaml.safe_dump(data, fh, sort_keys=False)
+    os.replace(tmp, p)
+    return True
+
+
+def teach_cmd(name: str, *, predock: bool = False, back: float = 0.70, region: str = "", profile: str = "",
+              predock_waypoint: str = "") -> list[str]:
+    if not NAME_RE.match(name):
+        raise ValueError(f"bad station name {name!r}")
+    cmd = ["ros2", "run", "ob15_mission", "teach_station", name]
+    if predock:
+        cmd += ["--predock", "--back", f"{float(back):.3f}"]
+        if predock_waypoint:
+            if not NAME_RE.match(predock_waypoint):
+                raise ValueError("bad waypoint name")
+            cmd += ["--predock-waypoint", predock_waypoint]
+    else:
+        if region:
+            cmd += ["--region", region]
+        if profile:
+            cmd += ["--policy-profile", profile]
+    return cmd
+
+
+# ── system ────────────────────────────────────────────────────────────────────
+def system_info() -> dict:
+    info: dict[str, Any] = {"time": time.time()}
+    try:
+        info["load"] = [round(v, 2) for v in os.getloadavg()]
+        info["cpus"] = os.cpu_count()
+    except OSError:
+        pass
+    try:
+        mem = {k.strip(): int(v.split()[0]) for k, v in (l.split(":", 1) for l in Path("/proc/meminfo").read_text().splitlines())}
+        info["mem_used_pct"] = round(100 * (1 - mem["MemAvailable"] / mem["MemTotal"]), 1)
+    except (OSError, KeyError, ValueError):
+        pass
+    temps = []
+    for z in sorted(Path("/sys/class/thermal").glob("thermal_zone*")):
+        try:
+            temps.append({"zone": (z / "type").read_text().strip(), "c": round(int((z / "temp").read_text()) / 1000, 1)})
+        except (OSError, ValueError, TypeError):      # some Jetson thermal zones raise odd errors on read
+            continue
+    info["temps"] = temps
+    try:
+        info["uptime_s"] = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError):
+        pass
+    return info
+
+
+# ── the nav stack (ros2 launch ob15_description nav_bringup.launch.py) ────────────
+MAP_DIRS = ["~/maps", "~/ros2_ws/src/robot_zones/maps", "~/ros_maps"]   # ~/maps: slam_toolbox saves (workroom_v1)
+
+
+def list_stack_maps(dirs: list[str] | None = None) -> list[dict]:
+    """Saved maps the stack can localize on (*.yaml with an image, minus the costmap filter masks)."""
+    out = []
+    for d in dirs or MAP_DIRS:
+        d = Path(d).expanduser()
+        for f in sorted(d.glob("*.yaml")) if d.is_dir() else []:
+            if f.stem.endswith("_mask"):
+                continue
+            out.append({"name": f.stem, "path": str(f)})
+    return out
+
+
+def stack_cmd(mode: str, map_path: str = "", maps: list[dict] | None = None, imu: str = "bno055") -> list[str]:
+    """slam: build a new map while navigating. localize: AMCL on a saved map (needed by Go to / named places)."""
+    if imu not in ("none", "icm20948", "bno055"):
+        raise ValueError("imu must be none, icm20948 or bno055")
+    # bno055 (default since 2026-12-04: working, and calibrated with the wheels) turns the EKF on; none = wheel odometry only.
+    base = ["ros2", "launch", "ob15_description", "nav_bringup.launch.py", f"imu_type:={imu}"]
+    if mode == "slam":
+        return base + ["map_mode:=slam"]
+    if mode == "localize":
+        known = {m["path"] for m in (maps if maps is not None else list_stack_maps())}
+        if map_path not in known:
+            raise ValueError("pick one of the saved maps")
+        cmd = base + ["map_mode:=localize", f"map:={map_path}"]
+        if "/robot_zones/maps/" not in map_path:    # only robot_zones apartment maps line up with the costmap masks
+            cmd += ["static_map:=none", "use_costmap_filters:=false"]   # an empty static_map:= is rejected by ros2 launch       # the costmap masks only line up with the apartment map
+        return cmd
+    raise ValueError("mode must be slam or localize")

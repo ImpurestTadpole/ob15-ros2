@@ -1,0 +1,25 @@
+/* DRIVE / MISSIONS / BODY / SYSTEM tabs (extends style.css) */
+.xgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: var(--gap); padding: 0 20px 20px; }
+.xcard { background: var(--panel); border: 2px solid var(--line); border-radius: var(--radius); padding: 14px; }
+.xcard h3 { margin: 0 0 10px; font-size: .8rem; letter-spacing: .08em; }
+.xrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.xrow input[type=text], .xrow input[type=number], .xrow select { border: 2px solid var(--line); border-radius: var(--radius-sm); padding: 6px 8px; background: #fff; min-width: 0; }
+.xbtn { border: 2px solid var(--line); background: #fff; border-radius: var(--radius-sm); padding: 8px 12px; font-weight: 700; cursor: pointer; }
+.xbtn:hover:not(:disabled) { background: var(--grey); }
+.xbtn:disabled { opacity: .4; cursor: default; }
+.xbtn.go { background: var(--orange); color: var(--orange-ink); }
+.xbtn.warn { background: var(--red); color: #fff; }
+.xmap { position: relative; border: 2px solid var(--line); border-radius: var(--radius-sm); background: #cfcbbd; touch-action: none; }
+.xmap canvas { display: block; width: 100%; height: auto; cursor: crosshair; }
+.xcam { width: 100%; border: 2px solid var(--line); border-radius: var(--radius-sm); background: #000; min-height: 120px; display: block; }
+.pad { display: grid; grid-template-columns: repeat(3, 64px); grid-template-rows: repeat(3, 56px); gap: 6px; justify-content: center; user-select: none; touch-action: none; }
+.pad button { font-size: 1.3rem; border: 2px solid var(--line); background: #fff; border-radius: var(--radius-sm); font-weight: 700; }
+.pad button:active, .pad button.on { background: var(--orange); color: #fff; }
+.pad button:disabled { opacity: .35; }
+.xlog { background: #131313; color: #e9e6da; font-size: .7rem; padding: 8px; border-radius: var(--radius-sm); max-height: 200px; overflow: auto; white-space: pre-wrap; }
+.xtable { width: 100%; border-collapse: collapse; font-size: .75rem; }
+.xtable td, .xtable th { border-bottom: 1px solid var(--grey); padding: 4px 6px; text-align: left; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: .68rem; font-weight: 700; background: var(--grey); }
+.badge.ok { background: var(--green); color: #fff; } .badge.bad { background: var(--red); color: #fff; }
+.muted { color: var(--ink-soft); font-size: .72rem; }
+.locked { opacity: .55; }

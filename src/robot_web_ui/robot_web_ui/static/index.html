@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>OB15 CONTROL</title>
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/ext.css">
 </head>
 <body>
 
@@ -68,6 +69,10 @@
 <nav class="tabs" id="tabs">
   <button class="tab active" data-tab="run"><span class="tab-icon">&#9632;</span>RUN</button>
   <button class="tab" data-tab="scan"><span class="tab-icon">&#9678;</span>SCAN</button>
+  <button class="tab" data-tab="drive"><span class="tab-icon">&#10148;</span>DRIVE</button>
+  <button class="tab" data-tab="missions"><span class="tab-icon">&#9873;</span>MISSIONS</button>
+  <button class="tab" data-tab="body"><span class="tab-icon">&#9995;</span>BODY</button>
+  <button class="tab" data-tab="system"><span class="tab-icon">&#9783;</span>SYSTEM</button>
   <button class="tab" data-tab="setup"><span class="tab-icon">&#9881;</span>SETUP</button>
 </nav>
 
@@ -81,6 +86,11 @@
     </p>
     <div class="grid"><!-- scan card injected here --></div>
   </section>
+
+  <section id="panel-drive" class="panel"></section>
+  <section id="panel-missions" class="panel"></section>
+  <section id="panel-body" class="panel"></section>
+  <section id="panel-system" class="panel"></section>
 
   <section id="panel-setup" class="panel">
     <div class="card setup-card">
@@ -140,5 +150,6 @@
 </footer>
 
 <script src="/static/app.js"></script>
+<script src="/static/ext.js"></script>
 </body>
 </html>

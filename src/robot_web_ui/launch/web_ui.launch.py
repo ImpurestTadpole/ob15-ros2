@@ -25,7 +25,7 @@ path with get_package_prefix instead.
 import os
 from pathlib import Path
 
-from ament_index_python.packages import get_package_prefix
+from ament_index_python.packages import get_package_prefix, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.substitutions import LaunchConfiguration
@@ -40,11 +40,12 @@ def generate_launch_description():
         DeclareLaunchArgument("port", default_value="8080"),
         DeclareLaunchArgument(
             "scripts_dir",
-            default_value=str(Path.home() / "ros2_ws" / "scripts"),
+            # the mode scripts ship with this package (scripts/*.sh -> share/robot_web_ui/scripts)
+            default_value=os.path.join(get_package_share_directory("robot_web_ui"), "scripts"),
         ),
         DeclareLaunchArgument(
             "maps_dir",
-            default_value=str(Path.home() / "ros_maps"),
+            default_value=str(Path.home() / "maps"),   # slam_toolbox saves here (e.g. workroom_v1.yaml)
         ),
         ExecuteProcess(
             cmd=[

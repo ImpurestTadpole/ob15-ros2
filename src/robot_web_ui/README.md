@@ -96,3 +96,55 @@ new mode. See `ros2_ws/scripts/MODES.md` for the mode scripts themselves.
 
 No auth, no TLS — this is meant for a trusted home/lab LAN only. Don't
 port-forward this to the internet.
+
+## DRIVE / MISSIONS / BODY / SYSTEM tabs
+
+Extra tabs for driving, mapping, missions, station docking and status. They need the same sourced ROS shell as the
+GO TO card (`ros_bridge.py` shares its rclpy node); without ROS the tabs show why instead of failing.
+
+| Tab | What it does | Through |
+| --- | --- | --- |
+| DRIVE | live camera (MJPEG, 5 fps, subscribed only while open), map + scan + Nav2 plan + robot pose, click-to-navigate (drag for heading), set initial pose, save/go/delete waypoints, hold-to-drive pad (also W/A/S/D) | `/cmd_vel_raw` (never `/cmd_vel`), Nav2 `navigate_to_pose` |
+| MISSIONS | run a graph from `~/ob15_missions/*.json`, stop it, live log; list stations, run a station dock (optionally after a Nav2 move to a waypoint; "measure only" default), teach a station | `ros2 run ob15_mission mission_runner` / `teach_station`, `/ob15/mission/stop` |
+| BODY | joint table, stowed flags (read-only); locked move controls: head, lift +-2 cm, arm joint jog +-0.1 rad, stow | ros2_control trajectory / gantry controllers (arm modes only) |
+| SYSTEM | load, memory, temperatures, e-stop / self-collision / Nav2 state, mission events, ROS node list | `/e_stop`, `/self_collision`, `/ob15/mission/events` |
+
+Safety rules (enforced server-side, the page only repeats them):
+- Manual drive: 0.15 m/s and 0.4 rad/s caps, reverse 0.08 m/s, sideways only when the strafe toggle is on. The browser
+  must re-send every 100 ms; 0.3 s of silence (tab hidden, window blurred, network gone) publishes one zero and stops.
+  Refused while the e-stop is latched; a manual command cancels an active Nav2 goal. Missions are refused while driving.
+- The E-STOP button is on every tab and keeps the `set_estop` behaviour. **Clearing** it asks for a confirmation and
+  needs the token; latching never needs the token.
+- Click-to-navigate and missions have no motion code of their own: Nav2 and the mission runner handle stowed arms,
+  the geofence and undock. Every start asks for a confirmation.
+- BODY moves need the unlock checkbox, a confirmation, the token, fresh `/joint_states` and a running controller, and
+  are limited to one small step each. Not available while a policy run owns the buses.
+- Token: when the panel listens beyond localhost (the default `--host 0.0.0.0`) a random token is created in
+  `~/.config/robot_web_ui/token` (mode 600) and printed at start-up. Everything that POSTs (including the existing mode
+  START/STOP, GO TO and clearing the e-stop) needs it as the `X-Token` header; enter it in SETUP > ACCESS TOKEN.
+  `--token X` sets one, `--no-token` disables it. Reads (map, state, camera stream) are not token-protected: an `<img>`
+  cannot send headers, so keep the panel on the robot LAN.
+
+Tests: `cd robot_web_ui && python3 -m pytest test -q` (a fake bridge for the HTTP layer; `test_ros_bridge.py` uses a
+private `ROS_DOMAIN_ID` with `ROS_LOCALHOST_ONLY=1` so it cannot reach the robot).
+
+### Readiness gate (odometry / EKF / localization)
+
+`robot_web_ui/readiness.py` decides whether the base may move; the server enforces it (409 + the missing items), the banner
+under the header shows it on every tab, and nothing in it ever sets or clears the e-stop.
+
+| item | rule | needed for |
+| --- | --- | --- |
+| /e_stop present, e-stop clear | safety_monitor publishing, not latched (unknown = not clear) | everything |
+| /odom | a message < 0.5 s ago | everything |
+| IMU (/bno055/imu or /imu) | fresh, only when the stack runs an IMU | everything |
+| EKF | /odometry/filtered >= 10 Hz and < 0.5 s old (off and not required with `imu_type:=none`) | everything |
+| TF odom -> base_link | resolvable, stamp < 0.3 s old | everything |
+| map -> odom | resolvable: SLAM running, or AMCL has an initial pose | goto, missions |
+| Nav2 | `navigate_to_pose` server up | goto, missions |
+
+Manual drive and "set initial pose" need only the first group; stop / cancel / stop-mission are never gated. A drive command
+that arrives while readiness is lost is refused and answered with a zero command. Freshness uses the bridge's own arrival
+times, not message stamps. The expected IMU / map mode come from the stack the panel started (its launch command), or are
+guessed from the running nodes for a stack started elsewhere. The stack card shows STARTING (with what it is waiting for),
+STACK READY, or NOT READY after 90 s.

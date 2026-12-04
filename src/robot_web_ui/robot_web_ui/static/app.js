@@ -30,10 +30,20 @@ function toast(msg, isError = false) {
   setTimeout(() => el.remove(), 3500);
 }
 
+const TOKEN_KEY = "ob15_web_ui_token";
+(function () {   // open http://host:8080/?token=XXXX once and the token is remembered (and removed from the address bar)
+  const t = new URLSearchParams(location.search).get("token");
+  if (t) { localStorage.setItem(TOKEN_KEY, t); history.replaceState(null, "", location.pathname); }
+})();
+
 async function api(path, opts) {
+  opts = opts || {};
+  const tok = localStorage.getItem(TOKEN_KEY);
+  if (tok) opts.headers = { ...(opts.headers || {}), "X-Token": tok };
   const res = await fetch(path, opts);
   let body = {};
   try { body = await res.json(); } catch (_) { /* no body */ }
+  if (res.status === 401) { if (window.askToken) window.askToken(); else toast("token needed: enter it in SETUP > ACCESS TOKEN", true); }
   if (!res.ok) {
     const err = new Error(body.error || res.statusText);
     err.status = res.status;
@@ -391,6 +401,7 @@ function setConn(up) {
 function wireEstop() {
   const btn = $("#estop-btn");
   btn.addEventListener("click", async () => {
+    if (estopTripped && !(await confirmModal("Clear the E-STOP? Make sure the robot and its surroundings are safe.", "CLEAR E-STOP"))) return;
     estopTripped = !estopTripped;
     btn.classList.toggle("tripped", estopTripped);
     btn.innerHTML = estopTripped

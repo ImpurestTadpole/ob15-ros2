@@ -46,7 +46,9 @@ from urllib.parse import urlparse, parse_qs
 
 from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 
+from .api_ext import Ext, stream_camera
 from .nav_bridge import NavBridge
+from .ros_bridge import RosBridge
 
 
 def _static_dir() -> Path:
@@ -61,7 +63,7 @@ def _static_dir() -> Path:
         return Path(__file__).resolve().parent / "static"
 
 
-STATIC_DIR = _static_dir()
+STATIC_DIR = _static_dir().resolve()     # resolved: a --symlink-install share dir would otherwise fail the 403 check below
 LOG_MAXLEN = 2000
 
 # ---------------------------------------------------------------------------
@@ -174,7 +176,7 @@ class ModeProcess:
                 raise RuntimeError(f"{self.mode_id} is already running")
             script_path = scripts_dir / MODES_BY_ID[self.mode_id]["script"]
             if not script_path.is_file():
-                raise FileNotFoundError(f"mode script not found: {script_path}")
+                raise FileNotFoundError(f"mode script not found: {script_path} (these scripts are not installed on this robot; use the NAV STACK card on the SYSTEM tab)")
             self.log.clear()
             self.proc = subprocess.Popen(
                 [str(script_path), *args],
@@ -333,7 +335,27 @@ def publish_estop(state: bool) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def make_handler(manager: ProcessManager, maps_dir: Path, nav: NavBridge):
+def load_or_create_token() -> str:
+    """A random shared secret kept in ~/.config/robot_web_ui/token (mode 600) so it survives restarts."""
+    import secrets
+    p = Path.home() / ".config" / "robot_web_ui" / "token"
+    try:
+        t = p.read_text().strip()
+        if t:
+            return t
+    except OSError:
+        pass
+    t = secrets.token_urlsafe(9)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(t + "\n")
+        p.chmod(0o600)
+    except OSError:
+        pass
+    return t
+
+
+def make_handler(manager: ProcessManager, maps_dir: Path, nav: NavBridge, ext: Ext | None = None, ros: RosBridge | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "robot_web_ui/0.1"
 
@@ -376,6 +398,21 @@ def make_handler(manager: ProcessManager, maps_dir: Path, nav: NavBridge):
             path = parsed.path
             qs = parse_qs(parsed.query)
 
+            if ext is not None and path == "/api/camera.mjpg":
+                stream_camera(self, ros)
+                return
+            if ext is not None and path.startswith("/api/"):
+                r = ext.get(path, qs)
+                if r is not None:
+                    code, ctype, body = r
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
             if path == "/" or path == "/index.html":
                 self._static("index.html")
             elif path.startswith("/static/"):
@@ -408,6 +445,21 @@ def make_handler(manager: ProcessManager, maps_dir: Path, nav: NavBridge):
             except json.JSONDecodeError:
                 self._json(400, {"error": "invalid JSON body"})
                 return
+
+            if ext is not None and ext.needs_token(path, payload) and not ext.check_token(self.headers.get("X-Token")):
+                self._json(401, {"error": "token required (X-Token header); see the panel's start-up message"})
+                return
+            if ext is not None:
+                r = ext.post(path, payload)
+                if r is not None:
+                    code, ctype, body = r
+                    self.send_response(code)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
 
             if path == "/api/start":
                 mode_id = payload.get("mode")
@@ -460,7 +512,7 @@ def make_handler(manager: ProcessManager, maps_dir: Path, nav: NavBridge):
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token")
             self.end_headers()
 
     return Handler
@@ -485,6 +537,10 @@ def main(args=None) -> None:
     # appends ROS args anyway (e.g. `ros2 run` composition), don't hard-fail
     # on them -- just ignore. web_ui.launch.py avoids this by using
     # ExecuteProcess instead of launch_ros.actions.Node in the first place.
+    parser.add_argument("--token", default=None, help="shared secret required (X-Token header) for everything that moves or "
+                        "starts something; default: generated and saved to ~/.config/robot_web_ui/token when listening "
+                        "beyond localhost. Latching the E-STOP never needs it.")
+    parser.add_argument("--no-token", action="store_true", help="disable the token (only for a closed network)")
     ns, _unknown = parser.parse_known_args(args=args)
 
     scripts_dir = Path(ns.scripts_dir).expanduser()
@@ -498,7 +554,16 @@ def main(args=None) -> None:
     manager = ProcessManager(scripts_dir)
     nav = NavBridge()
     print("[web_ui] Go to: " + ("ROS bridge up" if nav.available else nav.error))
-    handler = make_handler(manager, maps_dir, nav)
+    token = None if ns.no_token else (ns.token or (load_or_create_token() if ns.host not in ("127.0.0.1", "localhost") else None))
+    ros = RosBridge(nav)
+    ext = Ext(ros, nav, token=token)
+    print("[web_ui] drive/map/missions: " + ("ROS bridge up" if ros.available else ros.error))
+    if token:
+        print(f"[web_ui] TOKEN (needed for drive / missions / modes / body; the E-STOP button works without it): {token}")
+        print(f"[web_ui] open once from a new device:  http://<robot-ip>:{ns.port}/?token={token}")
+    else:
+        print("[web_ui] WARNING: no token -- anyone on this network can drive the robot")
+    handler = make_handler(manager, maps_dir, nav, ext, ros)
     httpd = ThreadingHTTPServer((ns.host, ns.port), handler)
 
     def _shutdown(*_a):
@@ -508,6 +573,7 @@ def main(args=None) -> None:
         # a separate thread instead so serve_forever can actually unblock.
         print("\n[web_ui] shutting down, stopping all running modes...")
         manager.stop_all()
+        ext.shutdown()
         nav.shutdown()
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
