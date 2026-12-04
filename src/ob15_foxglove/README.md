@@ -51,8 +51,9 @@ The relay's rules (`ob15_foxglove/drive_logic.py`, tested):
 - **Deadman**: if the last command is older than 0.3 s (button released, network hiccup, Foxglove closed) it publishes zeros for 1 s and then goes quiet.
 - **Clamps**: forward +0.15 / backward -0.08 m/s, turning +-0.40 rad/s; sideways 0 unless you launch with `allow_strafe:=true` (then +-0.10 m/s). Non-finite values become zero.
 - **E-stop**: nothing is published while `/e_stop` is true or unknown (one zero when it trips). The relay never touches `set_estop` / `reset_estop`.
-- **Yields**: if any other node publishes on `/cmd_vel_raw` (a mission, Nav2's chain, another operator tool), the relay publishes nothing, so a running mission is never overridden. A
-  node that streams exact zeros at idle also blocks it; if driving is refused for that reason (the log says "another driver is publishing"), set the relay parameter `ignore_other_zero`.
+- **Yields**: if any other node publishes on `/cmd_vel_raw` (a mission, Nav2's chain, another operator tool), the relay publishes nothing, so a running mission is never overridden. The
+  web panel bridge and the velocity smoother stream exact zeros on `/cmd_vel_raw` even at idle, so `ignore_other_zero` is **true by default** (launch arg `ignore_other_zero:=false`
+  to turn it off): zeros from others never block driving, any non-zero command from another publisher still does.
 
 Use it only on a trusted network, with someone watching the robot and a hand near the physical e-stop. Foxglove has no way to CLEAR the e-stop on purpose; the layout's ASSERT E-STOP
 button only latches it.

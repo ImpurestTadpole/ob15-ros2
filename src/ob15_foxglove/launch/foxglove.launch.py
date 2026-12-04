@@ -19,6 +19,7 @@ def _bridge(context):
     drive = LaunchConfiguration("drive").perform(context).strip().lower() in yes
     interact = drive or LaunchConfiguration("interact").perform(context).strip().lower() in yes
     strafe = LaunchConfiguration("allow_strafe").perform(context).strip().lower() in yes
+    ignore_zero = LaunchConfiguration("ignore_other_zero").perform(context).strip().lower() in yes
     port = int(LaunchConfiguration("port").perform(context))
     address = LaunchConfiguration("address").perform(context)
     mode = "DRIVE (+ interact)" if drive else "INTERACT: initial pose, Nav2 goal, stop mission, relocalize, assert e-stop" if interact else "read-only view"
@@ -29,7 +30,7 @@ def _bridge(context):
     ]
     if drive:
         actions.append(Node(package="ob15_foxglove", executable="drive_relay", name="foxglove_drive_relay", output="screen",
-                            parameters=[{"allow_strafe": strafe}]))
+                            parameters=[{"allow_strafe": strafe, "ignore_other_zero": ignore_zero}]))
     return actions
 
 
@@ -37,6 +38,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("interact", default_value="false", description="allow the short interact allowlist (see profiles.py)"),
         DeclareLaunchArgument("drive", default_value="false", description="interact + the Teleop panel's /foxglove/cmd_vel through drive_relay"),
+        DeclareLaunchArgument("ignore_other_zero", default_value="true",
+                              description="drive: other publishers streaming exact zeros on /cmd_vel_raw (web panel bridge, velocity smoother at idle) do not block driving"),
         DeclareLaunchArgument("allow_strafe", default_value="false", description="drive: allow sideways speed (+-0.10 m/s)"),
         DeclareLaunchArgument("port", default_value=str(BRIDGE_PORT), description="websocket port (8765 is the inference panel)"),
         DeclareLaunchArgument("address", default_value="0.0.0.0", description="bind address"),
