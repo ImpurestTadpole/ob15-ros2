@@ -1,0 +1,19 @@
+{
+  "extends": "create-foxglove-extension/tsconfig/tsconfig.json",
+  "include": [
+    "./src/**/*",
+    "./test/**/*"
+  ],
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist",
+    "lib": [
+      "es2020",
+      "dom"
+    ],
+    "composite": false,
+    "types": [
+      "node"
+    ]
+  }
+}
