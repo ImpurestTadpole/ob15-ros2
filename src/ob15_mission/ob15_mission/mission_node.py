@@ -47,7 +47,7 @@ from sensor_msgs_py import point_cloud2
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import SetBool, Trigger
-from tf2_ros import Buffer, TransformListener
+from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 
 from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_station, edge_angle, edge_distance,
                                edge_height, lidar_corridor_min, remaining, straight_trail)
@@ -57,7 +57,7 @@ from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
                                   LidarDebounce, StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
-from ob15_mission.view_check import ViewWatch, table_view_check
+from ob15_mission.view_check import ViewWatch, pose_to_xyz_quat, table_view_check
 from ob15_mission.waypoints import NavGoalError, load_waypoints, resolve_nav_goal
 
 ARM_JOINTS = {
@@ -197,6 +197,9 @@ class MissionNode(Node):
         self.events_pub = self.create_publisher(String, "/ob15/mission/events", latched)
         self.replan_pub = self.create_publisher(String, "/ob15/mission/replan", latched)
         self.cmd_pub = self.create_publisher(Twist, self.cfg["cmd_vel_topic"], 10)
+        # the dock's current estimate of the table target in odom: look at it in RViz (PoseStamped + TF odom -> station_target) before the robot moves
+        self.detected_pub = self.create_publisher(PoseStamped, "/ob15/station/detected_pose", 10)
+        self.tf_broadcaster = TransformBroadcaster(self)
         self.create_subscription(Empty, "/ob15/mission/stop", lambda _m: self.request_stop("stop topic"), 10)
         self.create_subscription(JointState, "/joint_states", self._on_js, 50)
         self.create_subscription(Image, self.cfg["camera_check_topic"], self._on_cam, qos_profile_sensor_data)
@@ -292,6 +295,25 @@ class MissionNode(Node):
                     if err > tol:
                         worst.append(f"{j} off by {err:.2f} rad")
         return (not worst), ("stowed" if not worst else "arms not stowed: " + ", ".join(worst))
+
+    def publish_station_target(self, target_in_odom, accepted_now: bool) -> None:
+        """The dock's target pose in odom: TF odom -> station_target every call (so RViz keeps it alive), the PoseStamped on each accepted fix."""
+        if target_in_odom is None:
+            return
+        from geometry_msgs.msg import TransformStamped
+        x, y, z, qx, qy, qz, qw = pose_to_xyz_quat(target_in_odom)
+        stamp = self.get_clock().now().to_msg()
+        tf = TransformStamped()
+        tf.header.stamp, tf.header.frame_id, tf.child_frame_id = stamp, "odom", "station_target"
+        tf.transform.translation.x, tf.transform.translation.y, tf.transform.translation.z = x, y, z
+        tf.transform.rotation.x, tf.transform.rotation.y, tf.transform.rotation.z, tf.transform.rotation.w = qx, qy, qz, qw
+        self.tf_broadcaster.sendTransform(tf)
+        if accepted_now:
+            m = PoseStamped()
+            m.header.stamp, m.header.frame_id = stamp, "odom"
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = x, y, z
+            m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = qx, qy, qz, qw
+            self.detected_pub.publish(m)
 
     # ── head camera angle (see view_check.py) ─────────────────────────────────
     def head_now(self) -> dict[str, float]:
@@ -1117,6 +1139,7 @@ class MissionNode(Node):
         last_cloud, depth = None, None
         action = None
         view_watch = ViewWatch()
+        n_published = 0
         t_end = time.monotonic() + scfg.timeout_s + 10.0
         try:
             while True:
@@ -1180,6 +1203,8 @@ class MissionNode(Node):
                 lid_stop = lidar_deb.update(scan_id, sc.lidar_pts) if scan_id is not None else ""
                 action = planner.step(Obs(now, odom, fixobs, age, lid_stop, sc.camera, sc.turn_strict, sc.turn_expected,
                                                 sc.sweep_ccw_deg, sc.sweep_cw_deg))
+                self.publish_station_target(planner.target_in_odom, planner.fixes_used != n_published)
+                n_published = planner.fixes_used
                 if action.done:
                     break
                 cmd = Twist()

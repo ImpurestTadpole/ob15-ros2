@@ -161,3 +161,38 @@ def test_preflight_lists_the_head_problem():
     assert preflight_problems(base) == []
     msg = "head camera not at the taught angle: tilt -27.0 vs -30.4 deg taught (limit 1.5 deg)"
     assert msg in preflight_problems({**base, "head_problem": msg})
+
+
+def test_pose_to_quaternion_for_the_station_target_topic_and_tf():
+    from ob15_mission.view_check import pose_to_xyz_quat
+    x, y, z, qx, qy, qz, qw = pose_to_xyz_quat((1.5, -0.2, math.radians(90)))
+    assert (x, y, z, qx, qy) == (1.5, -0.2, 0.0, 0.0, 0.0)
+    assert qz == pytest.approx(math.sqrt(0.5)) and qw == pytest.approx(math.sqrt(0.5))
+    assert pose_to_xyz_quat((0.0, 0.0, 0.0))[5:] == (0.0, 1.0)
+
+
+def test_the_dock_node_publishes_the_target_pose_and_tf_after_an_accepted_fix():
+    rclpy = pytest.importorskip("rclpy")
+    from ob15_mission.mission_node import MissionNode
+    calls = {"tf": [], "pose": []}
+
+    class Clock:
+        def now(self):
+            class N:
+                def to_msg(self_):
+                    from builtin_interfaces.msg import Time
+                    return Time()
+            return N()
+
+    class Fake:
+        def get_clock(self):
+            return Clock()
+        tf_broadcaster = type("B", (), {"sendTransform": lambda s, t: calls["tf"].append(t)})()
+        detected_pub = type("P", (), {"publish": lambda s, m: calls["pose"].append(m)})()
+    MissionNode.publish_station_target(Fake(), None, True)
+    assert not calls["tf"] and not calls["pose"]                                  # no target yet: nothing published
+    MissionNode.publish_station_target(Fake(), (2.0, 1.0, math.radians(90)), False)
+    assert len(calls["tf"]) == 1 and not calls["pose"]                            # TF every call, the pose only on an accepted fix
+    assert calls["tf"][0].child_frame_id == "station_target" and calls["tf"][0].header.frame_id == "odom"
+    MissionNode.publish_station_target(Fake(), (2.0, 1.0, math.radians(90)), True)
+    assert len(calls["pose"]) == 1 and calls["pose"][0].header.frame_id == "odom" and calls["pose"][0].pose.position.x == 2.0

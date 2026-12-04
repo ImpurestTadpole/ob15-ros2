@@ -17,6 +17,11 @@ from typing import Any, Mapping
 
 from ob15_mission.shape_match import ShapeConfig, tabletop_z
 
+def pose_to_xyz_quat(pose) -> tuple[float, float, float, float, float, float, float]:
+    """A planar pose (x, y, yaw) as (x, y, z, qx, qy, qz, qw) for a PoseStamped / TransformStamped."""
+    return (float(pose[0]), float(pose[1]), 0.0, 0.0, 0.0, math.sin(pose[2] / 2.0), math.cos(pose[2] / 2.0))
+
+
 HEAD_JOINTS = ("head_pan_joint", "head_tilt_joint")
 RECORDED_JOINTS = HEAD_JOINTS + ("gantry_axis",)         # gantry_axis is recorded for the post-mortem, never enforced (it is 0 in TF)
 HEAD_TOL_DEG = 1.5
