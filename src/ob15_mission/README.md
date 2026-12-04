@@ -80,6 +80,52 @@ counts as `arrived_unconfirmed` (success) instead of `timeout`.
 
 Tests (no ROS needed): `python3 -m pytest test -q`.
 
+## Station docking without tags (`station` backend)
+
+`nav2` (to the station's predock pose) -> `station` -> `policy` puts the robot at the policy's recording pose
+within 2 cm / 2 deg using only the scene's own shape: the table legs and front edge (13 cm lidar), the tabletop
+edges and height (head depth cloud), and what occupied the footprint + arm region when the pose was taught.
+No tags, no SLAM map (everything local is in the odom frame).
+
+```bash
+# 1. robot placed BY HAND at the exact recording pose (arms as in the recording); nothing moves
+ros2 run ob15_mission teach_station packing --region packing_zone --policy-profile blockpass_pi05
+# 2. robot ~0.7 m straight back, same heading (this is where nav2 should leave it)
+ros2 run ob15_mission teach_station packing --predock --back 0.70 --predock-waypoint packing_predock
+ros2 run ob15_mission teach_station --list
+```
+
+`~/ob15_missions/stations.yaml` keeps one entry per station (region, predock pose and offset to the target,
+tolerance 0.02 m / 2 deg, policy profile, checks) and `~/ob15_missions/stations/<name>[_predock].npz` the
+signatures (see `config/stations.example.yaml`). `teach_station` averages >= 20 frames and refuses noisy frames,
+a scene without a tabletop, or a degenerate one (a wall or flat edge alone does not fix the lateral position).
+
+```json
+{"id": "dock-packing", "backend": "station", "depends_on": ["go-packing-predock"],
+ "params": {"station": "packing", "measure_only": false, "undock_on_fail": true}}
+```
+
+`measure_only: true` localises five times and reports the offset to the taught pose without moving (use it
+first on every station). Rules the backend enforces (see `station.py` / `shape_match.py`):
+
+* **Localisation** = 2D point-to-line ICP of the live lidar + depth "virtual scan" against the signature, plus
+  leg-like point landmarks (they fix the position along an edge). It refuses on: inlier ratio / RMS, too little
+  of the taught shape seen, degeneracy (information along the weakest axis -> predicted sigma > 12 mm), a result
+  outside the gate around the guess, a tabletop height other than taught +-3 cm (no more "anything table-height is
+  the table"), and a pose jump > 3 cm / 3 deg beyond the odometry motion. Standing still it needs 3 consistent fixes
+  (median) before any decision.
+* **Motion**: forward and turn-in-place only. A lateral error is only corrected from >= 0.5 m out (turn, short
+  drive, turn back, re-localise; <= 2 tries); closer it fails. The target is the taught pose, fixed; the total distance
+  driven never exceeds the first measured distance + 5 cm, and a target that "moves away" is a failure. Speed <= 0.05 m/s,
+  0.02 within 0.15 m, yaw rate <= 0.15 rad/s, `/cmd_vel_raw`. Final check within tolerance, else one re-approach, else fail.
+* **Stops** (fail, never guess): a lidar return in the base corridor (+-0.20 m, front 0.15 m + 0.05 m gap) that is not in
+  the signature; >= 3 depth points inside the footprint extended 3 cm ahead (z 0.1-1.2 m) that are not in the expected
+  occupancy (so the arms go over the tabletop as demonstrated, but not into a block, a cup or a person); cloud older
+  than 0.8 s pauses it, 3 s fails; localisation unreliable > 1 s fails (3 s of trying at the start); turns need the 0.46 m
+  circle empty (any point for turns > 3 deg, anything outside the signature for smaller ones); `/ob15/mission/stop`.
+* After a failure the base reverses along the recorded trail (`undock_on_fail`, default true); `travel_cap` and
+  `overshoot` instead latch the e-stop through `/safety_monitor/set_estop` (param `station_estop_reasons`).
+
 ## Autonomous mapping (frontier exploration)
 
 With `nav_bringup.launch.py map_mode:=slam` running and the arms stowed:

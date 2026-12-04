@@ -195,13 +195,15 @@ def covered(trail, poly, pts_world: np.ndarray, margin: float) -> np.ndarray:
 
 
 def backoff_distance(trail, pose, poly=OB15_FOOTPRINT, *, max_dist: float = 0.30, step: float = 0.02,
-                     margin: float = 0.03, extra_ok=None) -> float:
+                     margin: float = 0.03, side_tolerance: float = 0.0, extra_ok=None) -> float:
     """How far (m) the robot at pose (x, y, yaw) can reverse straight back, heading unchanged, while its
     whole footprint stays inside space it occupied at some earlier trail pose. Each step is checked
     `margin` further back than it goes (overshoot / pose error along the reverse direction); sideways
     error is the caller's job (hold heading, stop on lateral drift), since a swept lane is exactly the
     robot's width. `extra_ok`, if given, is called with the (N, 2) world points of each candidate
-    footprint and must return True for the step to be allowed (e.g. a costmap check)."""
+    footprint and must return True for the step to be allowed (e.g. a costmap check).
+    `side_tolerance` lets footprint points lie that far outside the swept space (odometry noise and
+    millimetre wander of a "straight" drive); the caller must still stop on real lateral drift."""
     x, y, yaw = pose
     local = footprint_samples(poly)
     dist = 0.0
@@ -209,7 +211,7 @@ def backoff_distance(trail, pose, poly=OB15_FOOTPRINT, *, max_dist: float = 0.30
         d = dist + step
         dm = d + margin
         w = to_world(local, x - dm * math.cos(yaw), y - dm * math.sin(yaw), yaw)
-        if not covered(trail, poly, w, -1e-6).all():
+        if not covered(trail, poly, w, -1e-6 - side_tolerance).all():
             break
         if extra_ok is not None and not extra_ok(w):
             break

@@ -6,6 +6,11 @@ Format follows ohho-omnibot's ``ohho.taskgraph/v1`` (subtasks with ``id``, ``dep
   nav2    params: {"waypoint": "<name>"}  or  {"x": .., "y": .., "yaw": .., "frame_id": "map"}
   policy  params: {"profile": "<name in policies.yaml>", "duration_s": .., "task": ..}
   wait    params: {"seconds": ..}
+  dock    params: {"gap_m": .., "speed": .., "max_travel_m": .., "measure_only": false}
+  undock  params: {"distance_m": .., "speed": ..}
+  station params: {"station": "<name in stations.yaml>", "measure_only": false, "undock_on_fail": true}
+          tagless table docking from the predock pose by shape matching (see station.py); the robot must
+          already be at the station's predock pose (a preceding nav2 step)
 
 Any other backend loads, then fails at run time with "backend unavailable" (same as ohho).
 """
@@ -18,7 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 SCHEMAS = frozenset({"ob15.taskgraph/v1", "ohho.taskgraph/v1"})
-BACKENDS = frozenset({"nav2", "policy", "wait"})
+BACKENDS = frozenset({"nav2", "policy", "wait", "dock", "undock", "station"})
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
@@ -70,6 +75,8 @@ def validate_graph(graph: Mapping[str, Any]) -> None:
         params = task.get("params", {})
         if not isinstance(params, Mapping):
             raise MissionGraphError(f"subtask {tid!r}: params must be an object")
+        if task["backend"] == "station" and not (isinstance(params.get("station"), str) and params["station"].strip()):
+            raise MissionGraphError(f"subtask {tid!r}: a station subtask needs params.station (a name in stations.yaml)")
     for task in subtasks:
         for dep in task.get("depends_on", []):
             if dep not in seen:

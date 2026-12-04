@@ -25,6 +25,7 @@ setup(
         "console_scripts": [
             "mission_runner = ob15_mission.mission_node:main",
             "save_waypoint = ob15_mission.save_waypoint:main",
+            "teach_station = ob15_mission.teach_station:main",
             "explore = ob15_mission.explore_node:main",
         ],
     },

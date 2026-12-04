@@ -1,0 +1,19 @@
+# Example of ~/ob15_missions/stations.yaml (written by `teach_station`; edit by hand only the policy/zone fields).
+# The signatures live next to it in stations/<name>.npz and stations/<name>_predock.npz.
+stations:
+  - name: packing
+    region: packing_zone
+    predock:                       # where nav2 leaves the robot: 0.6-0.8 m straight back from the target
+      waypoint: packing_predock    # a name in waypoints.yaml (or use x / y / yaw_deg in the map frame)
+      x: 1.25
+      y: -0.4
+      yaw_deg: 90.0
+      frame_id: map
+    predock_offset: {x: -0.70, y: 0.0, yaw_deg: 0.0}      # predock pose in the TARGET frame
+    target: {x: 0.0, y: 0.0, yaw_deg: 0.0, taught: true}
+    signature: stations/packing.npz
+    predock_signature: stations/packing_predock.npz
+    tolerance: {xy_m: 0.02, yaw_deg: 2.0}
+    policy_profile: blockpass_pi05
+    checks: {see_table_at_predock: true, table_z_m: 0.742}
+    taught: {time: "2026-12-04 10:00:00", frames: 30, rms_spread_m: 0.004}

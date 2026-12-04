@@ -41,12 +41,20 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import Image, JointState
+import numpy as np
+from sensor_msgs.msg import Image, JointState, LaserScan, PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Empty, String
 from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformListener
 
+from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_station, edge_angle, edge_distance,
+                               edge_height, lidar_corridor_min, remaining, straight_trail)
+from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
+from ob15_mission.shape_match import quat_to_rot, scan_to_xy
+from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
+                                  StationLocalizer, StationPlanner, check_stops, resolve_station)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
 from ob15_mission.waypoints import NavGoalError, load_waypoints, resolve_nav_goal
 
@@ -62,6 +70,55 @@ def _share(rel: str) -> str:
         return os.path.join(get_package_share_directory("ob15_mission"), rel)
     except Exception:
         return ""
+
+
+class _FixWorker:
+    """Runs the (slow, CPU) localisation off the control loop: submit the latest job, take a finished result."""
+
+    def __init__(self, fn) -> None:
+        self.fn = fn
+        self._cv = threading.Condition()
+        self._job = None
+        self._busy = False
+        self._res = None
+        self._stop = False
+        self._th = threading.Thread(target=self._run, daemon=True)
+        self._th.start()
+
+    def submit(self, job) -> bool:
+        with self._cv:
+            if self._busy or self._job is not None:
+                return False          # one fix in flight; this cloud is dropped
+            self._job = job
+            self._cv.notify()
+            return True
+
+    def take(self):
+        with self._cv:
+            r, self._res = self._res, None
+            return r
+
+    def close(self) -> None:
+        with self._cv:
+            self._stop = True
+            self._cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cv:
+                while self._job is None and not self._stop:
+                    self._cv.wait()
+                if self._stop:
+                    return
+                job, self._job = self._job, None
+                self._busy = True
+            try:
+                res = (job, self.fn(job))
+            except Exception as exc:    # a bad frame must not kill the worker: report it as an unreliable fix
+                from ob15_mission.shape_match import Fix
+                res = (job, Fix(job[2], False, [f"localisation raised {type(exc).__name__}: {exc}"]))
+            with self._cv:
+                self._res, self._busy = res, False
 
 
 class MissionNode(Node):
@@ -85,17 +142,27 @@ class MissionNode(Node):
         p("camera_stream_params", ["enable_color", "enable_depth", "enable_gyro", "enable_accel"])
         p("camera_check_topic", "/camera/camera/depth/image_rect_raw")
         p("cmd_vel_topic", "/cmd_vel_raw")
+        # dock / undock: straight approach to a table using the head depth camera (see dock.py)
+        p("dock_cloud_topic", "/camera/camera/depth/color/points_self_filtered")
+        p("dock_max_cloud_age_s", 0.8)       # self-filtered cloud runs ~2-4 Hz; final approach is 2 cm/s
+        p("dock_max_travel_m", 1.2)
+        p("dock_timeout_s", 60.0)
+        p("dock_max_yaw_drift_deg", 4.0)
+        # station (tagless shape-matching dock, see station.py)
+        p("stations_file", STATIONS_FILE)
+        p("station_estop_reasons", ["travel_cap", "overshoot"])   # failures that latch the software e-stop
         p("handback_timeout_s", 25.0)
         p("require_stowed_arms", True)
         # Folded rest pose (LeRobot calibration == /joint_states radians), measured 2026-12-02.
         p("stowed_left", [0.27, 1.78, 1.66, 1.25, 0.14])
-        p("stowed_right", [-0.38, -1.77, 1.65, 1.18, -0.02])
+        p("stowed_right", [-0.38, -1.77, 1.65, -1.18, -0.02])  # j4 sign flipped with the 2026-12-04 direction fix (ee224ab)
         p("stowed_tolerance_rad", 0.35)
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.cfg = {n: g(n) for n in (
             "mission", "waypoints_file", "policies_file", "log_dir", "nav_timeout_s",
             "nav_retry_min_move_m", "nav_settle_s", "nav_refine_xy_m", "nav_refine_yaw_deg", "drivers", "camera_node", "camera_stream_params",
-            "camera_check_topic", "cmd_vel_topic", "handback_timeout_s", "require_stowed_arms",
+            "camera_check_topic", "cmd_vel_topic", "dock_cloud_topic", "dock_max_cloud_age_s", "dock_max_travel_m",
+            "dock_timeout_s", "dock_max_yaw_drift_deg", "stations_file", "station_estop_reasons", "handback_timeout_s", "require_stowed_arms",
             "stowed_left", "stowed_right", "stowed_tolerance_rad")}
 
         self.stop_event = threading.Event()
@@ -103,6 +170,12 @@ class MissionNode(Node):
         self._nav_goal = None
         self._js: dict[str, tuple[float, float]] = {}   # joint -> (position, receive time)
         self._camera_last = 0.0
+        self._cloud: PointCloud2 | None = None
+        self._cloud_t = 0.0
+        self._scan: LaserScan | None = None
+        self._last_dock: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+        self._dock_trail: list[tuple[float, float, float]] = []
+        self._dock_points = None   # odom poses driven by the last dock
         self._lock = threading.Lock()
 
         latched = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL,
@@ -113,9 +186,13 @@ class MissionNode(Node):
         self.create_subscription(Empty, "/ob15/mission/stop", lambda _m: self.request_stop("stop topic"), 10)
         self.create_subscription(JointState, "/joint_states", self._on_js, 50)
         self.create_subscription(Image, self.cfg["camera_check_topic"], self._on_cam, qos_profile_sensor_data)
+        self.create_subscription(PointCloud2, self.cfg["dock_cloud_topic"], self._on_cloud, qos_profile_sensor_data)
+        self.create_subscription(LaserScan, "/scan", lambda m: setattr(self, "_scan", m), qos_profile_sensor_data)
         self.nav = ActionClient(self, NavigateToPose, "navigate_to_pose")
         self.bus_clis = {d: self.create_client(SetBool, f"{d}/enable_bus") for d in self.cfg["drivers"]}
         self.cam_cli = self.create_client(SetParameters, f"{self.cfg['camera_node']}/set_parameters")
+        # the real latch: publishing /e_stop alone is overwritten by safety_monitor within 0.1 s
+        self.estop_cli = self.create_client(SetBool, "/safety_monitor/set_estop")
         self.tf = Buffer()
         self._tfl = TransformListener(self.tf, self)
         self.run_dir: Path | None = None
@@ -130,6 +207,9 @@ class MissionNode(Node):
 
     def _on_cam(self, _msg: Image) -> None:
         self._camera_last = time.monotonic()
+
+    def _on_cloud(self, msg: PointCloud2) -> None:
+        self._cloud, self._cloud_t = msg, time.monotonic()
 
     def request_stop(self, why: str) -> None:
         if not self.stop_event.is_set():
@@ -160,9 +240,11 @@ class MissionNode(Node):
         self.emit({"mission": ev["mission"], "subtask": ev["failed_subtask"], "backend": "-",
                    "status": "replan_request", "reason": ev["reason"], "message": ev["message"], "t": ev["t"]})
 
-    def robot_pose(self) -> tuple[float, float, float] | None:
+    def robot_pose(self, frame: str = "map") -> tuple[float, float, float] | None:
+        """Pose of base_link in `frame`. dock/undock use "odom": smooth over a short straight drive,
+        while SLAM's map->odom correction can jump several degrees mid-approach."""
         try:
-            t = self.tf.lookup_transform("map", "base_link", Time(), Duration(seconds=0.5)).transform
+            t = self.tf.lookup_transform(frame, "base_link", Time(), Duration(seconds=0.5)).transform
         except Exception:
             return None
         q = t.rotation
@@ -425,6 +507,578 @@ class MissionNode(Node):
                 return Outcome(False, "arms_not_stowed", f"policy finished but {st}; not driving on", data)
         return outcome
 
+    # ── dock / undock ────────────────────────────────────────────────────────
+    def _tf2d(self, target: str, source: str):
+        t = self.tf.lookup_transform(target, source, Time(), Duration(seconds=0.3)).transform
+        q = t.rotation
+        return t, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+    def _dock_measure(self, cfg: DockConfig) -> tuple[float | None, float | None, int, str]:
+        """(camera edge x, lidar x, camera support, problem) in base_link; problem != "" means unsafe to move."""
+        cloud, age = self._cloud, time.monotonic() - self._cloud_t
+        if cloud is None:
+            return None, None, 0, f"no depth cloud received on {self.cfg['dock_cloud_topic']}"
+        if age > float(self.cfg["dock_max_cloud_age_s"]):
+            return None, None, 0, f"depth cloud on {self.cfg['dock_cloud_topic']} is {age:.1f}s old"
+        try:
+            t, _ = self._tf2d("base_link", cloud.header.frame_id)
+        except Exception as exc:
+            return None, None, 0, f"no TF base_link<-{cloud.header.frame_id}: {type(exc).__name__}"
+        q = t.rotation
+        x, y, z, w = q.x, q.y, q.z, q.w
+        rot = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        pts = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z"), skip_nans=True)
+        pb = pts @ rot.T + np.array([t.translation.x, t.translation.y, t.translation.z])
+        edge, support = edge_distance(pb, cfg)
+        self._dock_points = pb
+        # lidar (13 cm up) only meets the low, narrow base when docking under a table; otherwise the
+        # whole footprint width/front
+        hw, fx = ((cfg.base_half_width_m, cfg.base_front_x_m) if cfg.edge_x_m is not None
+                  else (cfg.half_width_m, cfg.front_x_m))
+        lid = None
+        scan = self._scan
+        if scan is not None:
+            try:
+                ts, tyaw = self._tf2d("base_link", scan.header.frame_id)
+                lid = lidar_corridor_min(scan.ranges, scan.angle_min, scan.angle_increment, scan.range_min,
+                                         scan.range_max, ts.translation.x, ts.translation.y, tyaw,
+                                         hw, fx)
+            except Exception:
+                lid = None
+        return edge, lid, support, ""
+
+    def _nearest_lidar_any(self) -> float | None:
+        """Nearest valid lidar return to base_link in any direction it can see (m)."""
+        scan = self._scan
+        if scan is None:
+            return None
+        try:
+            ts, tyaw = self._tf2d("base_link", scan.header.frame_id)
+        except Exception:
+            return None
+        r = np.asarray(scan.ranges, dtype=np.float64)
+        a = scan.angle_min + np.arange(len(r)) * scan.angle_increment + tyaw
+        ok = np.isfinite(r) & (r > scan.range_min) & (r < scan.range_max)
+        if not ok.any():
+            return None
+        return float(np.min(np.hypot(ts.translation.x + r[ok] * np.cos(a[ok]), ts.translation.y + r[ok] * np.sin(a[ok]))))
+
+    def _turn_by(self, dyaw: float, timeout: float = 20.0) -> tuple[bool, str]:
+        """Turn in place by dyaw (rad) using odom yaw; 0.15 rad/s, stop within 1 deg."""
+        p0 = self.robot_pose("odom")
+        if p0 is None:
+            return False, "no pose"
+        target = p0[2] + dyaw
+        t_end = time.monotonic() + timeout
+        try:
+            while True:
+                self._check_stop()
+                p = self.robot_pose("odom")
+                if p is None:
+                    return False, "no pose"
+                err = math.atan2(math.sin(target - p[2]), math.cos(target - p[2]))
+                if abs(err) < math.radians(1.0):
+                    return True, f"turned {math.degrees(dyaw):+.1f} deg"
+                if time.monotonic() > t_end:
+                    return False, f"turn timeout, {math.degrees(err):+.1f} deg left"
+                cmd = Twist()
+                cmd.angular.z = math.copysign(max(0.06, min(0.15, abs(err) * 1.5)), err)
+                self.cmd_pub.publish(cmd)
+                time.sleep(0.05)
+        finally:
+            self.zero_base(0.8)
+
+    def run_dock(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """Drive straight ahead until the table edge (head depth camera, lidar as backup) is gap_m
+        in front of the robot. params: gap_m, speed, max_travel_m, timeout_s, measure_only."""
+        prm = task.get("params") or {}
+        ex = prm.get("edge_x_m")
+        cfg = DockConfig(gap_m=float(prm.get("gap_m", DockConfig.gap_m)), speed=min(0.08, float(prm.get("speed", DockConfig.speed))),
+                         edge_x_m=None if ex is None else float(ex),
+                         arm_z_min_m=float(prm.get("arm_z_min_m", DockConfig.arm_z_min_m)))
+        under = cfg.edge_x_m is not None
+        # 2026-12-04: an "arms over the tabletop" dock drove the arms into a 0.6 m table: the TF arm
+        # heights it trusted were wrong. Until the arms' real height is measured, no target may put
+        # any part of the footprint (front edge front_x_m, the folded arms) past the table edge.
+        if under and cfg.edge_x_m < cfg.front_x_m + 0.03:
+            return Outcome(False, "unsafe_target", f"edge_x_m {cfg.edge_x_m} would put the arms (front at "
+                           f"{cfg.front_x_m} m) over/into the table; minimum is {cfg.front_x_m + 0.03:.2f}")
+        max_travel = float(prm.get("max_travel_m", self.cfg["dock_max_travel_m"]))
+        timeout = float(prm.get("timeout_s", self.cfg["dock_timeout_s"]))
+        if self.cfg["require_stowed_arms"]:
+            ok, msg = self.arms_stowed()
+            if not ok:
+                return Outcome(False, "arms_not_stowed", msg)
+        t_wait = time.monotonic() + 15.0  # a fresh node can take several seconds to discover the cloud
+        while (self._cloud is None or self._scan is None) and time.monotonic() < t_wait:
+            time.sleep(0.1)
+        edge, lid, support, problem = self._dock_measure(cfg)
+        data = {"start_edge_m": edge, "start_lidar_m": lid, "support": support, "gap_m": cfg.gap_m, "edge_x_m": cfg.edge_x_m}
+        if problem:
+            return Outcome(False, "no_sensor", problem, data)
+        table_z = edge_height(self._dock_points, edge, cfg) if edge is not None else None
+        data["table_z_m"] = None if table_z is None else round(table_z, 3)
+        angle = edge_angle(self._dock_points, edge, cfg) if edge is not None else None
+        data["edge_angle_deg"] = None if angle is None else round(math.degrees(angle), 1)
+        station = prm.get("station")
+        station_problem = ""
+        if station:
+            station_problem = check_station(edge, table_z, angle, **{k: float(v) for k, v in station.items()})
+            data["station_check"] = station_problem or "ok"
+        if under:
+            rem0 = None if edge is None else edge - cfg.edge_x_m
+            if lid is not None:
+                rem0 = lid - cfg.base_front_x_m - cfg.base_gap_m if rem0 is None else min(rem0, lid - cfg.base_front_x_m - cfg.base_gap_m)
+        else:
+            rem0 = remaining(edge, lid, cfg)
+        if prm.get("measure_only"):
+            return Outcome(True, "measured", f"station check: {data.get('station_check', 'none given')}; "
+                           f"edge angle {data['edge_angle_deg']} deg, table z {data['table_z_m']} m; "
+                           f"camera edge {edge if edge is None else round(edge, 3)} m "
+                           f"({support} pts), lidar {lid if lid is None else round(lid, 3)} m, "
+                           f"would drive {None if rem0 is None else round(rem0, 3)} m", data)
+        if edge is None:
+            return Outcome(False, "no_table", f"depth camera sees no table ahead ({support} pts); lidar {lid}", data)
+        if under and not station:
+            return Outcome(False, "no_station", "docking under a table needs a 'station' profile (edge distance, height, angle)", data)
+        # square up to the table if only the angle is off (placed by hand, or nav2 arrived a little skewed)
+        if (station_problem and "squarely" in station_problem and prm.get("align", True)
+                and angle is not None and abs(math.degrees(angle)) <= 20.0):
+            near = self._nearest_lidar_any()
+            if edge < 0.50:
+                return Outcome(False, "too_close_to_turn", f"edge at {edge:.2f} m is inside the arms' turning radius (0.46 m)", data)
+            if near is None or near < 0.30:
+                return Outcome(False, "too_close_to_turn", f"lidar return {near} m from the base: not turning", data)
+            ok, msg = self._turn_by(-angle)
+            data["align"] = msg
+            if not ok:
+                return Outcome(False, "align_failed", msg, data)
+            time.sleep(1.0)  # fresh cloud after the turn
+            edge, lid, support, problem = self._dock_measure(cfg)
+            if problem:
+                return Outcome(False, "no_sensor", problem, data)
+            table_z = edge_height(self._dock_points, edge, cfg) if edge is not None else None
+            angle = edge_angle(self._dock_points, edge, cfg) if edge is not None else None
+            data.update({"start_edge_m": edge, "start_lidar_m": lid, "table_z_m": table_z,
+                         "edge_angle_deg": None if angle is None else round(math.degrees(angle), 1)})
+            station_problem = check_station(edge, table_z, angle, **{k: float(v) for k, v in station.items()})
+            if not station_problem and angle is not None and abs(math.degrees(angle)) > 3.0:
+                station_problem = f"still {math.degrees(angle):+.1f} deg off square after aligning"
+            data["station_check"] = station_problem or "ok after align"
+            if under:
+                rem0 = None if edge is None else edge - cfg.edge_x_m
+                if lid is not None and rem0 is not None:
+                    rem0 = min(rem0, lid - cfg.base_front_x_m - cfg.base_gap_m)
+            else:
+                rem0 = remaining(edge, lid, cfg)
+        if station_problem:
+            return Outcome(False, "wrong_table", f"not the expected table: {station_problem}", data)
+        if under and edge < cfg.camera_trust_x_m:
+            return Outcome(False, "too_close", f"table edge {edge:.2f} m is already inside camera_trust_x_m; undock first", data)
+        if under and cfg.edge_x_m < cfg.front_x_m and not arms_clear_of(table_z, cfg):
+            return Outcome(False, "arms_would_hit", f"tabletop at z={table_z} m is in the folded arms' band "
+                           f"({cfg.arm_z_min_m}-{cfg.arm_z_max_m} m): not driving under it", data)
+        if rem0 > max_travel:
+            return Outcome(False, "too_far", f"table edge {edge:.2f} m: would drive {rem0:.2f} m > max_travel_m {max_travel}", data)
+        p0 = self.robot_pose("odom")
+        if p0 is None:
+            return Outcome(False, "no_pose", "no map->base_link TF", data)
+        x0, y0, yaw0 = p0
+        trail = [p0]
+        t_end = time.monotonic() + timeout
+        reason, travelled, rem = "docked", 0.0, rem0
+        stale_since, pauses = None, 0
+        target_travel = rem0  # edge mode: odometry distance to drive, refined while the camera sees the edge
+        target_cap = (rem0 or 0.0) + 0.05   # never drive further than first measured (+5 cm)
+        max_travel = min(max_travel, target_cap) if under else max_travel
+        last_edge, last_edge_travel = data.get("start_edge_m"), 0.0
+        rejected_edges = 0
+        try:
+            while True:
+                self._check_stop()
+                edge, lid, support, problem = self._dock_measure(cfg)
+                if problem:
+                    # depth cloud late (it runs ~2-4 Hz on a loaded Jetson): hold still and wait for a
+                    # fresh one rather than drive on old data; give up after 3 s
+                    self.cmd_pub.publish(Twist())
+                    now = time.monotonic()
+                    if stale_since is None:
+                        stale_since, pauses = now, pauses + 1
+                    if now - stale_since > 3.0:
+                        reason = "no_sensor"
+                        data["sensor_problem"] = problem
+                        break
+                    time.sleep(0.05)
+                    continue
+                stale_since = None
+                p = self.robot_pose("odom")
+                if p is None:
+                    reason = "no_pose"
+                    break
+                if math.hypot(p[0] - trail[-1][0], p[1] - trail[-1][1]) >= 0.01:
+                    trail.append(p)
+                travelled = (p[0] - x0) * math.cos(yaw0) + (p[1] - y0) * math.sin(yaw0)
+                if under:
+                    # the camera edge is trusted only while it's beyond camera_trust_x_m; after that the
+                    # last good measurement + odometry finish the approach. The lidar (base corridor)
+                    # stops it for anything low in front of the base at any time.
+                    if edge is not None and edge >= cfg.camera_trust_x_m:
+                        # accept only readings consistent with the last one minus the distance driven:
+                        # a far surface appearing once the near edge leaves the view is not the edge
+                        pred = None if last_edge is None else last_edge - (travelled - last_edge_travel)
+                        if pred is None or abs(edge - pred) <= 0.04:
+                            target_travel = min(target_cap, travelled + (edge - cfg.edge_x_m))
+                            last_edge, last_edge_travel = edge, travelled
+                        else:
+                            rejected_edges += 1
+                    rem = target_travel - travelled
+                    if lid is not None:
+                        rem = min(rem, lid - cfg.base_front_x_m - cfg.base_gap_m)
+                else:
+                    rem = remaining(edge, lid, cfg)
+                    if edge is None and (rem is None or rem > 0.0):
+                        reason = "lost_table"  # camera lost the edge: don't drive blind on lidar alone
+                        break
+                drift = math.degrees(abs(math.atan2(math.sin(p[2] - yaw0), math.cos(p[2] - yaw0))))
+                if rem <= 0.0:
+                    break
+                if travelled > max_travel:
+                    reason = "max_travel"
+                    break
+                if drift > float(self.cfg["dock_max_yaw_drift_deg"]):
+                    reason = "yaw_drift"
+                    break
+                if time.monotonic() > t_end:
+                    reason = "timeout"
+                    break
+                cmd = Twist()
+                cmd.linear.x = approach_speed(rem, cfg)
+                cmd.angular.z = max(-0.15, min(0.15, 1.5 * math.atan2(math.sin(yaw0 - p[2]), math.cos(yaw0 - p[2]))))
+                self.cmd_pub.publish(cmd)
+                progress(min(1.0, travelled / max(rem0, 1e-3)))
+                time.sleep(0.05)
+        finally:
+            self.zero_base(1.0)
+        time.sleep(0.3)
+        p1 = self.robot_pose("odom") or p0
+        travelled = (p1[0] - x0) * math.cos(yaw0) + (p1[1] - y0) * math.sin(yaw0)
+        edge, lid, support, _ = self._dock_measure(cfg)
+        final_gap = None if edge is None and lid is None else round(min(v for v in (edge, lid) if v is not None) - cfg.front_x_m, 3)
+        if under:
+            data["target_travel_m"] = round(target_travel, 3)
+            data["rejected_edge_readings"] = rejected_edges
+            data["final_edge_x_est_m"] = round(data["start_edge_m"] - travelled, 3) if data["start_edge_m"] else None
+        self._last_dock = (p0, p1)
+        self._dock_trail = trail + [p1]
+        try:  # lets a later mission undock (odom frame: valid while the same bringup is running)
+            Path(self.cfg["log_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
+            (Path(self.cfg["log_dir"]).expanduser() / "last_dock.json").write_text(json.dumps(
+                {"t": time.time(), "frame": "odom", "start": p0, "end": p1, "trail": self._dock_trail}))
+        except OSError:
+            pass
+        data.update({"pauses_for_stale_cloud": pauses, "travelled_m": round(travelled, 3), "final_edge_m": edge, "final_lidar_m": lid,
+                     "final_gap_m": final_gap, "start_pose": p0, "end_pose": p1})
+        ok = reason == "docked"
+        if under:
+            return Outcome(ok, reason, f"drove {travelled:.3f} m of {target_travel:.3f}; table edge now ~{data['final_edge_x_est_m']} m "
+                           f"in front of base_link (target {cfg.edge_x_m}); lidar base corridor {lid}", data)
+        return Outcome(ok, reason, f"drove {travelled:.3f} m; gap to table {final_gap} m (target {cfg.gap_m})", data)
+
+    def run_undock(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """Reverse straight back along the last dock's path (space the robot just occupied; the lidar
+        can't see behind). params: distance_m (default: the whole docked distance), speed."""
+        prm = task.get("params") or {}
+        if self._last_dock is None:
+            # a dock from an earlier mission: only if recent and the robot hasn't moved since
+            f = Path(self.cfg["log_dir"]).expanduser() / "last_dock.json"
+            try:
+                d = json.loads(f.read_text())
+            except (OSError, ValueError):
+                return Outcome(False, "no_dock", "undock needs a dock step earlier in this mission (or a recent last_dock.json)")
+            here = self.robot_pose("odom")
+            end = tuple(d["end"])
+            if here is None or time.time() - float(d["t"]) > 1800:
+                return Outcome(False, "no_dock", "last_dock.json is older than 30 min or no pose")
+            off = math.hypot(here[0] - end[0], here[1] - end[1])
+            dyaw = math.degrees(abs(math.atan2(math.sin(here[2] - end[2]), math.cos(here[2] - end[2]))))
+            if off > 0.03 or dyaw > 3.0:
+                return Outcome(False, "no_dock", f"robot moved {off:.3f} m / {dyaw:.1f} deg since the last dock")
+            self._last_dock = (tuple(d["start"]), end)
+            self._dock_trail = [tuple(q) for q in d["trail"]]
+        p0, p1 = self._last_dock
+        docked = (p1[0] - p0[0]) * math.cos(p0[2]) + (p1[1] - p0[1]) * math.sin(p0[2])
+        want = float(prm.get("distance_m", docked))
+        speed = min(0.06, float(prm.get("speed", 0.05)))
+        p = self.robot_pose("odom")
+        if p is None:
+            return Outcome(False, "no_pose", "no map->base_link TF")
+        trail = self._dock_trail or straight_trail(p0, p1)
+        allowed = backoff_distance(trail, p, OB15_FOOTPRINT, max_dist=max(0.0, want), margin=0.03,
+                                   side_tolerance=0.015)
+        data = {"docked_m": round(docked, 3), "wanted_m": round(want, 3), "allowed_m": allowed}
+        if allowed < 0.02:
+            return Outcome(False, "no_space", f"pose has moved off the docking lane; reverse allowed {allowed} m", data)
+        xs, ys, yaw0 = p
+        ux, uy = -math.cos(yaw0), -math.sin(yaw0)
+        t_end = time.monotonic() + allowed / speed * 3.0 + 5.0
+        reason, moved = "undocked", 0.0
+        try:
+            while True:
+                self._check_stop()
+                q = self.robot_pose("odom")
+                if q is None:
+                    reason = "no_pose"
+                    break
+                moved = (q[0] - xs) * ux + (q[1] - ys) * uy
+                lateral = abs(-(q[0] - xs) * uy + (q[1] - ys) * ux)
+                if moved >= allowed - 0.01:
+                    break
+                if lateral > 0.03:
+                    reason = "lateral_drift"
+                    break
+                if time.monotonic() > t_end:
+                    reason = "timeout"
+                    break
+                cmd = Twist()
+                cmd.linear.x = -speed
+                cmd.angular.z = max(-0.15, min(0.15, 1.5 * math.atan2(math.sin(yaw0 - q[2]), math.cos(yaw0 - q[2]))))
+                self.cmd_pub.publish(cmd)
+                progress(min(1.0, moved / max(allowed, 1e-3)))
+                time.sleep(0.05)
+        finally:
+            self.zero_base(1.0)
+        data["moved_m"] = round(moved, 3)
+        return Outcome(reason == "undocked", reason, f"reversed {moved:.3f} m of {allowed:.3f} m allowed", data)
+
+    # ── station (tagless, shape-matching) ────────────────────────────────────
+    def latch_estop(self, why: str) -> bool:
+        """Latch safety_monitor's e-stop through its service (publishing /e_stop does not latch)."""
+        if not self.estop_cli.wait_for_service(timeout_sec=1.0):
+            self.get_logger().error(f"e-stop requested ({why}) but /safety_monitor/set_estop is not available")
+            return False
+        req = SetBool.Request()
+        req.data = True
+        r = self._wait(self.estop_cli.call_async(req), 2.0)
+        ok = bool(r is not None and r.success)
+        self.get_logger().error(f"e-stop latched ({why}): {ok}")
+        return ok
+
+    def _odom_at(self, stamp) -> tuple[float, float, float] | None:
+        """base_link in odom at a message stamp (the pose the sensor data belongs to); latest if the buffer lacks it."""
+        try:
+            t = self.tf.lookup_transform("odom", "base_link", Time.from_msg(stamp), Duration(seconds=0.05)).transform
+            q = t.rotation
+            return t.translation.x, t.translation.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        except Exception:
+            return self.robot_pose("odom")
+
+    def _station_lidar(self) -> np.ndarray | None:
+        scan = self._scan
+        if scan is None:
+            return None
+        try:
+            ts, tyaw = self._tf2d("base_link", scan.header.frame_id)
+        except Exception:
+            return None
+        return scan_to_xy(scan.ranges, scan.angle_min, scan.angle_increment, scan.range_min, scan.range_max,
+                          ts.translation.x, ts.translation.y, tyaw)
+
+    def _station_depth(self, cloud) -> np.ndarray | None:
+        """The self-filtered cloud in base_link, cropped to what matters and thinned (CPU only)."""
+        try:
+            t, _ = self._tf2d("base_link", cloud.header.frame_id)
+        except Exception:
+            return None
+        q = t.rotation
+        rot = quat_to_rot(q.x, q.y, q.z, q.w)
+        pts = point_cloud2.read_points_numpy(cloud, field_names=("x", "y", "z"), skip_nans=True)
+        if len(pts) > 30000:        # thin BEFORE the transform / crop: the Orin is ~4x slower than a PC
+            pts = pts[:: int(math.ceil(len(pts) / 30000))]
+        pb = pts @ rot.T + np.array([t.translation.x, t.translation.y, t.translation.z])
+        keep = (pb[:, 2] >= 0.05) & (pb[:, 2] <= 1.6) & (pb[:, 0] >= -0.3) & (np.hypot(pb[:, 0], pb[:, 1]) <= 2.6)
+        pb = pb[keep]
+        if len(pb) > 20000:
+            pb = pb[:: int(math.ceil(len(pb) / 20000))]
+        return pb
+
+    def run_station(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """Tagless dock at a taught station: from its predock pose, localise by matching the table's own shape
+        (legs, edge, tabletop height) to the signature taught at the policy's pose, then drive straight in (see
+        station.py for the rules). params: station (name in stations.yaml), measure_only (localise, never move),
+        undock_on_fail (reverse along the trail after a failure; default true)."""
+        prm = task.get("params") or {}
+        name = str(prm.get("station", ""))
+        try:
+            st = resolve_station(name, self.cfg["stations_file"])
+            sig_t = st.load_signature(False)
+            try:
+                sig_p = st.load_signature(True)
+            except StationError:
+                sig_p = None
+        except (StationError, OSError, ValueError) as exc:
+            return Outcome(False, getattr(exc, "reason", "no_station"), str(exc))
+        # acq_window_s: stationary phases need acq_n fixes within this window. A fix takes ~1.8 s on the
+        # Orin Nano (vs ~0.4 s on PC1), so the planner's 4 s default can never be met on the robot.
+        scfg = StationConfig(tol_xy_m=st.tol_xy_m, tol_yaw_deg=st.tol_yaw_deg,
+                             acq_window_s=float(prm.get("acq_window_s", 12.0)))
+        loc = StationLocalizer(sig_t, sig_p, st.predock_offset, scfg.shape)
+        data: dict[str, Any] = {"station": name, "predock_signature": sig_p is not None}
+        if self.cfg["require_stowed_arms"]:
+            ok, msg = self.arms_stowed()
+            if not ok:
+                return Outcome(False, "arms_not_stowed", msg, data)
+        t_wait = time.monotonic() + 15.0
+        while (self._cloud is None or self._scan is None) and time.monotonic() < t_wait:
+            time.sleep(0.1)
+        if self._cloud is None or self._scan is None:
+            return Outcome(False, "no_sensor", "no depth cloud / lidar scan received", data)
+
+        if prm.get("measure_only"):
+            return self._station_measure(loc, st, scfg, data)
+
+        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3]))
+        last_good = None            # last reliable fix pose: the guess for the next fix while no consensus exists yet
+        n_fix = 0
+        planner = StationPlanner(scfg, time.monotonic())
+        p0 = self.robot_pose("odom")
+        if p0 is None:
+            work.close()
+            return Outcome(False, "no_pose", "no odom->base_link TF", data)
+        trail = [p0]
+        last_cloud, depth = None, None
+        action = None
+        t_end = time.monotonic() + scfg.timeout_s + 10.0
+        try:
+            while True:
+                self._check_stop()
+                now = time.monotonic()
+                if now > t_end:
+                    action = planner.step(Obs(now, trail[-1], None, 99.0))
+                    break
+                cloud = self._cloud
+                if cloud is not None and cloud is not last_cloud:       # new depth data: thin it and queue a fix
+                    last_cloud = cloud
+                    t_d = time.perf_counter()
+                    depth = self._station_depth(cloud)
+                    t_depth = time.perf_counter() - t_d
+                    odom_stamp = self._odom_at(cloud.header.stamp)
+                    lid = self._station_lidar()
+                    if depth is not None and lid is not None and odom_stamp is not None:
+                        # the multi-start search is only for the very first fix (or after a refused one); the
+                        # guess is then the last reliable fix, not the predock offset
+                        guess = planner.rel or last_good or st.predock_offset
+                        work.submit((lid, depth, guess, planner.target_in_odom is None and last_good is None,
+                                     odom_stamp, self._cloud_t, t_depth))
+                res = work.take()
+                fixobs = None
+                if res is not None:
+                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_), fx = res
+                    fixobs = FixObs(fx, odom_stamp, t_cloud)
+                    n_fix += 1
+                    last_good = fx.pose if fx.reliable else None
+                    if not fx.reliable:
+                        self.get_logger().info(f"[{task.get('id','station')}] fix refused: {fx.summary()}")
+                    if not fx.reliable or n_fix % 5 == 1:
+                        tm = fx.timing
+                        self.get_logger().info(
+                            f"[{task.get('id','station')}] fix timing: depth conversion {t_depth_*1000:.0f} ms, live "
+                            f"{tm.get('live', 0)*1000:.0f}, icp {tm.get('icp', 0)*1000:.0f} ({tm.get('starts', 1)} start(s)), "
+                            f"eval {tm.get('eval', 0)*1000:.0f}, height {tm.get('height', 0)*1000:.0f} ms")
+                odom = self.robot_pose("odom")
+                if odom is None:
+                    action = planner._fail("no_pose", "no odom->base_link TF")
+                    break
+                if math.hypot(odom[0] - trail[-1][0], odom[1] - trail[-1][1]) >= 0.01 or abs(odom[2] - trail[-1][2]) > 0.05:
+                    trail.append(odom)
+                lid_now = self._station_lidar()
+                rel = planner.rel or st.predock_offset
+                sc = check_stops(lid_now if lid_now is not None else np.zeros((0, 2)),
+                                 depth if depth is not None else np.zeros((0, 3)), rel, sig_t, scfg.shape)
+                age = time.monotonic() - self._cloud_t
+                if lid_now is None or depth is None:
+                    age = max(age, 99.0)
+                action = planner.step(Obs(now, odom, fixobs, age, sc.lidar, sc.camera, sc.turn_strict, sc.turn_expected))
+                if action.done:
+                    break
+                cmd = Twist()
+                # hard clamp, whatever the planner or mission params say: forward only (undock is a
+                # separate step), <= 0.05 m/s, |yaw rate| <= 0.15 rad/s
+                cmd.linear.x = min(0.05, max(0.0, float(action.v)))
+                cmd.angular.z = min(0.15, max(-0.15, float(action.w)))
+                self.cmd_pub.publish(cmd)
+                if planner.d0:
+                    progress(max(0.0, min(1.0, planner.path / planner.d0)))
+                time.sleep(0.05)
+        finally:
+            work.close()
+            self.zero_base(1.0)
+        time.sleep(0.3)
+        p1 = self.robot_pose("odom") or trail[-1]
+        trail.append(p1)
+        self._last_dock, self._dock_trail = (p0, p1), trail
+        try:
+            Path(self.cfg["log_dir"]).expanduser().mkdir(parents=True, exist_ok=True)
+            (Path(self.cfg["log_dir"]).expanduser() / "last_dock.json").write_text(json.dumps(
+                {"t": time.time(), "frame": "odom", "start": p0, "end": p1, "trail": trail}))
+        except OSError:
+            pass
+        data.update(action.data)
+        data.update({"start_pose": p0, "end_pose": p1, "reason": action.reason})
+        if action.ok:
+            return Outcome(True, "docked", action.message, data)
+        if action.reason in self.cfg["station_estop_reasons"]:
+            data["estop_latched"] = self.latch_estop(f"station {name}: {action.reason}")
+        elif prm.get("undock_on_fail", True) and planner.path > 0.02:
+            try:
+                r = self.run_undock({"params": {}}, lambda _p: None)
+                data["retreat"] = {"ok": r.ok, "reason": r.reason, "message": r.message}
+            except StopRequested:
+                raise
+            except Exception as exc:    # never let the retreat hide the original failure
+                data["retreat"] = {"ok": False, "reason": "exception", "message": repr(exc)}
+        return Outcome(False, action.reason, action.message, data)
+
+    def _station_measure(self, loc: StationLocalizer, st, scfg: StationConfig, data: dict) -> Outcome:
+        """measure_only: localise a few times without moving and report the pose error to the taught target."""
+        fixes = []
+        t_end = time.monotonic() + 8.0
+        last = None
+        while time.monotonic() < t_end and len(fixes) < 5:
+            self._check_stop()
+            cloud = self._cloud
+            if cloud is None or cloud is last:
+                time.sleep(0.05)
+                continue
+            last = cloud
+            t_d = time.perf_counter()
+            depth, lid = self._station_depth(cloud), self._station_lidar()
+            t_depth = time.perf_counter() - t_d
+            if depth is None or lid is None:
+                continue
+            guess = fixes[-1].pose if fixes and fixes[-1].reliable else st.predock_offset
+            t_f = time.perf_counter()
+            fx = loc.fix(lid, depth, guess, search=not (fixes and fixes[-1].reliable))      # search: first fix only
+            tm = fx.timing
+            self.get_logger().info(f"[station measure] fix {len(fixes) + 1}: {time.perf_counter() - t_f:.2f} s (depth "
+                                   f"conversion {t_depth*1000:.0f} ms, icp {tm.get('icp', 0)*1000:.0f} ms, "
+                                   f"{tm.get('starts', 1)} start(s))")
+            fixes.append(fx)
+        if not fixes:
+            return Outcome(False, "no_sensor", "no usable cloud/scan", data)
+        good = [f for f in fixes if f.reliable]
+        data["fixes"] = [f.summary() for f in fixes]
+        if len(good) < 3:
+            return Outcome(False, "localization", "; ".join(sorted({r for f in fixes for r in f.reasons}))[:400] or "unreliable", data)
+        xs = [f.pose[0] for f in good]
+        ys = [f.pose[1] for f in good]
+        th = [f.pose[2] for f in good]
+        pose = (float(np.median(xs)), float(np.median(ys)), float(np.median(th)))
+        data["pose_in_target_frame"] = pose
+        return Outcome(True, "measured", f"robot is ({pose[0]*1000:+.0f}, {pose[1]*1000:+.0f}) mm, "
+                       f"{math.degrees(pose[2]):+.1f} deg from the taught pose ({len(good)}/{len(fixes)} fixes reliable)", data)
+
     def run_wait(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         secs = float((task.get("params") or {}).get("seconds", 1.0))
         t0 = time.monotonic()
@@ -455,7 +1109,8 @@ class MissionNode(Node):
         self.get_logger().info(f"Mission {name}: {len(graph['subtasks'])} subtasks, log {self.run_dir}")
         record = run_and_restore(
             graph,
-            {"nav2": self.run_nav, "policy": self.run_policy, "wait": self.run_wait},
+            {"nav2": self.run_nav, "policy": self.run_policy, "wait": self.run_wait,
+             "dock": self.run_dock, "undock": self.run_undock, "station": self.run_station},
             self.restore,
             on_event=self.emit,
             on_replan=self.replan,

@@ -90,7 +90,7 @@ class Explorer(Node):
         p("footprint", "")                  # Nav2 footprint string; default = OB15_FOOTPRINT
         p("require_stowed_arms", True)
         p("stowed_left", [0.27, 1.78, 1.66, 1.25, 0.14])
-        p("stowed_right", [-0.38, -1.77, 1.65, 1.18, -0.02])
+        p("stowed_right", [-0.38, -1.77, 1.65, -1.18, -0.02])  # j4 sign flipped with the 2026-12-04 direction fix (ee224ab)
         p("stowed_tolerance_rad", 0.35)
         p("cmd_vel_topic", "/cmd_vel_raw")
         self.cfg = {k: self.get_parameter(k).value for k in (

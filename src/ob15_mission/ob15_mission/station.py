@@ -1,0 +1,606 @@
+"""Station docking without tags: the station file and the (pure) approach planner (no ROS).
+
+A *station* is a table the policy was recorded at. ``teach_station`` saves, with the robot placed by hand at
+the exact recording pose, a shape signature (see shape_match.py) and a second one at the predock pose
+~0.7 m straight back. The ``station`` dock backend then drives predock -> target by shape matching alone:
+no SLAM map, no tags.
+
+~/ob15_missions/stations.yaml::
+
+    stations:
+      - name: packing
+        region: packing_zone               # zone name (informational / for the nav stack)
+        predock:                           # where nav2 should leave the robot: map pose 0.6-0.8 m out
+          waypoint: packing_predock        # a name in waypoints.yaml, or x / y / yaw_deg below
+          x: 1.25
+          y: -0.40
+          yaw_deg: 90.0
+          frame_id: map
+        predock_offset: {x: -0.70, y: 0.0, yaw_deg: 0.0}   # predock pose in the TARGET frame
+        target: {x: 0.0, y: 0.0, yaw_deg: 0.0, taught: true}  # the taught pose is the origin of its own frame
+        signature: stations/packing.npz
+        predock_signature: stations/packing_predock.npz
+        tolerance: {xy_m: 0.02, yaw_deg: 2.0}
+        policy_profile: blockpass
+        checks: {see_table_at_predock: true, table_z_m: 0.742}
+        taught: {time: ..., frames: 30, ...}
+
+Planner: ``StationPlanner.step(obs) -> Action`` is a pure state machine. The caller (mission_node.run_station)
+feeds it odometry, localization fixes, sensor age and the stop-rule verdicts, and publishes its (v, w).
+Rules (all enforced here): forward + turn-in-place only (no strafe); a lateral error is only corrected from
+>= 0.5 m out (turn -> short drive -> turn back -> re-localise, at most 2 tries); the target is the FIXED taught
+pose; the total distance driven never exceeds the first measured distance + 5 cm; speed <= 0.05 m/s dropping to
+0.02 within 0.15 m; yaw rate <= 0.15 rad/s; a stale cloud pauses (fail after 3 s); localisation unreliable
+for > 1 s fails; any stop rule fails; nothing is ever guessed.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
+
+import numpy as np
+
+from ob15_mission.shape_match import (Fix, Pose, ShapeConfig, Signature, compose, consistent, inverse, localize,
+                                      turn_clearance, unexpected_in_envelope, unexpected_lidar_ahead, wrap)
+
+DEFAULT_FILE = os.path.expanduser("~/ob15_missions/stations.yaml")
+
+
+# ── station file ──────────────────────────────────────────────────────────────
+class StationError(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass
+class Station:
+    name: str
+    region: str = ""
+    predock: dict[str, Any] = field(default_factory=dict)          # waypoint name and/or map pose
+    predock_offset: Pose = (-0.70, 0.0, 0.0)                       # predock pose in the target frame
+    tol_xy_m: float = 0.02
+    tol_yaw_deg: float = 2.0
+    policy_profile: str = ""
+    checks: dict[str, Any] = field(default_factory=dict)
+    signature: str = ""
+    predock_signature: str = ""
+    taught: dict[str, Any] = field(default_factory=dict)
+    base_dir: Path = Path(".")
+
+    def sig_path(self, predock: bool = False) -> Path:
+        rel = self.predock_signature if predock else self.signature
+        if not rel:
+            raise StationError("no_signature", f"station {self.name!r} has no {'predock ' if predock else ''}signature; "
+                               f"run teach_station {self.name}{' --predock' if predock else ''}")
+        p = Path(rel).expanduser()
+        return p if p.is_absolute() else self.base_dir / p
+
+    def load_signature(self, predock: bool = False) -> Signature:
+        p = self.sig_path(predock)
+        if not p.exists():
+            raise StationError("no_signature", f"signature file {p} is missing")
+        return Signature.load(p)
+
+
+def _pose_yaw(d: Mapping[str, Any]) -> float:
+    if "yaw" in d:
+        return float(d["yaw"])
+    return math.radians(float(d.get("yaw_deg", 0.0)))
+
+
+def parse_stations(data: Mapping[str, Any] | None, base_dir: Path = Path(".")) -> dict[str, Station]:
+    out: dict[str, Station] = {}
+    for e in (data or {}).get("stations") or []:
+        name = str(e.get("name", "")).strip()
+        if not name:
+            continue
+        off = e.get("predock_offset") or {}
+        tol = e.get("tolerance") or {}
+        pre = dict(e.get("predock") or {})
+        offset = (float(off.get("x", -0.70)), float(off.get("y", 0.0)), _pose_yaw(off))
+        if not all(math.isfinite(v) for v in offset):
+            raise StationError("rejected", f"station {name!r}: predock_offset is not finite")
+        out[name] = Station(
+            name=name, region=str(e.get("region", "") or ""), predock=pre, predock_offset=offset,
+            tol_xy_m=float(tol.get("xy_m", 0.02)), tol_yaw_deg=float(tol.get("yaw_deg", 2.0)),
+            policy_profile=str(e.get("policy_profile", "") or ""), checks=dict(e.get("checks") or {}),
+            signature=str(e.get("signature", "") or ""), predock_signature=str(e.get("predock_signature", "") or ""),
+            taught=dict(e.get("taught") or {}), base_dir=base_dir)
+    return out
+
+
+def load_stations(path: str | Path = DEFAULT_FILE) -> dict[str, Station]:
+    p = Path(path).expanduser()
+    if not p.exists():
+        return {}
+    return parse_stations(yaml.safe_load(p.read_text(encoding="utf-8")), p.parent)
+
+
+def resolve_station(name: str, path: str | Path = DEFAULT_FILE) -> Station:
+    st = load_stations(path)
+    if name not in st:
+        raise StationError("rejected", f"unknown station {name!r}; known: {', '.join(sorted(st)) or '(none taught)'}")
+    return st[name]
+
+
+def upsert_station(path: str | Path, name: str, **fields: Any) -> dict[str, Any]:
+    """Create the station entry, or merge `fields` (top-level keys of the YAML entry) into it, keeping everything else
+    in the file. Atomic write. Returns the entry."""
+    p = Path(path).expanduser()
+    data: dict[str, Any] = {}
+    if p.exists():
+        data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    entries = [dict(e) for e in (data.get("stations") or [])]
+    cur = next((e for e in entries if str(e.get("name")) == name), None)
+    if cur is None:
+        cur = {"name": name}
+        entries.append(cur)
+    cur.update({k: v for k, v in fields.items() if v is not None})
+    data["stations"] = entries
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
+    with os.fdopen(fd, "w") as fh:
+        yaml.safe_dump(data, fh, sort_keys=False)
+    os.replace(tmp, p)
+    return cur
+
+
+# ── planner ───────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class StationConfig:
+    # motion limits (spec)
+    speed: float = 0.05
+    min_speed: float = 0.02
+    slow_zone_m: float = 0.15
+    max_yaw_rate: float = 0.15
+    min_turn_rate: float = 0.06
+    heading_gain: float = 1.5
+    turn_tol_deg: float = 1.0
+    turn_big_deg: float = 3.0           # turns larger than this need the whole 0.46 m circle empty
+    # target
+    tol_xy_m: float = 0.02
+    tol_yaw_deg: float = 2.0
+    stop_margin_m: float = 0.004        # stop this short of the target (command latency)
+    lat_ok_m: float = 0.015             # start the straight drive only inside this lateral error ...
+    yaw_ok_deg: float = 1.5             # ... and this heading error
+    lat_abort_m: float = 0.035          # during the straight drive: more than this off the line -> stop, re-decide
+    drive_yaw_abort_deg: float = 4.0
+    # lateral correction: turn -> short drive -> turn back
+    min_out_for_lateral_m: float = 0.5
+    leg_max_deg: float = 15.0
+    leg_min_m: float = 0.12
+    rem_after_leg_min_m: float = 0.25
+    max_corrections: int = 2            # lateral turn/drive/turn tries
+    max_turn_fixes: int = 2             # heading-only turns in place
+    lat_tolerable_m: float = 0.016      # when a lateral error can no longer be corrected, this much is still driven
+    yaw_tolerable_deg: float = 1.8
+    max_reapproach: int = 1
+    # start / caps
+    start_min_m: float = 0.25
+    start_max_m: float = 1.2
+    cap_extra_m: float = 0.05
+    timeout_s: float = 120.0
+    # sensing
+    max_cloud_age_s: float = 0.8
+    no_sensor_fail_s: float = 3.0
+    bad_fix_fail_s: float = 1.0
+    settle_s: float = 1.0
+    acq_n: int = 3                      # stationary phases: this many mutually consistent fixes are averaged (median)
+    acq_window_s: float = 4.0           # ... within this long, else fail
+    shape: ShapeConfig = field(default_factory=ShapeConfig)
+
+
+def approach_speed(rem: float, cfg: StationConfig) -> float:
+    if rem <= 0.0:
+        return 0.0
+    if rem >= cfg.slow_zone_m:
+        return cfg.speed
+    return max(cfg.min_speed, cfg.speed * rem / cfg.slow_zone_m)
+
+
+@dataclass
+class FixObs:
+    """A localisation result with the odometry pose at the moment of the sensor data."""
+    fix: Fix
+    odom: Pose
+    t: float                        # monotonic time it was received
+
+
+@dataclass
+class Obs:
+    t: float                        # monotonic now
+    odom: Pose                      # base_link in the odom frame now
+    fix: FixObs | None = None       # a NEW fix since the last step, else None
+    cloud_age_s: float = 0.0
+    lidar_stop: str = ""            # non-empty: a lidar return not in the signature is in the base corridor
+    camera_stop: str = ""           # non-empty: a depth point not in the expected occupancy is in the envelope
+    turn_clear_strict: bool = True      # the 0.46 m circle is empty
+    turn_clear_expected: bool = True    # ... or holds only things in the signature
+
+
+@dataclass
+class Action:
+    v: float = 0.0
+    w: float = 0.0
+    phase: str = ""
+    done: bool = False
+    ok: bool = False
+    reason: str = ""
+    message: str = ""
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+class StationPlanner:
+    """Pure state machine: feed `step` the latest observation, publish the (v, w) it returns until `done`."""
+
+    def __init__(self, cfg: StationConfig = StationConfig(), now: float = 0.0) -> None:
+        self.cfg = cfg
+        self.t0 = now
+        self.phase = "acquire"
+        self.target_in_odom: Pose | None = None      # the FIXED taught pose in the odom frame (refreshed by fixes only)
+        self.rel: Pose | None = None                 # robot in the target frame now (odom-propagated)
+        self.d0: float | None = None                 # first measured distance to the target
+        self.cap: float | None = None                # hard cap on the distance driven
+        self.path = 0.0
+        self.corrections = 0
+        self.turn_fixes = 0
+        self.reapproach = 0
+        self.bad_since: float | None = None
+        self.bad_reason = ""
+        self.stale_since: float | None = None
+        self.last_odom: Pose | None = None
+        self.last_fix_t: float | None = None
+        self.fresh_after = 0.0
+        self.goal_heading: float | None = None       # odom-frame heading goal while turning / driving
+        self.turn_size = 0.0
+        self.leg_len = 0.0
+        self.leg_start: Pose | None = None
+        self.after_turn = "wait_fix"
+        self.final = False
+        self.fixes_used = 0
+        self.fixes_rejected = 0
+        self.plan_note = ""
+        self.buf: list[tuple[Pose, Pose, float]] = []     # (target-in-odom, robot-in-target, t) of recent fixes
+        self.stat_start = now
+
+    # -- helpers ---------------------------------------------------------------
+    def _fail(self, reason: str, message: str, **data: Any) -> Action:
+        self.phase = "failed"
+        return Action(phase="failed", done=True, ok=False, reason=reason, message=message, data=self._data(data))
+
+    def _data(self, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        d: dict[str, Any] = {"d0_m": self.d0, "cap_m": self.cap, "path_m": round(self.path, 4),
+                             "corrections": self.corrections, "turn_fixes": self.turn_fixes, "reapproach": self.reapproach,
+                             "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
+                             "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
+                             "plan": self.plan_note}
+        d.update(extra or {})
+        return d
+
+    def _hold(self, phase: str | None = None) -> Action:
+        return Action(0.0, 0.0, phase or self.phase, data=self._data())
+
+    def _turn_cmd(self, odom: Pose) -> tuple[float, float]:
+        err = wrap(self.goal_heading - odom[2])
+        if abs(err) < math.radians(self.cfg.turn_tol_deg):
+            return 0.0, 0.0
+        w = math.copysign(max(self.cfg.min_turn_rate, min(self.cfg.max_yaw_rate, abs(err) * self.cfg.heading_gain)), err)
+        return 0.0, w
+
+    def _hold_heading(self, odom: Pose) -> float:
+        err = wrap(self.goal_heading - odom[2])
+        return max(-self.cfg.max_yaw_rate, min(self.cfg.max_yaw_rate, self.cfg.heading_gain * err))
+
+    # -- main ----------------------------------------------------------------------
+    def step(self, o: Obs) -> Action:
+        cfg = self.cfg
+        if self.phase in ("done", "failed"):
+            return Action(phase=self.phase, done=True, ok=self.phase == "done", data=self._data())
+        if o.t - self.t0 > cfg.timeout_s:
+            return self._fail("timeout", f"station docking took longer than {cfg.timeout_s:.0f} s")
+        # odometry path length (driving phases only)
+        if self.last_odom is not None and self.phase in ("leg", "approach"):
+            self.path += math.hypot(o.odom[0] - self.last_odom[0], o.odom[1] - self.last_odom[1])
+        self.last_odom = o.odom
+
+        # sensor staleness: pause, fail after no_sensor_fail_s
+        if o.cloud_age_s > cfg.max_cloud_age_s:
+            if self.stale_since is None:
+                self.stale_since = o.t
+            if o.t - self.stale_since > cfg.no_sensor_fail_s:
+                return self._fail("no_sensor", f"depth cloud older than {cfg.max_cloud_age_s} s for "
+                                  f"{o.t - self.stale_since:.1f} s")
+            return self._hold("paused_stale_cloud")
+        self.stale_since = None
+
+        # localisation fix
+        stationary = self.phase in ("acquire", "wait_fix", "settle")
+        ready = False
+        if o.fix is not None:
+            if stationary:
+                ready = self._take_stationary(o.fix, o.t)
+            else:
+                self._take_fix(o.fix)
+        if stationary:
+            if not ready and o.t - self.stat_start > cfg.acq_window_s:
+                return self._fail("localization", f"no {cfg.acq_n} mutually consistent reliable fixes within "
+                                  f"{cfg.acq_window_s:.0f} s: {self.bad_reason or 'no fix'}")
+        elif self.bad_since is not None and o.t - self.bad_since > cfg.bad_fix_fail_s:
+            return self._fail("localization", f"localization unreliable for {o.t - self.bad_since:.1f} s: {self.bad_reason}")
+        if self.target_in_odom is not None:
+            self.rel = compose(inverse(self.target_in_odom), o.odom)
+
+        # stop rules (they apply in every phase, before any motion is commanded)
+        if o.lidar_stop:
+            return self._fail("lidar_stop", f"lidar: {o.lidar_stop}")
+        if o.camera_stop:
+            return self._fail("camera_stop", f"camera: {o.camera_stop}")
+
+        if stationary:
+            return self._decide(o) if ready else self._hold()
+        if self.bad_since is not None:        # a fix was rejected: hold still until a good one arrives
+            return self._hold()
+
+        # cap: the target must still be reachable inside the travel cap (the target never grows)
+        if self.phase in ("leg", "approach") and self.cap is not None:
+            if self.path > self.cap + 1e-9:
+                return self._fail("travel_cap", f"drove {self.path:.3f} m, more than the cap {self.cap:.3f} m "
+                                  f"(first distance {self.d0:.3f} m + {cfg.cap_extra_m:.2f} m)")
+            if -self.rel[0] > (self.cap - self.path) + 0.005:
+                return self._fail("travel_cap", f"{-self.rel[0]:.3f} m still to go but only {self.cap - self.path:.3f} m left of "
+                                  f"the travel cap: the target would have to move away")
+
+        if self.phase in ("turn1", "turn2", "turn_fix"):
+            return self._turning(o)
+        if self.phase == "leg":
+            return self._leg(o)
+        if self.phase == "approach":
+            return self._approach(o)
+        return self._hold()
+
+    def _take_fix(self, fo: FixObs) -> bool:
+        """Moving phases: every reliable fix must agree with the pose predicted from the previous one + odometry
+        (jump rule); an accepted fix refreshes the fixed target pose in the odom frame."""
+        f = fo.fix
+        if not f.reliable:
+            self.fixes_rejected += 1
+            if self.bad_since is None:
+                self.bad_since = fo.t
+            self.bad_reason = "; ".join(f.reasons)[:300]
+            return False
+        pred = compose(inverse(self.target_in_odom), fo.odom)
+        ok, why = consistent(pred, f.pose, self.cfg.shape)
+        if not ok:
+            self.fixes_rejected += 1
+            if self.bad_since is None:
+                self.bad_since = fo.t
+            self.bad_reason = why
+            return False
+        self.target_in_odom = compose(fo.odom, inverse(f.pose))
+        self.fixes_used += 1
+        self.bad_since = None
+        self.last_fix_t = fo.t
+        return True
+
+    def _take_stationary(self, fo: FixObs, t: float) -> bool:
+        """Standing still (start, after a turn, final check): average cfg.acq_n mutually consistent reliable fixes taken
+        after the robot settled (the lateral position from the predock is only weakly observed, so one fix is not
+        trusted); the median becomes the fixed target pose. True once that has happened."""
+        cfg = self.cfg
+        f = fo.fix
+        if fo.t < self.fresh_after:
+            return False
+        if not f.reliable:
+            self.fixes_rejected += 1
+            self.bad_reason = "; ".join(f.reasons)[:300]
+            return False
+        tin = compose(fo.odom, inverse(f.pose))                     # target pose in the odom frame, from this fix
+        self.buf.append((tin, f.pose, fo.t))
+        self.buf = self.buf[-cfg.acq_n:]
+        if len(self.buf) < cfg.acq_n:
+            return False
+        xs = np.array([b[0][0] for b in self.buf])
+        ys = np.array([b[0][1] for b in self.buf])
+        th = np.array([wrap(b[0][2] - self.buf[-1][0][2]) for b in self.buf])
+        if (np.ptp(xs) > cfg.shape.jump_xy_m or np.ptp(ys) > cfg.shape.jump_xy_m
+                or np.ptp(th) > math.radians(cfg.shape.jump_yaw_deg)):
+            self.fixes_rejected += 1
+            self.bad_reason = (f"the last {cfg.acq_n} fixes disagree by {max(np.ptp(xs), np.ptp(ys))*100:.1f} cm / "
+                               f"{math.degrees(np.ptp(th)):.1f} deg")
+            return False
+        med = (float(np.median(xs)), float(np.median(ys)), wrap(float(np.median(th)) + self.buf[-1][0][2]))
+        if self.target_in_odom is not None:
+            pred = compose(inverse(self.target_in_odom), fo.odom)
+            ok, why = consistent(pred, compose(inverse(med), fo.odom), cfg.shape)
+            if not ok:
+                self.fixes_rejected += 1
+                self.bad_reason = why
+                self.buf.clear()
+                return False
+        self.target_in_odom = med
+        self.fixes_used += 1
+        self.bad_reason = ""
+        self.buf.clear()
+        return True
+
+    # -- phases ------------------------------------------------------------------
+    def _decide(self, o: Obs) -> Action:
+        """Stationary, with a fresh good fix: finish, correct, or drive."""
+        cfg = self.cfg
+        x, y, psi = self.rel
+        rem = -x
+        if self.d0 is None:
+            self.d0 = rem
+            if not (cfg.start_min_m <= rem <= cfg.start_max_m):
+                return self._fail("bad_start", f"the target is {rem:.2f} m away; docking starts "
+                                  f"{cfg.start_min_m}-{cfg.start_max_m} m out")
+            self.cap = rem + cfg.cap_extra_m
+        in_tol = (abs(x) <= cfg.tol_xy_m and abs(y) <= cfg.tol_xy_m and abs(psi) <= math.radians(cfg.tol_yaw_deg))
+        if self.phase in ("settle", "wait_fix", "acquire") and self.final and in_tol:
+            self.phase = "done"
+            return Action(phase="done", done=True, ok=True, reason="docked",
+                          message=f"at the taught pose within ({x*1000:+.0f}, {y*1000:+.0f}) mm, {math.degrees(psi):+.1f} deg",
+                          data=self._data())
+        if self.final:
+            # the approach ended and the final check missed: one re-approach, else fail
+            if self.reapproach >= cfg.max_reapproach:
+                return self._fail("final_error", f"final pose ({x*1000:+.0f}, {y*1000:+.0f}) mm {math.degrees(psi):+.1f} deg "
+                                  f"is outside {cfg.tol_xy_m*1000:.0f} mm / {cfg.tol_yaw_deg} deg after a re-approach")
+            self.reapproach += 1
+            self.final = False
+        if x > cfg.tol_xy_m:
+            return self._fail("overshoot", f"{x*1000:.0f} mm past the target; the base never reverses here (undock instead)")
+        lat_bad, yaw_bad = abs(y) > cfg.lat_ok_m, abs(psi) > math.radians(cfg.yaw_ok_deg)
+        if lat_bad:
+            why = ""
+            if self.corrections >= cfg.max_corrections:
+                why = f"still {y*1000:+.0f} mm off the line after {self.corrections} corrections"
+            elif rem < cfg.min_out_for_lateral_m:
+                why = (f"{y*1000:+.0f} mm off the line with {rem:.2f} m to go: lateral errors are only corrected from "
+                       f"{cfg.min_out_for_lateral_m} m out (no strafe)")
+            else:
+                d = max(cfg.leg_min_m, abs(y) / math.sin(math.radians(cfg.leg_max_deg)))
+                phi = -math.copysign(math.asin(min(1.0, abs(y) / d)), y)        # leg heading in the target frame
+                if rem - d * math.cos(phi) < cfg.rem_after_leg_min_m:
+                    why = (f"fixing {y*1000:+.0f} mm needs a {d:.2f} m leg, leaving {rem - d * math.cos(phi):.2f} m "
+                           f"< {cfg.rem_after_leg_min_m} m to the target")
+            if why:
+                if abs(y) > cfg.lat_tolerable_m:
+                    return self._fail("lateral_error", why)
+                lat_bad = False                     # small enough to drive on; the final check has the last word
+            else:
+                self.corrections += 1
+                self.leg_len = d
+                self.turn_size = abs(wrap(phi - psi))
+                self.goal_heading = wrap(self.target_in_odom[2] + phi)
+                self.after_turn = "leg"
+                self.plan_note = f"lateral {y*1000:+.0f} mm: turn {math.degrees(wrap(phi - psi)):+.1f}, drive {d:.2f}, turn back"
+                self.phase = "turn1"
+                return self._hold()
+        if yaw_bad:
+            if self.turn_fixes >= cfg.max_turn_fixes:
+                if abs(psi) > math.radians(cfg.yaw_tolerable_deg):
+                    return self._fail("heading_not_fixed", f"still {math.degrees(psi):+.1f} deg off after {self.turn_fixes} turns")
+            else:
+                self.turn_fixes += 1
+                self.turn_size = abs(psi)
+                self.goal_heading = self.target_in_odom[2]
+                self.after_turn = "wait_fix"
+                self.plan_note = f"heading {math.degrees(psi):+.1f} deg: turn in place"
+                self.phase = "turn_fix"
+                return self._hold()
+        if rem <= cfg.stop_margin_m:
+            # already there (within the margin): the final check decides
+            self.final = True
+            self.fresh_after = o.t
+            self.phase = "settle"
+            return self._decide(o) if in_tol else self._fail("final_error", "stopped short of tolerance with nothing left to drive")
+        self.goal_heading = self.target_in_odom[2]
+        self.plan_note = f"straight drive {rem:.3f} m"
+        self.phase = "approach"
+        return self._approach(o)
+
+    def _clear_for_turn(self, o: Obs) -> bool:
+        big = self.turn_size > math.radians(self.cfg.turn_big_deg)
+        return o.turn_clear_strict if big else o.turn_clear_expected
+
+    def _turning(self, o: Obs) -> Action:
+        if not self._clear_for_turn(o):
+            return self._fail("turn_blocked", "the 0.46 m corner-sweep circle is not clear" +
+                              ("" if self.turn_size > math.radians(self.cfg.turn_big_deg) else " of anything outside the signature"))
+        v, w = self._turn_cmd(o.odom)
+        if w != 0.0:
+            return Action(0.0, w, self.phase, data=self._data())
+        # turn finished
+        if self.phase == "turn1":
+            self.phase, self.leg_start = "leg", o.odom
+            return self._hold()
+        if self.phase == "turn2":
+            self._begin_wait(o)
+            return self._hold()
+        self._begin_wait(o)         # turn_fix
+        return self._hold()
+
+    def _begin_wait(self, o: Obs, final: bool = False) -> None:
+        self.phase = "settle" if final else "wait_fix"
+        self.fresh_after = o.t + self.cfg.settle_s
+        self.buf.clear()
+        self.stat_start = o.t
+
+    def _leg(self, o: Obs) -> Action:
+        driven = math.hypot(o.odom[0] - self.leg_start[0], o.odom[1] - self.leg_start[1])
+        if driven >= self.leg_len:
+            self.goal_heading = self.target_in_odom[2]
+            self.turn_size = abs(wrap(self.goal_heading - o.odom[2]))
+            self.phase = "turn2"
+            return self._hold()
+        return Action(min(self.cfg.speed, 0.05), self._hold_heading(o.odom), "leg", data=self._data())
+
+    def _approach(self, o: Obs) -> Action:
+        cfg = self.cfg
+        x, y, psi = self.rel
+        rem = -x
+        if abs(y) > cfg.lat_abort_m or abs(psi) > math.radians(cfg.drive_yaw_abort_deg):
+            self._begin_wait(o)               # stop, then re-decide (correct if far enough out, else fail)
+            return self._hold()
+        if rem <= cfg.stop_margin_m:
+            self.final = True
+            self._begin_wait(o, final=True)
+            return self._hold()
+        return Action(min(cfg.speed, approach_speed(rem, cfg)), self._hold_heading(o.odom), "approach",
+                      data=self._data({"rem_m": round(rem, 4)}))
+
+
+# ── localiser + stop rules (pure, used by the node and the tests) ─────────────────
+class StationLocalizer:
+    """Robot pose in the TARGET frame from live points. Far from the target (> far_m) the predock signature is used
+    (what the scene looked like from the predock pose), near it the target signature; the predock pose's offset in the
+    target frame joins them. Falls back to the target signature when there is no predock one."""
+
+    def __init__(self, target: Signature, predock: Signature | None, offset: Pose, cfg: ShapeConfig = ShapeConfig(),
+                 far_m: float = 0.40) -> None:
+        self.target, self.predock, self.offset, self.cfg, self.far_m = target, predock, offset, cfg, far_m
+
+    def fix(self, lidar_xy: np.ndarray, depth3d: np.ndarray, init_rel: Pose, search: bool = False) -> Fix:
+        if self.predock is not None and -init_rel[0] > self.far_m:
+            init_p = compose(inverse(self.offset), init_rel)
+            f = localize(lidar_xy, depth3d, self.predock, init_p, self.cfg, search=search)
+            f.pose = compose(self.offset, f.pose)
+            return f
+        # close to the target the tabletop is hidden by the arms: the height check (identity) is then only logged
+        close_up = -init_rel[0] <= self.cfg.height_enforce_beyond_m
+        return localize(lidar_xy, depth3d, self.target, init_rel, self.cfg, search=search, close_up=close_up)
+
+
+@dataclass
+class StopCheck:
+    lidar: str = ""
+    camera: str = ""
+    turn_strict: bool = True
+    turn_expected: bool = True
+
+
+def check_stops(lidar_xy: np.ndarray, depth3d: np.ndarray, rel: Pose, sig: Signature, cfg: ShapeConfig = ShapeConfig(),
+                camera_min_points: int = 3, ahead_m: float = 0.03) -> StopCheck:
+    """The stop rules against the signature, with the current pose estimate `rel` (robot in the target frame):
+    lidar base corridor (+-0.20 m, base front 0.15 m + 0.05 m gap) for anything NOT in the signature; any depth point
+    inside the footprint extended `ahead_m` ahead that is NOT in the expected occupancy; the 0.46 m turning circle."""
+    out = StopCheck()
+    lp = unexpected_lidar_ahead(lidar_xy, rel, sig)
+    if len(lp):
+        out.lidar = f"{len(lp)} unexpected lidar return(s) in the base corridor, nearest x={lp[:, 0].min():.2f} m"
+    cp = unexpected_in_envelope(depth3d, rel, sig, cfg, ahead_m=ahead_m)
+    if len(cp) >= camera_min_points:
+        i = int(np.argmin(cp[:, 0]))
+        out.camera = (f"{len(cp)} unexpected depth point(s) inside the footprint envelope, nearest at "
+                      f"({cp[i, 0]:.2f}, {cp[i, 1]:+.2f}, {cp[i, 2]:.2f}) m")
+    out.turn_strict, out.turn_expected = turn_clearance(lidar_xy, depth3d, rel, sig, cfg)
+    return out
