@@ -147,3 +147,13 @@ def test_negate_maps_and_origin_are_read_like_map_server(tmp_path):
     m = load_map(y)
     pose = (3.2, 2.5, 0.4)
     assert match(scan(g, pose), m).trusted
+
+
+def test_a_runner_up_on_the_same_ridge_is_not_a_competing_place():
+    """Seen on the robot (workroom_v2): top pose (0.175, 0.155, 46.5 deg), runner-up 0.13 m / 16.5 deg away at 0.69 vs 0.77."""
+    from ob15_mission.relocalize import Candidate, _distinct
+    a = Candidate(0.175, 0.155, math.radians(46.5), 0.774)
+    b = Candidate(0.285, 0.085, math.radians(30.0), 0.691)
+    far = Candidate(-1.195, 0.015, math.radians(-40.5), 0.402)
+    cfg = MatchConfig()
+    assert not _distinct(a, b, cfg) and _distinct(a, far, cfg)

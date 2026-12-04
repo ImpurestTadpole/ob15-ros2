@@ -379,7 +379,8 @@ class MissionNode(Node):
     # ── executors ────────────────────────────────────────────────────────────
     def run_nav(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         try:
-            if (task.get("params") or {}).get("mission_start"):
+            prm0 = task.get("params") or {}
+            if prm0.get("mission_start"):
                 if self._start_pose is None:
                     return Outcome(False, "rejected", "mission_start: no map pose was available when the mission began")
                 x0, y0, th0 = self._start_pose
@@ -388,6 +389,16 @@ class MissionNode(Node):
             named = isinstance((task.get("params") or {}).get("waypoint"), str)
             cur = self._current_map_id() if named else None
             pose = resolve_nav_goal(task.get("params") or {}, wps, cur, bool(self.cfg.get("require_map_id")), check_map=named)
+            if prm0.get("yaw_mode") == "travel":
+                here = self.robot_pose("map")
+                if here is not None:
+                    import dataclasses
+                    from ob15_mission.waypoints import travel_yaw
+                    ty = travel_yaw((here[0], here[1]), pose, float(prm0.get("max_dev_deg", 25.0)))
+                    if ty != pose.yaw:
+                        self.get_logger().info(f"nav2 goal heading {math.degrees(pose.yaw):.0f} -> {math.degrees(ty):.0f} deg (travel direction: "
+                                               "no final turn in place; the station planner corrects the rest)")
+                        pose = dataclasses.replace(pose, yaw=ty)
             if named and not pose.map_id:
                 self.get_logger().warning(f"waypoint {pose.name!r} has no map id (untagged): cannot verify it belongs to the loaded map; "
                                           "run `ros2 run ob15_mission tag_map` once you have checked it")
@@ -970,7 +981,9 @@ class MissionNode(Node):
         if prm.get("measure_only"):
             return self._station_measure(loc, st, scfg, data)
 
-        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3]))
+        # the very first fix (robot just stopped by Nav2, maybe 0.35 m short / 25 deg off its predock pose) uses the wide capture
+        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3],
+                                              gate=(scfg.acq_gate_along_m, scfg.acq_gate_across_m, scfg.acq_gate_yaw_deg) if job[3] else None))
         last_good = None            # last reliable fix pose: the guess for the next fix while no consensus exists yet
         n_fix = 0
         planner = StationPlanner(scfg, time.monotonic())

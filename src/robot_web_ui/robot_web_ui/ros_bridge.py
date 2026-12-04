@@ -34,6 +34,7 @@ except ImportError:      # the panel can still start without numpy; map/camera j
 from . import readiness as rd
 
 MAX_V, MAX_REV, MAX_W = 0.15, 0.08, 0.4
+AMCL_GONE_S = 5.0     # AMCL must be absent from the graph this long before its pose is considered lost
 DEADMAN_S = 0.3
 BASE_FRAME = "base_link"
 ARM_JOINTS = {side: [f"{side}_arm_joint_{i}" for i in range(1, 6)] for side in ("left", "right")}
@@ -148,6 +149,9 @@ class RosBridge:
         self._initialpose_t = None   # monotonic arrival of the latest /initialpose (any publisher: this panel, RViz, a script)
         self._amcl_cov = None        # (cov_xx, cov_yy) of the latest /amcl_pose
         self._amcl_seen = False
+        self._amcl_first_seen = None   # monotonic: when the current AMCL instance was first seen in the graph
+        self._amcl_absent_since = None
+        self._amcl_pose_t = None       # monotonic arrival of the latest /amcl_pose
         self._arr = {k: rd.Rate() for k in ("odom", "ekf", "imu_bno", "imu_icm")}
         self._cv2 = None
 
@@ -266,19 +270,31 @@ class RosBridge:
 
     def _on_amcl_pose(self, m) -> None:
         self._amcl_cov = (float(m.pose.covariance[0]), float(m.pose.covariance[7]))
+        self._amcl_pose_t = time.monotonic()
 
     def _amcl_state(self):
         """(initialpose_seen, sigma_m). A restarted AMCL forgets the pose, so the flag resets when the node disappears."""
+        now = time.monotonic()
         try:
             present = any(n == "amcl" for n, _ in self.node.get_node_names_and_namespaces())
         except Exception:
             present = True
         if present:
-            self._amcl_seen = True
-        elif self._amcl_seen:                       # AMCL went away: whatever pose we saw died with it
-            self._amcl_seen, self._initialpose_t, self._amcl_cov = False, None, None
+            self._amcl_absent_since = None
+            if not self._amcl_seen:
+                self._amcl_seen, self._amcl_first_seen = True, now
+        elif self._amcl_seen:
+            # get_node_names can flicker under load (load 8-14 on the Orin): only a node that stays away > 5 s has restarted
+            if self._amcl_absent_since is None:
+                self._amcl_absent_since = now
+            elif now - self._amcl_absent_since > AMCL_GONE_S:       # AMCL really went away: whatever pose we saw died with it
+                self._amcl_seen, self._initialpose_t, self._amcl_cov = False, None, None
+                self._amcl_first_seen = self._amcl_pose_t = self._amcl_absent_since = None
         sig = None if self._amcl_cov is None else max(self._amcl_cov) ** 0.5
-        return self._initialpose_t is not None, sig
+        # AMCL has a pose when it was given one (/initialpose, from anyone) OR when it published an /amcl_pose after we first saw it:
+        # an /initialpose can be missed (a publisher whose DDS match with this subscription is not yet established) though AMCL took it
+        by_pose = self._amcl_pose_t is not None and self._amcl_first_seen is not None and self._amcl_pose_t > self._amcl_first_seen
+        return self._initialpose_t is not None or by_pose, sig
 
     # ── readiness (odometry / EKF / localization) ─────────────────────────
     def _tf_age(self, target: str, source: str):

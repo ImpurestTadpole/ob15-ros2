@@ -174,16 +174,22 @@ class StationConfig:
     lat_abort_m: float = 0.035          # during the straight drive: more than this off the line -> stop, re-decide
     drive_yaw_abort_deg: float = 4.0
     # lateral correction: turn -> short drive -> turn back
-    min_out_for_lateral_m: float = 0.5
-    leg_max_deg: float = 15.0
+    min_out_for_lateral_m: float = 0.40     # was 0.5: the predock pose is 0.7 m out but Nav2 may stop 0.35-0.5 m out
+    leg_max_deg: float = 25.0               # was 15: a steeper leg fixes the same lateral error in a shorter drive
     leg_min_m: float = 0.12
-    rem_after_leg_min_m: float = 0.25
+    rem_after_leg_min_m: float = 0.15       # was 0.25: still >= 0.15 m of straight line after turning back (edge is ~0.4 m further)
     max_corrections: int = 2            # lateral turn/drive/turn tries
     max_turn_fixes: int = 2             # heading-only turns in place
     lat_tolerable_m: float = 0.016      # when a lateral error can no longer be corrected, this much is still driven
     yaw_tolerable_deg: float = 1.8
     max_reapproach: int = 1
     # start / caps
+    # first acquisition (robot stopped by Nav2, not by hand): a wider capture along the approach and in heading than the
+    # +-25 cm circle / +-15 deg of moving fixes. NOT wider across: on synthetic data a fit 26 cm off sideways scored as well
+    # as the true one (see test_lateral_position_is_not_observable_far_out)
+    acq_gate_along_m: float = 0.50          # the distance to the table is well observed (edge, legs): accept 0.5 m error
+    acq_gate_across_m: float = 0.25         # the lateral position is NOT (a fit slides along a flat edge): keep the tight gate
+    acq_gate_yaw_deg: float = 30.0          # heading is well observed
     start_min_m: float = 0.25
     start_max_m: float = 1.2
     cap_extra_m: float = 0.05
@@ -590,15 +596,20 @@ class StationLocalizer:
                  far_m: float = 0.40) -> None:
         self.target, self.predock, self.offset, self.cfg, self.far_m = target, predock, offset, cfg, far_m
 
-    def fix(self, lidar_xy: np.ndarray, depth3d: np.ndarray, init_rel: Pose, search: bool = False) -> Fix:
+    def fix(self, lidar_xy: np.ndarray, depth3d: np.ndarray, init_rel: Pose, search: bool = False,
+            wide: bool = False, gate: tuple[float, float, float] | None = None) -> Fix:
+        """wide: wider multi-start grid for the very first fix; gate = (along_m, across_m, yaw_deg) replaces the gate around init_rel."""
+        kw: dict[str, Any] = {"wide": wide}
+        if gate is not None:
+            kw["gate_axes_m"], kw["gate_yaw_deg"] = (gate[0], gate[1]), gate[2]
         if self.predock is not None and -init_rel[0] > self.far_m:
             init_p = compose(inverse(self.offset), init_rel)
-            f = localize(lidar_xy, depth3d, self.predock, init_p, self.cfg, search=search)
+            f = localize(lidar_xy, depth3d, self.predock, init_p, self.cfg, search=search, **kw)
             f.pose = compose(self.offset, f.pose)
             return f
         # close to the target the tabletop is hidden by the arms: the height check (identity) is then only logged
         close_up = -init_rel[0] <= self.cfg.height_enforce_beyond_m
-        return localize(lidar_xy, depth3d, self.target, init_rel, self.cfg, search=search, close_up=close_up)
+        return localize(lidar_xy, depth3d, self.target, init_rel, self.cfg, search=search, close_up=close_up, **kw)
 
 
 @dataclass

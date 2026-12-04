@@ -99,6 +99,18 @@ def upsert_waypoint(path: str | Path, pose: NavPose, note: str = "") -> None:
     os.replace(tmp, p)
 
 
+def travel_yaw(start_xy: tuple[float, float], goal: NavPose, max_dev_deg: float = 25.0, min_dist_m: float = 0.6) -> float:
+    """Goal heading that avoids Nav2's final turn in place: the bearing from where the robot is to the goal, when that is within
+    max_dev_deg of the wanted heading (the last path leg then already points that way); otherwise the wanted heading itself.
+    Used for a station's predock pose, whose heading error the station planner corrects (its first-fix capture is +-30 deg)."""
+    dx, dy = goal.x - start_xy[0], goal.y - start_xy[1]
+    if math.hypot(dx, dy) < min_dist_m:
+        return goal.yaw
+    bearing = math.atan2(dy, dx)
+    d = math.atan2(math.sin(bearing - goal.yaw), math.cos(bearing - goal.yaw))
+    return bearing if abs(math.degrees(d)) <= max_dev_deg else goal.yaw
+
+
 def resolve_nav_goal(params: Mapping[str, Any], poses: Mapping[str, NavPose], current_map: str | None = None,
                      require_map_id: bool = False, check_map: bool = False) -> NavPose:
     """Named waypoint, or an explicit pose (x, y, optional yaw in rad or yaw_deg).

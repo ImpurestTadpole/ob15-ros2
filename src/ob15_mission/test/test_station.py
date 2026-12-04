@@ -182,14 +182,23 @@ def test_lateral_error_is_corrected_with_turns_only():
 
 
 def test_lateral_error_too_close_to_the_table_fails_instead_of_strafing():
-    w = World((-0.40, 0.05, 0.0))
+    w = World((-0.32, 0.05, 0.0))
     a = w.run()
     assert not a.ok and a.reason == "lateral_error" and "no strafe" in a.message
-    assert abs(w.true[0] + 0.40) < 1e-9                     # it did not move at all
+    assert abs(w.true[0] + 0.32) < 1e-9                     # it did not move at all
+
+
+@pytest.mark.parametrize("start", [(-0.40, 0.05, 0.0), (-0.45, -0.08, math.radians(4)), (-0.42, 0.10, math.radians(-10))])
+def test_lateral_error_is_now_corrected_from_0_4_m_out(start):
+    """Nav2 may stop the robot 0.35-0.5 m from the target, not at the 0.7 m predock pose."""
+    w = World(start)
+    a = w.run()
+    assert a.ok, (a.reason, a.message)
+    assert all(act.v >= 0.0 for _t, act in w.trace) and w.wmax <= 0.15 + 1e-9 and w.vmax <= 0.05 + 1e-9    # forward only, speed limits kept
 
 
 def test_lateral_correction_needs_room_after_the_leg():
-    w = World((-0.55, 0.09, 0.0))        # 9 cm needs a ~0.35 m leg, leaving < 0.25 m
+    w = World((-0.41, 0.15, 0.0))        # 15 cm needs a ~0.36 m leg, leaving < 0.15 m
     a = w.run()
     assert not a.ok and a.reason == "lateral_error"
 
@@ -288,3 +297,14 @@ def test_graph_accepts_the_station_backend():
     g["subtasks"][1]["params"] = {}
     with pytest.raises(MissionGraphError):
         load_graph(g)
+
+
+def test_a_30_degree_heading_error_from_nav2_is_turned_out_in_place():
+    w = World((-0.70, 0.0, math.radians(28.0)))
+    a = w.run()
+    assert a.ok and a.data["turn_fixes"] >= 1 and abs(math.degrees(w.true[2])) < 2.0
+
+
+def test_acquisition_gate_defaults():
+    c = StationConfig()
+    assert (c.acq_gate_along_m, c.acq_gate_across_m, c.acq_gate_yaw_deg) == (0.50, 0.25, 30.0) and c.shape.gate_xy_m == 0.25 and c.shape.gate_yaw_deg == 15.0   # moving fixes keep the tight gate

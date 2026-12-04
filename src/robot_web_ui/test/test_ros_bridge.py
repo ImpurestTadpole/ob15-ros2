@@ -152,7 +152,14 @@ def test_initial_pose_is_tracked_from_the_topic_and_forgotten_with_amcl(world):
     bridge._amcl_cov = (0.04, 0.09)
     assert abs(bridge._amcl_state()[1] - 0.3) < 1e-9
     bridge._amcl_seen = True                                                         # AMCL was there, and now there is no /amcl node
-    assert bridge._amcl_state()[0] is False and bridge._amcl_cov is None
+    from robot_web_ui import ros_bridge as rb
+    old, rb.AMCL_GONE_S = rb.AMCL_GONE_S, 0.2                                       # (the real wait is 5 s: graph lookups can flicker)
+    try:
+        bridge._amcl_state()
+        spin(0.4)
+        assert bridge._amcl_state()[0] is False and bridge._amcl_cov is None
+    finally:
+        rb.AMCL_GONE_S = old
 
 
 def test_relocalize_reports_a_missing_node(world):
@@ -188,3 +195,30 @@ def test_save_map_retries_and_reports_each_step(world):
         stop.set()
         t.join(2)
     assert out["pgm_yaml"] == "ok" and out["posegraph"] == "ok" and calls == {"save": 2, "ser": 1}
+
+
+def test_amcl_pose_set_survives_a_missed_initialpose_and_graph_flicker(world):
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+    from robot_web_ui import ros_bridge as rb
+    bridge, _g, _w, _p, spin, probe = world
+    names = {"amcl"}
+    bridge.node.get_node_names_and_namespaces = lambda: [(n, "/") for n in names]
+    bridge._amcl_seen = False
+    bridge._initialpose_t = bridge._amcl_cov = bridge._amcl_pose_t = bridge._amcl_first_seen = bridge._amcl_absent_since = None
+    assert bridge._amcl_state()[0] is False                                      # AMCL there, nothing set yet
+    pub = probe.create_publisher(PoseWithCovarianceStamped, "/amcl_pose", QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    spin(0.3)
+    pub.publish(PoseWithCovarianceStamped())                                      # AMCL took a pose we never saw as /initialpose
+    spin(0.5)
+    assert bridge._amcl_state()[0] is True
+    names.clear()                                                                 # get_node_names flickers for a moment ...
+    assert bridge._amcl_state()[0] is True
+    spin(0.2)
+    assert bridge._amcl_state()[0] is True
+    rb.AMCL_GONE_S, old = 0.3, rb.AMCL_GONE_S                                     # ... but a node that stays away has restarted
+    try:
+        bridge._amcl_state()
+        spin(0.5)
+        assert bridge._amcl_state()[0] is False
+    finally:
+        rb.AMCL_GONE_S = old

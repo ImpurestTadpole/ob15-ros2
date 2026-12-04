@@ -32,7 +32,7 @@ def main() -> None:
         from ob15_mission.mapid import LIVE, fetch_current_map_id
         rclpy.init()
         node = rclpy.create_node("ob15_tag_map")
-        new = fetch_current_map_id(node)
+        new = fetch_current_map_id(node, spin=True)
         node.destroy_node()
         rclpy.try_shutdown()
         if not new or new == LIVE:

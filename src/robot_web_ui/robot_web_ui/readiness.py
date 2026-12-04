@@ -48,6 +48,7 @@ def _fresh(age: float | None, limit: float = FRESH_S) -> bool:
 
 def evaluate(s: Snapshot) -> list[dict]:
     base = ("drive", "nav", "mission")
+    posebase = base + ("pose",)      # "pose": what setting / finding the robot's pose needs (it moves nothing: no e-stop item)
     nav = ("nav", "mission")
     use_ekf = s.imu != "none"
     items = [
@@ -56,22 +57,22 @@ def evaluate(s: Snapshot) -> list[dict]:
         _item("estop_clear", "E-stop clear", s.estop_latched is False,
               "clear" if s.estop_latched is False else ("e-stop is LATCHED" if s.estop_latched else "e-stop state unknown"), base),
         _item("odom", "Wheel odometry: /odom", _fresh(s.odom_age),
-              "ok" if _fresh(s.odom_age) else ("no /odom yet" if s.odom_age is None else f"/odom stale ({s.odom_age:.1f} s)"), base),
+              "ok" if _fresh(s.odom_age) else ("no /odom yet" if s.odom_age is None else f"/odom stale ({s.odom_age:.1f} s)"), posebase),
     ]
     if use_ekf:
         imu_topic = "/bno055/imu" if s.imu == "bno055" else "/imu"
         items.append(_item("imu", f"IMU: {imu_topic}", _fresh(s.imu_age),
-                           "ok" if _fresh(s.imu_age) else ("no IMU data yet" if s.imu_age is None else f"IMU stale ({s.imu_age:.1f} s)"), base))
+                           "ok" if _fresh(s.imu_age) else ("no IMU data yet" if s.imu_age is None else f"IMU stale ({s.imu_age:.1f} s)"), posebase))
         ekf_ok = _fresh(s.ekf_age) and s.ekf_hz >= EKF_MIN_HZ
         items.append(_item("ekf", "EKF: /odometry/filtered >= 10 Hz", ekf_ok,
                            "ok" if ekf_ok else ("EKF: no /odometry/filtered" if s.ekf_age is None
-                                                 else f"EKF too slow or stale ({s.ekf_hz:.0f} Hz, {s.ekf_age:.1f} s old)"), base))
+                                                 else f"EKF too slow or stale ({s.ekf_hz:.0f} Hz, {s.ekf_age:.1f} s old)"), posebase))
     else:
         items.append(_item("ekf", "EKF", True, "off: imu none, wheel odometry only (drifts; no IMU correction)", base, required=False))
     tf_ok = s.tf_odom_age is not None and s.tf_odom_age <= TF_ODOM_MAX_AGE_S
     items.append(_item("tf_odom", "TF odom -> base_link current", tf_ok,
                        "ok" if tf_ok else ("TF odom->base_link missing" if s.tf_odom_age is None
-                                           else f"TF odom->base_link stale ({s.tf_odom_age:.2f} s)"), base))
+                                           else f"TF odom->base_link stale ({s.tf_odom_age:.2f} s)"), posebase))
     if s.map_mode == "localize":
         loc_label, loc_fix = "AMCL: pose set (map -> odom)", "AMCL: set the initial pose (DRIVE tab: click the map, SET AS INITIAL POSE)"
     elif s.map_mode == "slam":

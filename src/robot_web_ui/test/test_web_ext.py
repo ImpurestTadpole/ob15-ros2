@@ -352,7 +352,7 @@ def test_rate_estimator():
     assert r.hz(110.0) == 0.0 and rd.Rate().age(5.0) is None
 
 
-def not_ready_item(id_="ekf", needs=("drive", "nav", "mission")):
+def not_ready_item(id_="ekf", needs=("drive", "nav", "mission", "pose")):
     return {"id": id_, "label": id_, "ok": False, "required": True, "detail": "EKF: no /odometry/filtered", "needs": list(needs)}
 
 
@@ -598,3 +598,21 @@ def test_task_run_needs_token_a_plan_and_a_free_robot(task_env):
     assert code == 200 and started[0][:5] == ["ros2", "run", "ob15_mission", "do_task", "workroom"]
     assert "--policy" in started[0] and "green_brackets_pi05" in started[0] and "--return-to" in started[0] and "--no-undock" in started[0]
     assert call(port, "/api/task/run", {"zone": "workroom"}, token="s3cret")[0] in (200, 409)
+
+
+def test_setting_the_pose_does_not_need_the_estop_but_odometry_still_does(env):
+    port, bridge, ext, d = env
+    estop = lambda: not_ready_item("estop_clear", ("drive", "nav", "mission"))                     # noqa: E731
+    bridge.missing = [estop()]
+    assert call(port, "/api/initialpose", {"x": 1, "y": 2, "yaw": 0}, token="s3cret")[0] == 200   # latched e-stop: still allowed
+    assert call(port, "/api/relocalize", {}, token="s3cret")[0] == 200
+    assert call(port, "/api/drive", {"vx": 0.1}, token="s3cret")[0] == 409                        # moving still needs it
+    bridge.missing = [not_ready_item("ekf", ("drive", "nav", "mission", "pose"))]
+    assert call(port, "/api/initialpose", {"x": 1, "y": 2, "yaw": 0}, token="s3cret")[0] == 409   # a broken base frame still blocks it
+    assert call(port, "/api/relocalize", {}, token="s3cret")[0] == 409
+
+
+def test_pose_need_covers_base_items_and_not_the_estop():
+    snap = good(estop_latched=True, estop_present=False)
+    assert ids(snap, "pose") == set() and ids(snap, "drive") == {"estop_up", "estop_clear"}
+    assert ids(good(odom_age=None), "pose") == {"odom"} and ids(good(tf_odom_age=None), "pose") == {"tf_odom"}

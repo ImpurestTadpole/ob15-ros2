@@ -52,26 +52,37 @@ def check(entry_id: str | None, current: str | None) -> tuple[str, str]:
     return "mismatch", f"recorded on map {entry_id}, but {current} is loaded"
 
 
-def fetch_current_map_id(node, timeout: float = 2.0) -> str | None:
-    """The id of the map the running stack uses: /map_server's yaml_filename (localize), `live` when slam_toolbox publishes /map."""
+def fetch_current_map_id(node, timeout: float = 2.0, spin: bool = False, wait_s: float = 6.0) -> str | None:
+    """The id of the map the running stack uses: /map_server's yaml_filename (localize), `live` when slam_toolbox publishes /map.
+
+    spin=True for a command-line tool whose node nobody spins (rederive_predock, tag_map, save_waypoint, teach_station): the reply
+    only arrives if we spin it ourselves (without that the call always timed out and the id fell back to `live` / unknown).
+    The service is waited for up to wait_s (DDS discovery of a ~40-node graph is slow) and the call retried once; `live` is
+    answered only when slam_toolbox is in the graph and map_server is not."""
     import time
     try:
         from rcl_interfaces.srv import GetParameters
+        import rclpy
         cli = node.create_client(GetParameters, "/map_server/get_parameters")
         try:
-            if cli.wait_for_service(timeout_sec=min(timeout, 1.0)):
+            for _attempt in range(2):
+                if not cli.wait_for_service(timeout_sec=wait_s):
+                    break
                 req = GetParameters.Request()
                 req.names = ["yaml_filename"]
                 fut = cli.call_async(req)
-                end = time.monotonic() + timeout
-                while not fut.done() and time.monotonic() < end:
-                    time.sleep(0.05)
+                if spin:
+                    rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout)
+                else:
+                    end = time.monotonic() + timeout
+                    while not fut.done() and time.monotonic() < end:
+                        time.sleep(0.05)
                 if fut.done() and fut.result().values and fut.result().values[0].string_value:
                     return map_id(fut.result().values[0].string_value)
         finally:
             node.destroy_client(cli)
         names = {n for n, _ns in node.get_node_names_and_namespaces()}
-        if "slam_toolbox" in names:
+        if "map_server" not in names and "slam_toolbox" in names:
             return LIVE
     except Exception:
         pass

@@ -4,7 +4,7 @@ Productised from ~/ob15_ros_checks/match_to_apartment.py. The live scan points (
 pose and scored by how close they land to the map's walls (distance transform). For each heading the score of every
 position is one FFT correlation, so a whole 12 x 7 m map at 3 degrees takes ~1-2 s on the Orin (the template looped in
 Python). The best candidates are refined locally, and the result carries a MARGIN to the best candidate that is
-genuinely different (> 0.3 m or > 15 degrees away): in a corridor or a symmetric room the margin collapses and the
+genuinely different (> 0.3 m or > 20 degrees away): in a corridor or a symmetric room the margin collapses and the
 result is refused instead of published.
 
     m = load_map("/home/jetson/maps/workroom_v1.yaml")
@@ -41,7 +41,7 @@ class MatchConfig:
     refine_top: int = 5
     peaks: int = 60                       # raw candidates kept before refinement
     distinct_m: float = 0.30              # candidates closer than this (and within distinct_deg) are the same place
-    distinct_deg: float = 15.0
+    distinct_deg: float = 20.0               # real run (workroom_v2): a runner-up 0.13 m / 16.5 deg away is the same ridge, not another place
     # trust thresholds (the template's TRUST rule, plus an inlier requirement)
     min_score: float = 0.50
     min_margin: float = 0.08

@@ -74,6 +74,30 @@ def test_a_result_far_from_the_guess_is_refused(sig):
     assert not f.reliable
 
 
+def test_first_fix_wide_capture_finds_a_robot_0_35_m_short_and_25_deg_off(sig):
+    true = (-0.35, 0.03, math.radians(25))           # Nav2 stopped 0.35 m short of the predock pose, turned 25 deg
+    lid, dep = observe(Scene(), true, np.random.default_rng(5))
+    guess = (-0.70, 0.0, 0.0)
+    assert not localize(lid, dep, sig, init=guess, cfg=CFG, search=True).reliable                  # the circular +-25 cm / +-15 deg gate refuses it
+    f = localize(lid, dep, sig, init=guess, cfg=CFG, search=True, wide=True, gate_axes_m=(0.5, 0.25), gate_yaw_deg=30.0)
+    assert f.reliable, f.summary()
+    assert math.hypot(f.pose[0] - true[0], f.pose[1] - true[1]) < 0.02 and abs(math.degrees(f.pose[2] - true[2])) < 2.0
+
+
+def test_lateral_position_is_not_observable_far_out(sig):
+    """Why the capture is wide only along the approach: 0.7 m out, a fit sliding sideways along the flat table edge looks as good
+    as the truth (rms ~5 mm, 70 inliers), so a wide lateral gate would accept a pose up to 0.3 m off. The gate across stays tight."""
+    true = (-0.70, 0.35, math.radians(25))
+    lid, dep = observe(Scene(), true, np.random.default_rng(5))
+    f = localize(lid, dep, sig, init=(-0.70, 0.0, 0.0), cfg=CFG, search=True, wide=True, gate_axes_m=(0.5, 0.25), gate_yaw_deg=30.0)
+    assert abs(f.pose[1] - true[1]) > 0.1 or not f.reliable        # documents the ambiguity: the fit may not recover y
+
+
+def test_wide_capture_does_not_accept_a_wall(sig):
+    lid, dep = observe(Scene(wall_only=True), (-0.7, 0.0, 0.0), np.random.default_rng(2))
+    assert not localize(lid, dep, sig, init=(-0.7, 0.2, 0.2), cfg=CFG, search=True, wide=True, gate_axes_m=(0.5, 0.25), gate_yaw_deg=30.0).reliable
+
+
 def test_pose_jump_beyond_the_robots_motion_is_rejected():
     ok, _ = consistent((-0.5, 0.0, 0.0), (-0.49, 0.01, math.radians(1)), CFG)
     assert ok

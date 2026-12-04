@@ -40,7 +40,7 @@ def test_zone_to_station_to_policy_and_graph_order(files):
     assert steps == [("preflight", "preflight"), ("relocalize", "relocalize"), ("go-predock", "nav2"), ("dock", "station"), ("policy", "policy"), ("undock", "undock")]
     load_graph(p.graph)                                                                       # valid, acyclic, chained
     nav = p.graph["subtasks"][2]["params"]
-    assert (nav["x"], nav["y"], nav["yaw_deg"]) == (0.5, 0.35, -95.7)
+    assert (nav["x"], nav["y"], nav["yaw_deg"]) == (0.5, 0.35, -95.7) and nav["yaw_mode"] == "travel"
     assert p.graph["subtasks"][0]["params"]["predock_map_id"] == "wr@abc"
     assert p.graph["subtasks"][3]["params"] == {"station": "tbl", "undock_on_fail": True}
 
@@ -175,3 +175,14 @@ def test_cli_dry_run_and_refusal(files, tmp_path, capsys):
     assert e.value.code == 2 and "REFUSED" in capsys.readouterr().out
     do_task.main(["--list", "--json", *base])
     assert "tbl" in json.loads(capsys.readouterr().out)["stations"]
+
+
+def test_travel_yaw_avoids_the_final_turn_only_when_the_station_can_fix_it():
+    import math
+    from ob15_mission.waypoints import NavPose, travel_yaw
+    goal = NavPose("p", 0.0, 1.0, math.radians(-90))                     # predock facing -y (toward the table)
+    near = travel_yaw((0.2, 2.5), goal)                                   # coming from above, slightly right: bearing ~ -97 deg
+    assert abs(math.degrees(near) - (-97.6)) < 1.0
+    assert travel_yaw((3.0, 1.0), goal) == goal.yaw                       # bearing 180 deg is far from -90: keep the wanted heading
+    assert travel_yaw((0.0, 1.3), goal) == goal.yaw                       # already within 0.6 m: no tinkering
+    assert travel_yaw((1.5, 2.0), goal, max_dev_deg=10.0) == goal.yaw    # deviation 56 deg > limit

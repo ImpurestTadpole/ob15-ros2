@@ -208,7 +208,7 @@ class Ext:
             nav_ok, nav_msg = self.nav.cancel() if self.nav.available else (True, "")
             return _j(200, {"ok": ok, "detail": msg, "go_to_zone": nav_msg if nav_ok else ""})
         if path == "/api/initialpose":
-            blocked = self.gate("drive")         # the base frame must be trustworthy; AMCL itself is what this pose fixes
+            blocked = self.gate("pose")          # odom / EKF / TF only: setting a pose moves nothing, so the e-stop may be latched
             if blocked:
                 return blocked
             try:
@@ -219,7 +219,7 @@ class Ext:
         if path == "/api/relocalize":
             # matches the live scan to the loaded map and sets AMCL's pose only if unambiguous. Moves nothing, but the robot
             # must stand still, so it is refused while driving / navigating / running a mission.
-            blocked = self.gate("drive")
+            blocked = self.gate("pose")
             if blocked:
                 return blocked
             if b._drive_active or self.mission.running() or (b.state().get("goal") or {}).get("state") in ("sending", "navigating"):

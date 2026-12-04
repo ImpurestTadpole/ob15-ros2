@@ -58,7 +58,7 @@ def main() -> None:
     q = tf.rotation
     yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
     from ob15_mission.mapid import fetch_current_map_id
-    mid = fetch_current_map_id(node) or ""
+    mid = fetch_current_map_id(node, spin=True) or ""
     pose = NavPose(a.name, tf.translation.x, tf.translation.y, yaw, a.frame, mid)
     upsert_waypoint(a.file, pose, a.note)
     print(f"saved {a.name}: x={pose.x:+.3f} y={pose.y:+.3f} yaw={math.degrees(yaw):+.1f} deg on map {mid or '(unknown: not tagged)'} -> {a.file}")

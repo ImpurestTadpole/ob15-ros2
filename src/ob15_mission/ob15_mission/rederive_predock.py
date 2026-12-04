@@ -44,7 +44,7 @@ def main() -> None:
             tf = buf.lookup_transform("map", "base_link", Time(), Duration(seconds=0.1)).transform
         except Exception:
             tf = None
-    mid = fetch_current_map_id(node)
+    mid = fetch_current_map_id(node, spin=True)
     node.destroy_node()
     rclpy.try_shutdown()
     if tf is None:

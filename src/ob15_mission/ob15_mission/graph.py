@@ -16,7 +16,8 @@ Format follows ohho-omnibot's ``ohho.taskgraph/v1`` (subtasks with ``id``, ``dep
           fresh scan / depth cloud, and the station's predock pose belongs to the loaded map (see tasks.preflight_problems)
   relocalize  params: {"only_if_poor": true}  match the lidar scan to the loaded map (/ob15/relocalize) when AMCL is unsure; fails
           the mission if it is unsure and no trusted match is found (the robot never drives on a guess)
-  nav2 also takes {"mission_start": true}: the map pose the robot had when the mission began (to drive back)
+  nav2 also takes {"yaw_mode": "travel", "max_dev_deg": 25}: arrive heading along the travel direction (when within max_dev of the
+          given yaw) so Nav2 makes no final turn in place; {"mission_start": true} is the map pose the robot had when the mission began (to drive back)
 
 Any other backend loads, then fails at run time with "backend unavailable" (same as ohho).
 """

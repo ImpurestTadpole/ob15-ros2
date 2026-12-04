@@ -643,10 +643,16 @@ def live_points(lidar_xy: np.ndarray, depth3d: np.ndarray, cfg: ShapeConfig = Sh
 
 
 def localize(lidar_xy: np.ndarray, depth3d: np.ndarray, sig: Signature, init: Pose = (0.0, 0.0, 0.0),
-             cfg: ShapeConfig = ShapeConfig(), search: bool = False, close_up: bool = False) -> Fix:
+             cfg: ShapeConfig = ShapeConfig(), search: bool = False, close_up: bool = False,
+             wide: bool = False, gate_xy_m: float | None = None, gate_yaw_deg: float | None = None,
+             gate_axes_m: tuple[float, float] | None = None) -> Fix:
     """Robot pose in the taught frame from live points. `init` is the best guess (odometry-propagated
     previous fix, or the taught predock offset). search=True also tries a small grid of starting poses
-    around it (use for the first fix). Never raises on bad data: returns reliable=False with reasons."""
+    around it (use for the first fix). wide=True (with search) uses +-0.20 m along the approach / +-14 deg (lateral stays +-6 cm) instead of the fine
+    +-6 cm / +-4 deg grid, for a robot that stopped well off its predock pose; gate_xy_m / gate_yaw_deg override the config's
+    gate around `init`; gate_axes_m=(along, across) replaces the circular gate by a box in the target frame (the approach direction
+    is well observed from the table edge, the lateral position is not: a fit can slide along a flat edge and still look good).
+    Never raises on bad data: returns reliable=False with reasons."""
     t0 = time.perf_counter()
     live = live_points(lidar_xy, depth3d, cfg)
     t_live = time.perf_counter() - t0
@@ -655,9 +661,10 @@ def localize(lidar_xy: np.ndarray, depth3d: np.ndarray, sig: Signature, init: Po
         return Fix(init, False, [f"only {len(live)} live points"], n_live=len(live))
     starts = [init]
     if search:
-        for dx in (-0.06, 0.0, 0.06):
-            for dy in (-0.06, 0.0, 0.06):
-                for dth in (-math.radians(4), 0.0, math.radians(4)):
+        sx, sy, sth = (0.20, 0.06, math.radians(14)) if wide else (0.06, 0.06, math.radians(4))
+        for dx in (-sx, 0.0, sx):
+            for dy in (-sy, 0.0, sy):
+                for dth in (-sth, 0.0, sth):
                     if (dx, dy, dth) != (0.0, 0.0, 0.0):
                         starts.append((init[0] + dx, init[1] + dy, wrap(init[2] + dth)))
     best = None
@@ -688,8 +695,11 @@ def localize(lidar_xy: np.ndarray, depth3d: np.ndarray, sig: Signature, init: Po
     if info < cfg.min_eig or sigma > cfg.max_sigma_m:
         reasons.append(f"degenerate along {axis} (information {info:.2f}, predicted sigma {min(sigma, 9.99)*1000:.0f} mm "
                        f"> {cfg.max_sigma_m*1000:.0f} mm): a flat edge/wall alone does not fix the position")
-    if math.hypot(pose[0] - init[0], pose[1] - init[1]) > cfg.gate_xy_m or \
-            abs(wrap(pose[2] - init[2])) > math.radians(cfg.gate_yaw_deg):
+    g_xy = cfg.gate_xy_m if gate_xy_m is None else gate_xy_m
+    g_yaw = cfg.gate_yaw_deg if gate_yaw_deg is None else gate_yaw_deg
+    off_x, off_y = abs(pose[0] - init[0]), abs(pose[1] - init[1])
+    out_xy = (off_x > gate_axes_m[0] or off_y > gate_axes_m[1]) if gate_axes_m else math.hypot(off_x, off_y) > g_xy
+    if out_xy or abs(wrap(pose[2] - init[2])) > math.radians(g_yaw):
         reasons.append("result is outside the gate around the initial guess")
     t3 = time.perf_counter()
     ok, med, frac, _n = height_check(depth3d, pose, sig, cfg)

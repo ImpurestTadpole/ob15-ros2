@@ -174,7 +174,7 @@ def main() -> None:
             pre.update({"x": round(tf.translation.x, 3), "y": round(tf.translation.y, 3),
                         "yaw_deg": round(math.degrees(yaw), 1), "frame_id": "map"})
             from ob15_mission.mapid import fetch_current_map_id
-            mid = fetch_current_map_id(node)
+            mid = fetch_current_map_id(node, spin=True)
             if mid:
                 pre["map_id"] = mid
         if a.predock_waypoint:

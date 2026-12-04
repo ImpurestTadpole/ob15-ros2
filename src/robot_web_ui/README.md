@@ -178,3 +178,10 @@ MISSIONS > DO TASK picks a zone (stations from `stations.yaml`, policy default f
 reason it would be refused (no motion, no token needed), RUN TASK (token, readiness, confirm) starts `ros2 run ob15_mission do_task ...`
 as the mission job, so STOP MISSION and the event log work as for any mission. Needs `ob15_mission` importable by the panel (source the
 workspace before starting it); otherwise the card reports that.
+
+### Readiness: setting the pose
+
+`/api/initialpose` and `/api/relocalize` need only the `pose` items (wheel odometry, IMU/EKF, TF odom->base_link): they move nothing, so a
+latched e-stop does not block them. "AMCL: pose set" is true when an `/initialpose` was seen (from anyone) OR AMCL published an `/amcl_pose`
+after the panel first saw it (an `/initialpose` can be missed while the DDS match is still being made). The pose is forgotten only when
+AMCL has been absent from the graph for more than 5 s (graph lookups flicker under load).

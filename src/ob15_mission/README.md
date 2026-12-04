@@ -217,3 +217,15 @@ Graph: `preflight -> relocalize -> go-predock (nav2) -> dock (station) -> policy
   task if no trusted match is found: the robot never navigates on a guess. It comes before the drive because relocalize needs a stationary robot.
 * A failed dock never starts the policy (the dock retreats along its own trail on failure, as before); `--return-to start` drives back to the
   map pose the robot had after preflight/relocalize, `--return-to NAME` to a map-checked waypoint. Stop with `/ob15/mission/stop`.
+
+### Predock approach and the station's first fix
+
+* The predock Nav2 step uses `yaw_mode: travel`: the goal heading becomes the bearing from where the robot is to the predock pose, if that is
+  within 25 deg of the taught heading (and the robot is > 0.6 m away). Nav2 then arrives already pointing along its last leg and makes no final
+  turn in place (that turn is what oscillated and aborted). The station planner turns out the remaining heading error itself.
+* The station's first fix (robot stopped by Nav2, not by hand) uses a wider capture: 0.5 m along the approach, 30 deg in heading, a coarse
+  start grid of +-0.2 m / +-14 deg. It is NOT wider across the approach: the lateral position is weakly observed 0.7 m out (a fit can slide along a
+  flat table edge and still look good: `test_lateral_position_is_not_observable_far_out`), so across stays at 0.25 m, and the first pose still needs
+  3 mutually consistent fixes. Moving fixes keep the tight 0.25 m / 15 deg gate.
+* Lateral corrections (turn, short drive, turn back) now work from 0.40 m out (was 0.5), with legs up to 25 deg (was 15) and 0.15 m left after
+  the leg (was 0.25); closer than that it still refuses rather than strafe.
