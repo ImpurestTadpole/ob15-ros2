@@ -134,3 +134,57 @@ def test_readiness_follows_the_real_topics(world):
     assert "tf_map" in ids_("nav") and "nav2" in ids_("nav")
     spin(1.0)                                                                       # publishers go quiet -> stale again
     assert {"odom", "ekf", "imu"} <= ids_("drive")
+
+
+def test_initial_pose_is_tracked_from_the_topic_and_forgotten_with_amcl(world):
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+    bridge, _g, _w, pubs, spin, probe = world
+    bridge._initialpose_t, bridge._amcl_seen = None, False
+    spin(0.2)
+    assert bridge._amcl_state()[0] is False
+    pub = probe.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
+    spin(0.5)
+    m = PoseWithCovarianceStamped()
+    m.pose.covariance[0] = m.pose.covariance[7] = 0.04
+    pub.publish(m)
+    spin(0.5)
+    assert bridge._amcl_state()[0] is True                                           # any publisher counts
+    bridge._amcl_cov = (0.04, 0.09)
+    assert abs(bridge._amcl_state()[1] - 0.3) < 1e-9
+    bridge._amcl_seen = True                                                         # AMCL was there, and now there is no /amcl node
+    assert bridge._amcl_state()[0] is False and bridge._amcl_cov is None
+
+
+def test_relocalize_reports_a_missing_node(world):
+    bridge, *_ = world
+    ok, out = bridge.relocalize(timeout=2.0)
+    assert not ok and not out["trusted"] and "relocalize" in out["reasons"][0]
+
+
+def test_save_map_retries_and_reports_each_step(world):
+    pytest.importorskip("slam_toolbox")
+    from slam_toolbox.srv import SaveMap, SerializePoseGraph
+    bridge, _g, _w, _p, spin, probe = world
+    calls = {"save": 0, "ser": 0}
+
+    def save(req, resp):
+        calls["save"] += 1
+        resp.result = 1 if calls["save"] == 1 else 0            # the first attempt times out like slam_toolbox's map_saver
+        return resp
+
+    def ser(req, resp):
+        calls["ser"] += 1
+        resp.result = 0
+        return resp
+    probe.create_service(SaveMap, "/slam_toolbox/save_map", save)
+    probe.create_service(SerializePoseGraph, "/slam_toolbox/serialize_map", ser)
+    import threading
+    stop = threading.Event()
+    t = threading.Thread(target=lambda: [spin(0.05) for _ in iter(stop.is_set, True)], daemon=True)
+    t.start()
+    try:
+        out = bridge.save_map("/tmp/web_ui_test_map", retries=3)
+    finally:
+        stop.set()
+        t.join(2)
+    assert out["pgm_yaml"] == "ok" and out["posegraph"] == "ok" and calls == {"save": 2, "ser": 1}

@@ -53,8 +53,9 @@ class JobProcess:
             self.log.append(line.rstrip("\n"))
         self.log.append(f"[web_ui] exited (code={proc.poll()})")
 
-    def stop(self, timeout_s: float = 8.0) -> None:
-        """SIGINT the group (the mission runner then hands the hardware back and stops the base), SIGKILL after timeout_s."""
+    def stop(self, timeout_s: float = 8.0, kill: bool = True) -> None:
+        """SIGINT the group (the mission runner then hands the hardware back and stops the base), SIGKILL after timeout_s
+        (kill=False: never SIGKILL, e.g. the explorer, which must cancel its Nav2 goal itself; the log says if it did not exit)."""
         with self.lock:
             if not self.running():
                 return
@@ -63,6 +64,9 @@ class JobProcess:
                 os.killpg(pgid, signal.SIGINT)
                 self.proc.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
+                if not kill:
+                    self.log.append("[web_ui] did not exit after SIGINT: use the E-STOP")
+                    return
                 self.log.append("[web_ui] SIGINT timed out, sending SIGKILL")
                 try:
                     os.killpg(pgid, signal.SIGKILL)
@@ -141,10 +145,42 @@ def read_stations(path: Path | None = None) -> list[dict]:
         sig = p.parent / str(e.get("signature") or "-")
         pre = p.parent / str(e.get("predock_signature") or "-")
         out.append({"name": e.get("name"), "region": e.get("region", ""), "policy_profile": e.get("policy_profile", ""),
-                    "predock": e.get("predock") or {}, "predock_offset": e.get("predock_offset"),
+                    "predock": e.get("predock") or {}, "predock_map_id": str((e.get("predock") or {}).get("map_id") or ""), "predock_offset": e.get("predock_offset"),
                     "tolerance": e.get("tolerance") or {}, "taught": e.get("taught") or {},
                     "has_signature": sig.is_file(), "has_predock_signature": pre.is_file()})
     return out
+
+
+# ── map identity (same format as ob15_mission.mapid: "<name>@<12 hex>", or "live" for an unsaved SLAM map) ──
+LIVE = "live"
+
+
+def map_identity(yaml_path: str | Path) -> str:
+    import hashlib
+    p = Path(yaml_path).expanduser()
+    meta = yaml.safe_load(p.read_text(encoding="utf-8"))
+    img = Path(meta["image"])
+    img = img if img.is_absolute() else p.parent / img
+    h = hashlib.sha256(img.read_bytes())
+    h.update(f"|{float(meta['resolution']):.6f}|{[round(float(v), 6) for v in meta['origin'][:2]]}".encode())
+    return f"{p.stem}@{h.hexdigest()[:12]}"
+
+
+def check_map(entry_id: str | None, current: str | None) -> tuple[str, str]:
+    """("ok" | "untagged" | "mismatch" | "unknown", why): may a landmark recorded on entry_id be used on the loaded map?"""
+    entry_id = (entry_id or "").strip()
+    sha = lambda i: i.split("@", 1)[1] if "@" in i else ""      # noqa: E731
+    if not entry_id:
+        return "untagged", "no map id recorded (saved before maps were tracked)"
+    if not current:
+        return "unknown", "cannot tell which map is loaded"
+    if entry_id == current or (sha(entry_id) and sha(entry_id) == sha(current)):
+        return "ok", ""
+    if entry_id == LIVE:
+        return "mismatch", f"recorded in an unsaved live SLAM session, but {current} is loaded"
+    if current == LIVE:
+        return "mismatch", f"recorded on {entry_id}, but only the live SLAM map is loaded"
+    return "mismatch", f"recorded on map {entry_id}, but {current} is loaded"
 
 
 def read_waypoints(path: Path | None = None) -> list[dict]:
@@ -160,13 +196,13 @@ def read_waypoints(path: Path | None = None) -> list[dict]:
         pos = w.get("position") if isinstance(w.get("position"), dict) else w
         try:
             yaw = float(w["yaw"]) if "yaw" in w else float(w.get("yaw_deg", 0.0)) * 3.141592653589793 / 180.0
-            out.append({"name": str(w["name"]), "x": float(pos["x"]), "y": float(pos["y"]), "yaw": yaw})
+            out.append({"name": str(w["name"]), "x": float(pos["x"]), "y": float(pos["y"]), "yaw": yaw, "map_id": str(w.get("map_id") or "")})
         except (KeyError, TypeError, ValueError):
             continue
     return out
 
 
-def save_waypoint(name: str, x: float, y: float, yaw: float, path: Path | None = None) -> None:
+def save_waypoint(name: str, x: float, y: float, yaw: float, path: Path | None = None, map_id: str = "") -> None:
     """Same file/format as `ros2 run ob15_mission save_waypoint` (atomic replace, other entries kept)."""
     import math
     import tempfile
@@ -178,7 +214,10 @@ def save_waypoint(name: str, x: float, y: float, yaw: float, path: Path | None =
         data = yaml.safe_load(p.read_text()) or {}
     data.setdefault("frame_id", "map")
     wps = [w for w in (data.get("waypoints") or []) if str(w.get("name")) != name]
-    wps.append({"name": name, "x": round(x, 3), "y": round(y, 3), "yaw_deg": round(math.degrees(yaw), 1)})
+    entry = {"name": name, "x": round(x, 3), "y": round(y, 3), "yaw_deg": round(math.degrees(yaw), 1)}
+    if map_id:
+        entry["map_id"] = map_id
+    wps.append(entry)
     data["waypoints"] = wps
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
@@ -284,3 +323,46 @@ def stack_cmd(mode: str, map_path: str = "", maps: list[dict] | None = None, imu
             cmd += ["static_map:=none", "use_costmap_filters:=false"]   # an empty static_map:= is rejected by ros2 launch       # the costmap masks only line up with the apartment map
         return cmd
     raise ValueError("mode must be slam or localize")
+
+
+# ── exploring and saving maps ─────────────────────────────────────────────────
+MAPS_DIR = Path("~/maps").expanduser()
+
+
+def explore_cmd(name: str, fence_radius_m: float = 2.5, max_duration_s: float = 900.0, dry_run: bool = False) -> list[str]:
+    if not NAME_RE.match(name):
+        raise ValueError("map names are letters, digits, _ and - (starting with a letter)")
+    if not 1.0 <= fence_radius_m <= 6.0:
+        raise ValueError("fence radius must be 1 to 6 m")
+    if not 60.0 <= max_duration_s <= 1800.0:
+        raise ValueError("duration must be 60 to 1800 s")
+    cmd = ["ros2", "run", "ob15_mission", "explore", "--ros-args", "-p", f"name:={name}", "-p", f"fence_radius_m:={fence_radius_m:g}",
+           "-p", f"max_duration_s:={max_duration_s:g}"]
+    return cmd + (["-p", "dry_run:=true"] if dry_run else [])
+
+
+def retag_live(waypoints_file: Path, stations_file: Path, new_id: str) -> list[str]:
+    """Waypoints / station predock poses recorded in the live SLAM session now belong to the map it was saved as."""
+    import tempfile
+    changed: list[str] = []
+
+    def dump(p: Path, data: dict) -> None:
+        fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".yaml")
+        with os.fdopen(fd, "w") as fh:
+            yaml.safe_dump(data, fh, sort_keys=False)
+        os.replace(tmp, p)
+
+    for path, key in ((waypoints_file, "waypoints"), (stations_file, "stations")):
+        p = Path(path).expanduser()
+        if not p.exists():
+            continue
+        data = yaml.safe_load(p.read_text()) or {}
+        n = len(changed)
+        for e in data.get(key) or []:
+            holder = e if key == "waypoints" else (e.get("predock") if isinstance(e.get("predock"), dict) else None)
+            if holder is not None and str(holder.get("map_id") or "") == LIVE:
+                holder["map_id"] = new_id
+                changed.append(f"{key[:-1]} {e.get('name')}")
+        if len(changed) > n:
+            dump(p, data)
+    return changed

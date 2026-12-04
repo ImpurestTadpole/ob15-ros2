@@ -47,6 +47,13 @@ MAX_LIFT_M = 0.05            # largest single lift move
 HEAD_LIMIT = 1.0             # |rad| clamp on head targets
 
 
+def _req(srv, **fields):
+    r = srv.Request()
+    for k, v in fields.items():
+        setattr(r, k, v)
+    return r
+
+
 def clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
@@ -137,6 +144,10 @@ class RosBridge:
         self._camera_sub = None
         self._camera_at = 0.0
         self.profile_fn = None      # set by Ext: () -> (imu, map_mode) the stack is expected to run with
+        self._reloc_cli = None
+        self._initialpose_t = None   # monotonic arrival of the latest /initialpose (any publisher: this panel, RViz, a script)
+        self._amcl_cov = None        # (cov_xx, cov_yy) of the latest /amcl_pose
+        self._amcl_seen = False
         self._arr = {k: rd.Rate() for k in ("odom", "ekf", "imu_bno", "imu_icm")}
         self._cv2 = None
 
@@ -148,14 +159,21 @@ class RosBridge:
         node.create_subscription(Path, "/plan", self._on_plan, 5)
         node.create_subscription(Bool, "/e_stop", lambda m: setattr(self, "_estop", bool(m.data)), 10)
         node.create_subscription(Bool, "/self_collision", lambda m: setattr(self, "_self_collision", bool(m.data)), 10)
-        node.create_subscription(JointState, "/joint_states", self._on_joints, 20)
+        self._JointState = JointState
+        self._joint_sub = None      # /joint_states is ~70 Hz: subscribed only while the BODY tab / a body command wants it
+        self._joint_want_t = 0.0
         node.create_subscription(String, "/ob15/mission/events", self._on_event, events_qos)
         for key, topic, typ in (("odom", "/odom", Odometry), ("ekf", "/odometry/filtered", Odometry),
                                 ("imu_bno", "/bno055/imu", Imu), ("imu_icm", "/imu", Imu)):
-            node.create_subscription(typ, topic, lambda m, k=key: self._arr[k].add(time.monotonic()), qos_profile_sensor_data)
+            # raw=True: the bytes are not deserialised. Only arrival times matter here, and at 50 Hz x 4 topics the
+            # Python deserialisation alone cost ~1/3 of a core on the Orin.
+            node.create_subscription(typ, topic, lambda m, k=key: self._arr[k].add(time.monotonic()), qos_profile_sensor_data, raw=True)
         self._cmd_pub = node.create_publisher(Twist, "/cmd_vel_raw", 10)
         self._mission_stop = node.create_publisher(Empty, "/ob15/mission/stop", 10)
         self._initialpose = node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
+        node.create_subscription(PoseWithCovarianceStamped, "/initialpose", self._on_initialpose, 10)
+        node.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self._on_amcl_pose,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
         self._Empty = Empty
         self._nav_client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self._traj_pubs: dict[str, Any] = {}
@@ -177,6 +195,27 @@ class RosBridge:
         pts = [(p.pose.position.x, p.pose.position.y) for p in m.poses]
         step = max(1, len(pts) // 80)
         self._plan = pts[::step]
+
+    def _want_joints(self, wait: float = 0.0) -> None:
+        """Make sure /joint_states is subscribed (it is dropped again 10 s after the last request)."""
+        self._joint_want_t = time.monotonic()
+        if self._joint_sub is None:
+            self._joint_sub = self.node.create_subscription(self._JointState, "/joint_states", self._on_joints, 20)
+            threading.Thread(target=self._joint_reaper, daemon=True).start()
+        end = time.monotonic() + wait
+        while wait and time.monotonic() < end and (time.monotonic() - self._joints_t > 1.0 or not self._joints_t):
+            time.sleep(0.03)
+
+    def _joint_reaper(self) -> None:
+        while self._joint_sub is not None:
+            time.sleep(1.0)
+            if time.monotonic() - self._joint_want_t > 10.0:
+                sub, self._joint_sub = self._joint_sub, None
+                try:
+                    self.node.destroy_subscription(sub)
+                finally:
+                    with self._lock:
+                        self._joints, self._joints_t = {}, 0.0
 
     def _on_joints(self, m) -> None:
         with self._lock:
@@ -222,6 +261,25 @@ class RosBridge:
         step = max(1, len(mx) // 200)
         return [[round(float(x), 3), round(float(y), 3)] for x, y in zip(mx[::step], my[::step])]
 
+    def _on_initialpose(self, m) -> None:
+        self._initialpose_t = time.monotonic()
+
+    def _on_amcl_pose(self, m) -> None:
+        self._amcl_cov = (float(m.pose.covariance[0]), float(m.pose.covariance[7]))
+
+    def _amcl_state(self):
+        """(initialpose_seen, sigma_m). A restarted AMCL forgets the pose, so the flag resets when the node disappears."""
+        try:
+            present = any(n == "amcl" for n, _ in self.node.get_node_names_and_namespaces())
+        except Exception:
+            present = True
+        if present:
+            self._amcl_seen = True
+        elif self._amcl_seen:                       # AMCL went away: whatever pose we saw died with it
+            self._amcl_seen, self._initialpose_t, self._amcl_cov = False, None, None
+        sig = None if self._amcl_cov is None else max(self._amcl_cov) ** 0.5
+        return self._initialpose_t is not None, sig
+
     # ── readiness (odometry / EKF / localization) ─────────────────────────
     def _tf_age(self, target: str, source: str):
         """Age (s, ROS time) of the newest target<-source transform, or None if it cannot be resolved."""
@@ -251,9 +309,11 @@ class RosBridge:
         imu, mode = self.profile_fn() if self.profile_fn else ("bno055", "unknown")
         a = self._arr
         imu_age = a["imu_bno"].age(now) if imu == "bno055" else a["imu_icm"].age(now)
+        pose_seen, sigma = self._amcl_state()
         snap = rd.Snapshot(
             imu=imu, map_mode=mode, odom_age=a["odom"].age(now), ekf_age=a["ekf"].age(now), ekf_hz=a["ekf"].hz(now),
             imu_age=imu_age, tf_odom_age=self._tf_age("odom", BASE_FRAME), tf_map_ok=self._tf_ok("map", "odom"),
+            initialpose_seen=pose_seen, amcl_sigma_m=sigma,
             nav_ready=bool(self._nav_client.server_is_ready()),
             estop_present=self.node.count_publishers("/e_stop") > 0, estop_latched=self._estop)
         return rd.evaluate(snap)
@@ -261,14 +321,16 @@ class RosBridge:
     def not_ready(self, need: str) -> list[dict]:
         return rd.missing(self.readiness(), need)
 
-    def state(self) -> dict:
+    def state(self, joints: bool = False) -> dict:
         if not self.available:
             return {"available": False, "error": self.error}
+        if joints:
+            self._want_joints()
         pose = self._pose("map")
         odom = self._pose("odom")
         scan = self._scan_points(pose)
         with self._lock:
-            joints = dict(self._joints)
+            joints_d = dict(self._joints)
             jt = self._joints_t
             meta = self._map[1] if self._map else None
         age = time.monotonic() - jt if jt else None
@@ -280,7 +342,7 @@ class RosBridge:
             "goal": self._goal_status(),
             "estop": self._estop, "self_collision": self._self_collision,
             "drive_active": self._drive_active,
-            "joints": joints, "joints_age_s": age, "stowed": self.stowed(joints, age),
+            "joints": joints_d, "joints_age_s": age, "stowed": self.stowed(joints_d, age),
             "events": list(self.events)[-30:],
             "nav_server": self._nav_client.server_is_ready(),
             "ready": self._ready_state(),
@@ -442,6 +504,70 @@ class RosBridge:
         self._initialpose.publish(m)
         return True, "initial pose published"
 
+    def relocalize(self, timeout: float = 25.0) -> tuple[bool, dict]:
+        """Ask the ob15_mission `relocalize` node to match the live scan against the loaded map. It publishes /initialpose
+        itself, and only when the match is unambiguous. Returns (service_ok, summary dict)."""
+        import json as _json
+        if not self.available:
+            return False, {"trusted": False, "reasons": [self.error]}
+        from std_srvs.srv import Trigger
+        if self._reloc_cli is None:
+            self._reloc_cli = self.node.create_client(Trigger, "/ob15/relocalize")
+        if not self._reloc_cli.wait_for_service(timeout_sec=1.0):
+            return False, {"trusted": False, "reasons": ["the relocalize node is not running: `ros2 run ob15_mission relocalize`"]}
+        fut = self._reloc_cli.call_async(Trigger.Request())
+        end = time.monotonic() + timeout
+        while not fut.done() and time.monotonic() < end:
+            time.sleep(0.05)
+        if not fut.done():
+            return False, {"trusted": False, "reasons": ["relocalize timed out"]}
+        try:
+            out = _json.loads(fut.result().message)
+        except ValueError:
+            out = {"trusted": False, "reasons": [fut.result().message]}
+        return True, out
+
+    def save_map(self, base: str, retries: int = 3) -> dict:
+        """slam_toolbox save_map (pgm + yaml) and serialize_map (pose graph) to `base` (no extension), each retried:
+        its map_saver sometimes times out waiting for /map. Returns {"pgm_yaml": "ok"|reason, "posegraph": "ok"|reason}."""
+        out = {"base": base, "pgm_yaml": "not attempted", "posegraph": "not attempted"}
+        if not self.available:
+            out["pgm_yaml"] = self.error
+            return out
+        try:
+            from slam_toolbox.srv import SaveMap, SerializePoseGraph
+            from std_msgs.msg import String
+        except ImportError as exc:
+            out["pgm_yaml"] = f"slam_toolbox services not importable: {exc}"
+            return out
+
+        def call(srv, name, req, secs):
+            cli = self.node.create_client(srv, name)
+            try:
+                if not cli.wait_for_service(timeout_sec=5.0):
+                    return None
+                fut = cli.call_async(req)
+                end = time.monotonic() + secs
+                while not fut.done() and time.monotonic() < end:
+                    time.sleep(0.05)
+                return fut.result() if fut.done() else None
+            finally:
+                self.node.destroy_client(cli)
+
+        for key, srv, name, make in (("pgm_yaml", SaveMap, "/slam_toolbox/save_map", lambda: _req(SaveMap, name=String(data=base))),
+                                     ("posegraph", SerializePoseGraph, "/slam_toolbox/serialize_map", lambda: _req(SerializePoseGraph, filename=base))):
+            for attempt in range(retries):
+                r = call(srv, name, make(), 30.0)
+                if r is None:
+                    out[key] = "no reply (is slam_toolbox running? map_mode:=slam)"
+                elif r.result == 0:
+                    out[key] = "ok"
+                    break
+                else:
+                    out[key] = f"failed (result {r.result})"
+                time.sleep(2.0)
+        return out
+
     def current_map_pose(self):
         return self._pose("map")
 
@@ -536,6 +662,7 @@ class RosBridge:
             return False, "body controls are locked"
         if self._estop:
             return False, "e-stop is latched"
+        self._want_joints(wait=1.5)
         with self._lock:
             joints = dict(self._joints)
         age = time.monotonic() - self._joints_t if self._joints_t else None

@@ -42,6 +42,7 @@
        <div class="xrow"><span id="navinfo" class="muted">-</span></div>
        <div class="xrow"><button class="xbtn go" id="goBtn" disabled>GO</button><button class="xbtn" id="cancelBtn">CANCEL GOAL</button>
          <button class="xbtn" id="initBtn" disabled>SET AS INITIAL POSE</button>
+         <button class="xbtn go" id="relocBtn">AUTO-LOCALIZE (match scan to map)</button>
          <input type="text" id="wpName" placeholder="waypoint name"><button class="xbtn" id="saveWp">SAVE HERE AS WAYPOINT</button></div>
        <div class="xrow"><select id="wpSel"></select><button class="xbtn go" id="gotoWp">GO TO WAYPOINT</button><button class="xbtn" id="delWp">DELETE</button></div></div></div>`;
     const keyMap = { fwd: () => [drv.speed, 0, 0], back: () => [-Math.min(drv.speed, 0.08), 0, 0], left: () => [0, 0, drv.turn], right: () => [0, 0, -drv.turn],
@@ -88,6 +89,15 @@
     $("#cancelBtn").onclick = async () => { try { await post("/api/goto/cancel"); stopDrive(); toast("goal cancelled"); } catch (e) { toast(e.message, true); } };
     $("#initBtn").onclick = async () => { const t = ST.pending; if (!t || !(await confirmModal("Tell localization the robot is at the target pose?", "SET POSE"))) return;
       try { await post("/api/initialpose", t); toast("initial pose sent"); } catch (e) { toast(e.message, true); } };
+    $("#relocBtn").onclick = async () => {
+      if (!(await confirmModal("Match the live scan against the loaded map and set the robot's pose if it is unambiguous? The robot must stand still (about 3 s).", "AUTO-LOCALIZE"))) return;
+      $("#relocBtn").disabled = true; $("#navinfo").textContent = "matching the scan to the map…";
+      try {
+        const r = await post("/api/relocalize"), p = r.pose;
+        $("#navinfo").innerHTML = r.trusted ? `<b>localized</b> at x ${f(p.x)} y ${f(p.y)} yaw ${f(p.yaw_deg, 0)}° (score ${f(p.score)}, margin ${f(r.margin)}); pose published` : `<b>NOT sure, nothing published:</b> ${(r.reasons || []).map(esc).join("; ")}${(r.candidates || []).length ? "<br>candidates: " + r.candidates.map(c => `(${f(c.x)}, ${f(c.y)}, ${f(c.yaw_deg, 0)}°, ${f(c.score)})`).join(" · ") : ""}`;
+        toast(r.trusted ? "localized" : "ambiguous: not published", !r.trusted);
+      } catch (e) { $("#navinfo").textContent = e.message; toast(e.message, true); } finally { $("#relocBtn").disabled = false; }
+    };
     $("#saveWp").onclick = async () => { try { await post("/api/waypoints/save", { name: $("#wpName").value.trim() }); toast("waypoint saved"); loadWps(); } catch (e) { toast(e.message, true); } };
     $("#gotoWp").onclick = async () => { const n = $("#wpSel").value; if (!n || !(await confirmModal(`Navigate to waypoint ${n}?`, "GO"))) return;
       try { await post("/api/goto", { waypoint: n }); toast("goal sent"); } catch (e) { toast(e.message, true); } };
@@ -96,7 +106,8 @@
   }
   async function loadWps() {
     try { ST.wps = (await api("/api/waypoints")).waypoints; } catch (e) { return; }
-    const sel = $("#wpSel"); if (sel) sel.innerHTML = ST.wps.map(w => `<option>${esc(w.name)}</option>`).join("");
+    const sel = $("#wpSel"); if (sel) sel.innerHTML = ST.wps.map(w => { const bad = w.map_status === "mismatch" || w.map_status === "unknown";
+      return `<option value="${esc(w.name)}" ${bad ? "disabled" : ""}>${esc(w.name)}${bad ? " (other map)" : w.map_status === "untagged" ? " (untagged)" : ""}</option>`; }).join("");
   }
   function drawMap() {
     const cv = $("#map"); if (!cv) return; const ctx = cv.getContext("2d"); const s = ST.state;
@@ -108,7 +119,7 @@
     const P = (x, y) => { const [a, b] = worldToPx(m, x, y); return [a * k, b * k]; };
     if (s.scan) { ctx.fillStyle = "rgba(232,52,26,.8)"; s.scan.forEach(([x, y]) => { const [a, b] = P(x, y); ctx.fillRect(a - 1, b - 1, 3, 3); }); }
     if (s.plan && s.plan.length) { ctx.strokeStyle = "#ff5b17"; ctx.lineWidth = 2; ctx.beginPath(); s.plan.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); }); ctx.stroke(); }
-    ST.wps.forEach(w => { const [a, b] = P(w.x, w.y); ctx.fillStyle = "#2fae53"; ctx.beginPath(); ctx.arc(a, b, 4, 0, 7); ctx.fill(); ctx.fillStyle = "#131313"; ctx.font = "11px monospace"; ctx.fillText(w.name, a + 6, b - 4); });
+    ST.wps.filter(w => w.map_status !== "mismatch").forEach(w => { const [a, b] = P(w.x, w.y); ctx.fillStyle = "#2fae53"; ctx.beginPath(); ctx.arc(a, b, 4, 0, 7); ctx.fill(); ctx.fillStyle = "#131313"; ctx.font = "11px monospace"; ctx.fillText(w.name, a + 6, b - 4); });
     const arrow = (x, y, yaw, col, r) => { const [a, b] = P(x, y); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(a, b, r, 0, 7); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(a + Math.cos(yaw) * r * 2, b - Math.sin(yaw) * r * 2); ctx.stroke(); };
     if (s.pose) arrow(s.pose.x, s.pose.y, s.pose.yaw, "#131313", 7);
@@ -134,6 +145,18 @@
        <div class="xrow"><select id="sSel"></select><select id="sWp"><option value="">(no nav: already at the predock)</option></select></div>
        <div class="xrow"><label><input type="checkbox" id="sMeasure" checked> measure only (no motion)</label><label><input type="checkbox" id="sUndock" checked> undock on failure</label></div>
        <div class="xrow"><input type="text" id="sProfile" placeholder="policy profile (optional)"><button class="xbtn go" id="sRun">RUN STATION</button></div></div>
+     <div class="xcard"><h3>DO TASK <span class="muted">go to a zone, dock at its station, run its policy, undock</span></h3>
+       <div class="xrow"><label>zone <select id="dZone"></select></label><label>station <select id="dStation"></select></label><label>policy <select id="dPolicy"></select></label></div>
+       <div class="xrow"><input type="text" id="dText" placeholder="task text (default: the station's)"><label>sec <input type="number" id="dDur" min="5" max="1800" style="width:70px"></label></div>
+       <div class="xrow"><label>then <select id="dBack"><option value="">stay</option><option value="start">drive back to start</option></select></label><label><input type="checkbox" id="dUndock" checked> undock</label><label><input type="checkbox" id="dReloc" checked> relocalize if unsure</label></div>
+       <div class="xrow"><button class="xbtn" id="dPlan">PLAN (no motion)</button><button class="xbtn go" id="dRun">RUN TASK</button></div>
+       <div class="xlog" id="dOut"></div></div>
+     <div class="xcard"><h3>MAPPING <span class="muted">stack must be in SLAM mode</span></h3>
+       <div class="xrow"><input type="text" id="xName" placeholder="new map name"><label>fence <input type="number" id="xFence" value="2.5" min="1" max="6" step="0.5" style="width:70px"> m</label><label>max <input type="number" id="xMax" value="15" min="1" max="30" style="width:60px"> min</label></div>
+       <div class="xrow"><label><input type="checkbox" id="xDry"> dry run (show the goal, no motion)</label><label><input type="checkbox" id="xOver"> overwrite</label></div>
+       <div class="xrow"><button class="xbtn go" id="xStart">EXPLORE &amp; MAP</button><button class="xbtn warn" id="xStop">STOP EXPLORING</button></div>
+       <div class="xrow"><button class="xbtn" id="xSave">SAVE MAP NOW (as the name above)</button><label><input type="checkbox" id="xRetag" checked> bind SLAM-session waypoints to it</label></div>
+       <div class="muted" id="xMaps"></div><div class="xlog" id="xlog"></div></div>
      <div class="xcard"><h3>TEACH STATION <span class="muted">robot must already be at the table</span></h3>
        <div class="xrow"><input type="text" id="tName" placeholder="station name"><select id="tMode"><option value="">station pose</option><option value="predock">predock (backed off)</option></select><input type="number" id="tBack" value="0.70" step="0.05" min="0.3" max="1.5" style="width:80px"></div>
        <div class="xrow"><button class="xbtn go" id="tRun">TEACH</button></div><div class="xlog" id="tlog"></div></div></div>`;
@@ -143,6 +166,26 @@
       const measure = $("#sMeasure").checked;
       if (!(await confirmModal(measure ? `Measure ${st} (no motion)?` : `DOCK at ${st}? The robot will drive; stay at the e-stop.`, measure ? "MEASURE" : "DOCK"))) return;
       try { await post("/api/stations/run", { station: st, go_predock: $("#sWp").value, measure_only: measure, undock_on_fail: $("#sUndock").checked, policy_profile: $("#sProfile").value.trim() }); toast("started"); } catch (e) { toast(e.message, true); } };
+    const dBody = () => ({ zone: $("#dZone").value, station: $("#dStation").value, policy: $("#dPolicy").value, task: $("#dText").value.trim(),
+      duration_s: $("#dDur").value, return_to: $("#dBack").value, undock: $("#dUndock").checked, relocalize: $("#dReloc").checked });
+    const showPlan = (r) => { $("#dOut").textContent = (r.reasons || []).map(x => "REFUSED: " + x).concat((r.notes || []).map(x => "note: " + x),
+      (r.steps || []).map(t => `${t.id.padEnd(12)} ${t.backend.padEnd(10)} ${JSON.stringify(t.params)}`)).join("\n"); };
+    const fillStations = () => { const T = ST.tasks; if (!T) return; const z = T.zones.find(q => q.name === $("#dZone").value);
+      $("#dStation").innerHTML = ['<option value="">(auto)</option>'].concat((z ? z.stations : []).map(n => `<option>${esc(n)}</option>`)).join(""); };
+    $("#dZone").onchange = fillStations;
+    $("#dPlan").onclick = async () => { try { showPlan(await post("/api/task/plan", dBody())); } catch (e) { $("#dOut").textContent = e.message; } };
+    $("#dRun").onclick = async () => { const b = dBody(); if (!b.zone) return toast("pick a zone", true);
+      if (!(await confirmModal(`Run the task at zone ${b.zone}? The robot drives to the station, docks, runs the policy with the arms, then undocks. Stay at the e-stop.`, "RUN TASK"))) return;
+      try { const r = await post("/api/task/run", b); showPlan(r.plan); toast("task started"); } catch (e) { toast(e.message, true); } };
+    $("#xStart").onclick = async () => { const n = $("#xName").value.trim(); if (!n) return toast("give the map a name", true);
+      if (!(await confirmModal(`${$("#xDry").checked ? "Dry run of " : ""}Explore and build map "${n}" within ${$("#xFence").value} m of here? The robot drives by itself (forward only); stay at the e-stop.`, "EXPLORE"))) return;
+      try { await post("/api/explore/start", { name: n, fence_radius_m: +$("#xFence").value, max_duration_s: +$("#xMax").value * 60, dry_run: $("#xDry").checked, overwrite: $("#xOver").checked }); toast("exploring…"); } catch (e) { toast(e.message, true); } };
+    $("#xStop").onclick = async () => { try { const r = await post("/api/explore/stop"); toast(r.running ? "stopping…" : "stopped"); } catch (e) { toast(e.message, true); } };
+    $("#xSave").onclick = async () => { const n = $("#xName").value.trim(); if (!n) return toast("give the map a name", true);
+      if (!(await confirmModal(`Save the current SLAM map as "${n}" (map + pose graph)?`, "SAVE"))) return;
+      $("#xSave").disabled = true;
+      try { const r = await post("/api/map/save", { name: n, overwrite: $("#xOver").checked, retag_live: $("#xRetag").checked }); toast(`saved ${n}${r.retagged.length ? `; ${r.retagged.length} landmark(s) bound to it` : ""}`); }
+      catch (e) { toast(e.message, true); } finally { $("#xSave").disabled = false; } };
     $("#tRun").onclick = async () => { const predock = $("#tMode").value === "predock";
       if (!(await confirmModal(`Teach ${$("#tName").value} now (${predock ? "predock" : "station pose"})? The robot must not move meanwhile.`, "TEACH"))) return;
       try { await post("/api/stations/teach", { name: $("#tName").value.trim(), predock, back: +$("#tBack").value }); toast("teaching…"); } catch (e) { toast(e.message, true); } };
@@ -155,9 +198,15 @@
         if (!(await confirmModal(`Run mission "${mm.name}"? The robot will move on its own; stay at the e-stop.`, "RUN"))) return;
         try { await post("/api/mission/run", { file: mm.file }); toast("mission started"); } catch (e) { toast(e.message, true); } });
       $("#mlog").textContent = (m.job.running ? `[running] ${m.job.cmd}\n` : (m.job.exit_code != null ? `[exited ${m.job.exit_code}]\n` : "")) + m.job.log.slice(-40).join("\n");
-      $("#slist").innerHTML = s.stations.length ? `<table class="xtable"><tr><th>name</th><th>signature</th><th>predock</th><th>profile</th></tr>${s.stations.map(x => `<tr><td>${esc(x.name)}</td><td>${x.has_signature ? '<span class="badge ok">taught</span>' : '<span class="badge bad">missing</span>'}</td><td>${x.has_predock_signature ? '<span class="badge ok">taught</span>' : '-'}</td><td>${esc(x.policy_profile)}</td></tr>`).join("")}</table>` : "no stations taught yet";
+      $("#slist").innerHTML = s.stations.length ? `<table class="xtable"><tr><th>name</th><th>signature</th><th>predock</th><th>predock pose</th><th>profile</th></tr>${s.stations.map(x => `<tr><td>${esc(x.name)}</td><td>${x.has_signature ? '<span class="badge ok">taught</span>' : '<span class="badge bad">missing</span>'}</td><td>${x.has_predock_signature ? '<span class="badge ok">taught</span>' : '-'}</td><td>${{ok: '<span class="badge ok">this map</span>', mismatch: '<span class="badge bad">other map</span>', unknown: '<span class="badge">?</span>', untagged: '<span class="badge">untagged</span>', none: '-'}[x.predock_map_status] || '-'}</td><td>${esc(x.policy_profile)}</td></tr>`).join("")}</table>` : "no stations taught yet";
       const sel = $("#sSel"), cur = sel.value; sel.innerHTML = s.stations.map(x => `<option>${esc(x.name)}</option>`).join(""); if (cur) sel.value = cur;
       const wsel = $("#sWp"), wc = wsel.value; wsel.innerHTML = `<option value="">(no nav: already at the predock)</option>` + s.waypoints.map(n => `<option>${esc(n)}</option>`).join(""); wsel.value = wc;
+      if (!ST.tasks || !ST.tasksT || Date.now() - ST.tasksT > 15000) { try { ST.tasks = await api("/api/tasks"); ST.tasksT = Date.now();
+        const T = ST.tasks, zsel = $("#dZone"), keep = zsel.value;
+        if (T.zones) { zsel.innerHTML = T.zones.map(z => `<option ${z.stations.length ? "" : "disabled"}>${esc(z.name)}</option>`).join(""); if (keep) zsel.value = keep; fillStations();
+          $("#dPolicy").innerHTML = ['<option value="">(station default)</option>'].concat(T.policies.map(n => `<option>${esc(n)}</option>`)).join(""); } } catch (e) { ST.tasks = null; } }
+      const ex = await api("/api/explore"); $("#xlog").textContent = (ex.job.running ? `[running] ${ex.job.cmd}\n` : (ex.job.exit_code != null ? `[exited ${ex.job.exit_code}]\n` : "")) + ex.job.log.slice(-25).join("\n");
+      $("#xMaps").textContent = `saved maps: ${ex.maps.join(", ") || "none"}${ex.slam ? "" : "  (stack is not in SLAM mode)"}`;
       $("#tlog").textContent = (s.teach_job.running ? "[running]\n" : "") + s.teach_job.log.slice(-30).join("\n");
     } catch (e) { /* offline */ }
   }
@@ -264,7 +313,7 @@
   async function poll() {
     if (busy || document.hidden) return; busy = true;
     try {
-      ST.state = await api("/api/robot/state"); renderReady();
+      ST.state = await api("/api/robot/state" + (active("body") ? "?joints=1" : "")); renderReady();
       if (active("drive")) drawMap();
       if (active("body")) drawBody();
       if (active("system")) refreshSystem();

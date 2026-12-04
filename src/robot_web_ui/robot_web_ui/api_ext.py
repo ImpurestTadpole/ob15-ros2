@@ -15,7 +15,7 @@ from . import jobs
 from . import readiness as rd
 
 # POSTs that never need the token (the e-stop latch is special-cased in needs_token).
-OPEN_POSTS: set[str] = set()
+OPEN_POSTS: set[str] = {"/api/task/plan"}      # read-only: builds and returns a plan, moves nothing
 
 
 def _j(code: int, payload: dict) -> tuple[int, str, bytes]:
@@ -23,12 +23,15 @@ def _j(code: int, payload: dict) -> tuple[int, str, bytes]:
 
 
 class Ext:
-    def __init__(self, bridge, nav, *, token: str | None, missions_dir: Path | None = None) -> None:
+    def __init__(self, bridge, nav, *, token: str | None, missions_dir: Path | None = None, maps_dir: Path | None = None) -> None:
         self.bridge, self.nav, self.token = bridge, nav, token
         self.missions_dir = Path(missions_dir or jobs.MISSIONS_DIR).expanduser()
         self.mission = jobs.JobProcess("mission_runner")
         self.teach = jobs.JobProcess("teach_station")
         self.stack = jobs.JobProcess("nav_stack")
+        self.explore = jobs.JobProcess("explore")
+        self.zones_file: str | Path | None = None       # default: robot_zones/config/apartment_zones.yaml
+        self.maps_dir = Path(maps_dir or jobs.MAPS_DIR).expanduser()
         self.started = time.time()
         if hasattr(bridge, "profile_fn"):
             bridge.profile_fn = self.profile
@@ -57,6 +60,34 @@ class Ext:
             return _j(409, {"error": "not ready: " + "; ".join(i["detail"] for i in miss), "not_ready": miss})
         return None
 
+    def current_map_id(self) -> str | None:
+        """Id of the map the stack uses now: the loaded map's content hash, `live` for an unsaved SLAM map, None if unknown."""
+        b = self.bridge
+        if not b.available:
+            return None
+        info = b.map_info()
+        if info.get("source") == "slam":
+            return jobs.LIVE
+        y = info.get("yaml")
+        if info.get("source") == "saved" and y:
+            try:
+                mt = Path(y).stat().st_mtime
+                c = getattr(self, "_mid_cache", None)
+                if c is None or c[0] != (y, mt):
+                    self._mid_cache = c = ((y, mt), jobs.map_identity(y))
+                return c[1]
+            except (OSError, KeyError, ValueError):
+                return None
+        return None
+
+    def _annotated_waypoints(self) -> list[dict]:
+        cur = self.current_map_id()
+        out = []
+        for w in jobs.read_waypoints(self.missions_dir / "waypoints.yaml"):
+            verdict, why = jobs.check_map(w["map_id"], cur)
+            out.append({**w, "map_status": verdict, "map_why": why})
+        return out
+
     # ── auth ──────────────────────────────────────────────────────────────
     def needs_token(self, path: str, payload: dict) -> bool:
         if self.token is None or path in OPEN_POSTS:
@@ -71,6 +102,7 @@ class Ext:
     def shutdown(self) -> None:
         self.mission.stop()
         self.teach.stop()
+        self.explore.stop(timeout_s=20.0, kill=False)
         # the nav stack is deliberately NOT stopped when the panel exits: restarting the panel must not kill the robot's stack
 
     def _stack_external(self) -> list[str]:
@@ -86,7 +118,7 @@ class Ext:
         if path == "/api/auth":
             return _j(200, {"required": self.token is not None})
         if path == "/api/robot/state":
-            st = b.state()
+            st = b.state(joints="joints" in qs)
             st["mission_job"] = {k: v for k, v in self.mission.status().items() if k != "log"}
             st["teach_job"] = {k: v for k, v in self.teach.status().items() if k != "log"}
             return _j(200, st)
@@ -96,13 +128,29 @@ class Ext:
                 return _j(404, {"error": "no /map yet (is the nav stack up with a map?)"})
             return 200, "image/png", m[0]
         if path == "/api/waypoints":
-            return _j(200, {"waypoints": jobs.read_waypoints(self.missions_dir / "waypoints.yaml")})
+            return _j(200, {"waypoints": self._annotated_waypoints(), "current_map": self.current_map_id()})
         if path == "/api/missions":
             return _j(200, {"missions": jobs.list_missions([self.missions_dir]), "job": self.mission.status()})
         if path == "/api/stations":
-            return _j(200, {"stations": jobs.read_stations(self.missions_dir / "stations.yaml"),
+            cur = self.current_map_id()
+            stations = [{**x, "predock_map_status": jobs.check_map(x.get("predock_map_id"), cur)[0] if x.get("predock", {}).get("x") is not None else "none"}
+                        for x in jobs.read_stations(self.missions_dir / "stations.yaml")]
+            return _j(200, {"stations": stations, "current_map": cur,
                             "waypoints": [w["name"] for w in jobs.read_waypoints(self.missions_dir / "waypoints.yaml")],
                             "teach_job": self.teach.status(), "mission_job": self.mission.status()})
+        if path == "/api/tasks":
+            mods = self._tasks()
+            if mods is None:
+                return _j(503, {"error": "ob15_mission is not importable here: source the workspace before starting the panel"})
+            tasks, do_task = mods
+            try:
+                return _j(200, tasks.registry(self.missions_dir / "stations.yaml", self.zones_file or tasks.ZONES_FILE,
+                                                    do_task._share_policies(), current_map=self.current_map_id()))
+            except Exception as exc:        # a broken yaml must show as an error, not a dead panel
+                return _j(500, {"error": f"{type(exc).__name__}: {exc}"})
+        if path == "/api/explore":
+            return _j(200, {"job": self.explore.status(), "maps": sorted(p.stem for p in self.maps_dir.glob("*.yaml")) if self.maps_dir.is_dir() else [],
+                            "slam": self.profile()[1] == "slam" if b.available else False})
         if path == "/api/stack":
             return _j(200, {"maps": jobs.list_stack_maps(), "job": self.stack.status(), "external": self._stack_external(),
                             "map_info": b.map_info() if b.available else None,
@@ -138,9 +186,11 @@ class Ext:
                 return _j(409, {"error": "a mission is running; stop it first"})
             try:
                 if "waypoint" in p:
-                    wp = next((w for w in jobs.read_waypoints(self.missions_dir / "waypoints.yaml") if w["name"] == p["waypoint"]), None)
+                    wp = next((w for w in self._annotated_waypoints() if w["name"] == p["waypoint"]), None)
                     if wp is None:
                         return _j(404, {"error": f"unknown waypoint {p['waypoint']!r}"})
+                    if wp["map_status"] in ("mismatch", "unknown"):      # same rule as the mission runner: never drive to another map's pose
+                        return _j(409, {"error": f"waypoint {wp['name']!r}: {wp['map_why']}"})
                     x, y, yaw = wp["x"], wp["y"], wp["yaw"]
                 else:
                     x, y, yaw = float(p["x"]), float(p["y"]), float(p.get("yaw", 0.0))
@@ -166,19 +216,47 @@ class Ext:
             except (KeyError, TypeError, ValueError):
                 return _j(400, {"error": "need x, y, yaw"})
             return _j(200 if ok else 503, {"ok": ok, "detail": msg})
+        if path == "/api/relocalize":
+            # matches the live scan to the loaded map and sets AMCL's pose only if unambiguous. Moves nothing, but the robot
+            # must stand still, so it is refused while driving / navigating / running a mission.
+            blocked = self.gate("drive")
+            if blocked:
+                return blocked
+            if b._drive_active or self.mission.running() or (b.state().get("goal") or {}).get("state") in ("sending", "navigating"):
+                return _j(409, {"error": "the robot must stand still: stop driving / navigation / the mission first"})
+            ok, out = b.relocalize()
+            return _j(200 if ok else 503, {"ok": ok, **out})
         if path == "/api/waypoints/save":
             name = str(p.get("name", "")).strip()
             pose = (p["x"], p["y"], p.get("yaw", 0.0)) if "x" in p and "y" in p else (b.current_map_pose() if b.available else None)
             if pose is None:
                 return _j(409, {"error": "no map->base_link pose: is SLAM/AMCL running?"})
             try:
-                jobs.save_waypoint(name, float(pose[0]), float(pose[1]), float(pose[2]), self.missions_dir / "waypoints.yaml")
+                mid = self.current_map_id() or ""
+                jobs.save_waypoint(name, float(pose[0]), float(pose[1]), float(pose[2]), self.missions_dir / "waypoints.yaml", mid)
             except ValueError as exc:
                 return _j(400, {"error": str(exc)})
-            return _j(200, {"ok": True, "detail": f"saved {name}"})
+            return _j(200, {"ok": True, "detail": f"saved {name}" + (f" on map {mid}" if mid else " (map unknown: not tagged)")})
         if path == "/api/waypoints/delete":
             ok = jobs.delete_waypoint(str(p.get("name", "")), self.missions_dir / "waypoints.yaml")
             return _j(200 if ok else 404, {"ok": ok})
+        if path == "/api/task/plan":
+            plan, err = self._plan(p)
+            return _j(200, plan.to_dict()) if plan else _j(503, {"error": err})
+        if path == "/api/task/run":
+            plan, err = self._plan(p)
+            if plan is None:
+                return _j(503, {"error": err})
+            if not plan.ok:
+                return _j(409, {"error": "refused: " + "; ".join(plan.reasons), "plan": plan.to_dict()})
+            if self.explore.running():
+                return _j(409, {"error": "the explorer is running"})
+            try:
+                cmd = self._task_cmd(p)
+            except (TypeError, ValueError) as exc:
+                return _j(400, {"error": str(exc)})
+            started = self._run_mission({"_task": True, "_cmd": cmd})
+            return started if started[0] != 200 else _j(200, {"ok": True, "cmd": " ".join(self.mission.cmd), "plan": plan.to_dict()})
         if path == "/api/mission/run":
             return self._run_mission(p)
         if path == "/api/mission/stop":
@@ -238,10 +316,97 @@ class Ext:
                 return _j(409, {"error": "a mission is running or the base is being driven"})
             self.stack.stop(timeout_s=20.0)
             return _j(200, {"ok": True})
+        if path == "/api/explore/start":
+            if not b.available:
+                return _j(503, {"error": b.error})
+            if self.profile()[1] != "slam":
+                return _j(409, {"error": "exploring needs the stack in SLAM mode (SYSTEM > NAV STACK > MAP: build a new map)"})
+            if self.explore.running() or self.mission.running() or self.teach.running() or b._drive_active:
+                return _j(409, {"error": "something else is already moving the robot (explore / mission / teach / manual drive)"})
+            blocked = self.gate("mission")
+            if blocked:
+                return blocked
+            try:
+                name = str(p.get("name", "")).strip()
+                if (self.maps_dir / f"{name}.yaml").exists() and not p.get("overwrite"):
+                    return _j(409, {"error": f"a map called {name!r} already exists in {self.maps_dir}: pick another name or tick overwrite"})
+                cmd = jobs.explore_cmd(name, float(p.get("fence_radius_m", 2.5)), float(p.get("max_duration_s", 900.0)), bool(p.get("dry_run")))
+                self.explore.start(cmd)
+            except (ValueError, RuntimeError, OSError, TypeError) as exc:
+                return _j(400, {"error": str(exc)})
+            return _j(200, {"ok": True, "cmd": " ".join(cmd)})
+        if path == "/api/explore/stop":
+            # the explorer cancels its Nav2 goal and zeroes the base itself; we never SIGKILL it
+            ok, msg = b.mission_stop() if b.available else (False, b.error)
+            if self.explore.running():
+                self.explore.stop(timeout_s=20.0, kill=False)
+            return _j(200, {"ok": ok, "detail": msg, "running": self.explore.running()})
+        if path == "/api/map/save":
+            if not b.available:
+                return _j(503, {"error": b.error})
+            if self.explore.running():
+                return _j(409, {"error": "the explorer saves the map itself when it finishes; stop it first to save now"})
+            if self.profile()[1] != "slam":
+                return _j(409, {"error": "saving needs the stack in SLAM mode (slam_toolbox running)"})
+            name = str(p.get("name", "")).strip()
+            if not jobs.NAME_RE.match(name):
+                return _j(400, {"error": "map names are letters, digits, _ and - (starting with a letter)"})
+            if (self.maps_dir / f"{name}.yaml").exists() and not p.get("overwrite"):
+                return _j(409, {"error": f"a map called {name!r} already exists: pick another name or tick overwrite"})
+            self.maps_dir.mkdir(parents=True, exist_ok=True)
+            out = b.save_map(str(self.maps_dir / name))
+            ok = out.get("pgm_yaml") == "ok" and out.get("posegraph") == "ok"
+            retagged = []
+            if out.get("pgm_yaml") == "ok" and p.get("retag_live", True):
+                try:
+                    retagged = jobs.retag_live(self.missions_dir / "waypoints.yaml", self.missions_dir / "stations.yaml",
+                                               jobs.map_identity(self.maps_dir / f"{name}.yaml"))
+                except (OSError, KeyError, ValueError) as exc:
+                    out["retag"] = f"failed: {exc}"
+            return _j(200 if ok else 502, {"ok": ok, **out, "retagged": retagged})
         if path == "/api/body":
             ok, msg = b.body_move(str(p.get("kind", "")), p.get("params") or {}, bool(p.get("unlock")))
             return _j(200 if ok else 409, {"ok": ok, "detail": msg})
         return None
+
+    # ── do_task: zone -> station -> policy ───────────────────────────────
+    def _tasks(self):
+        """ob15_mission's pure planner (importable once the workspace is sourced), or None."""
+        try:
+            from ob15_mission import do_task, tasks
+            return tasks, do_task
+        except ImportError:
+            return None
+
+    def _plan(self, p: dict):
+        mods = self._tasks()
+        if mods is None:
+            return None, "ob15_mission is not importable here: source the workspace before starting the panel"
+        tasks, do_task = mods
+        try:
+            dur = p.get("duration_s")
+            plan = tasks.plan_task(
+                str(p.get("zone", "")), station=str(p.get("station") or "") or None, policy=str(p.get("policy") or "") or None,
+                task_text=str(p["task"]) if p.get("task") else None, duration_s=float(dur) if dur not in (None, "") else None,
+                return_to=str(p.get("return_to") or "") or None, relocalize=bool(p.get("relocalize", True)), undock=bool(p.get("undock", True)),
+                stations_file=self.missions_dir / "stations.yaml", zones_file=self.zones_file or tasks.ZONES_FILE,
+                policies_file=do_task._share_policies())
+        except (ValueError, TypeError) as exc:
+            return None, str(exc)
+        return plan, ""
+
+    def _task_cmd(self, p: dict) -> list[str]:
+        cmd = ["ros2", "run", "ob15_mission", "do_task", str(p["zone"])]
+        for key, flag in (("station", "--station"), ("policy", "--policy"), ("task", "--task"), ("return_to", "--return-to")):
+            if p.get(key):
+                cmd += [flag, str(p[key])]
+        if p.get("duration_s") not in (None, ""):
+            cmd += ["--duration", f"{float(p['duration_s']):g}"]
+        if not p.get("relocalize", True):
+            cmd.append("--no-relocalize")
+        if not p.get("undock", True):
+            cmd.append("--no-undock")
+        return cmd
 
     def _run_mission(self, p: dict):
         if not self.bridge.available:
@@ -257,10 +422,10 @@ class Ext:
             return blocked
         f = str(p.get("file", ""))
         allowed = {m["file"] for m in jobs.list_missions([self.missions_dir])}
-        if f not in allowed and not (p.get("_internal") and Path(f).parent == self.missions_dir):
+        if not p.get("_task") and f not in allowed and not (p.get("_internal") and Path(f).parent == self.missions_dir):
             return _j(404, {"error": "unknown mission file"})
         try:
-            self.mission.start(jobs.mission_cmd(f))
+            self.mission.start(p["_cmd"] if p.get("_task") else jobs.mission_cmd(f))
         except (RuntimeError, OSError) as exc:
             return _j(400, {"error": str(exc)})
         return _j(200, {"ok": True, "cmd": " ".join(self.mission.cmd)})

@@ -140,7 +140,7 @@ under the header shows it on every tab, and nothing in it ever sets or clears th
 | IMU (/bno055/imu or /imu) | fresh, only when the stack runs an IMU | everything |
 | EKF | /odometry/filtered >= 10 Hz and < 0.5 s old (off and not required with `imu_type:=none`) | everything |
 | TF odom -> base_link | resolvable, stamp < 0.3 s old | everything |
-| map -> odom | resolvable: SLAM running, or AMCL has an initial pose | goto, missions |
+| map -> odom | resolvable. SLAM: running. AMCL: also an `/initialpose` received since AMCL started (AMCL publishes map -> odom from its default pose at once, so the transform proves nothing); its `/amcl_pose` sigma is shown as an advisory item (it stays wide until the robot moves ~0.25 m) | goto, missions |
 | Nav2 | `navigate_to_pose` server up | goto, missions |
 
 Manual drive and "set initial pose" need only the first group; stop / cancel / stop-mission are never gated. A drive command
@@ -148,3 +148,33 @@ that arrives while readiness is lost is refused and answered with a zero command
 times, not message stamps. The expected IMU / map mode come from the stack the panel started (its launch command), or are
 guessed from the running nodes for a stack started elsewhere. The stack card shows STARTING (with what it is waiting for),
 STACK READY, or NOT READY after 90 s.
+
+### Auto-localize
+
+DRIVE > "AUTO-LOCALIZE" calls the `ob15_mission` `relocalize` node (`ros2 run ob15_mission relocalize`): it matches the live scan to the
+loaded map and publishes `/initialpose` only when the match is unambiguous, otherwise it shows why and the competing places. Needs the
+token, base readiness, and a stationary robot (refused while driving, navigating or running a mission).
+
+### Landmarks are tied to their map
+
+Waypoints saved from the panel carry `map_id` (the loaded map's content hash, or `live` for an unsaved SLAM session), exactly like
+`ros2 run ob15_mission save_waypoint`. DRIVE lists waypoints from another map as disabled "(other map)", does not draw them, and
+`/api/goto` refuses them (409), as the mission runner does. Untagged (older) waypoints still work and are marked; stamp them with
+`ros2 run ob15_mission tag_map`. The STATIONS table shows whether each predock pose belongs to the loaded map.
+
+### Exploring and saving maps
+
+MISSIONS > MAPPING wraps the existing `ros2 run ob15_mission explore` (frontier explorer: forward-only, costmap-checked standing
+spots, geofence that latches the e-stop, returns home and saves). It starts only when the stack is in SLAM mode, base/Nav2/map
+readiness passes, nothing else is moving the robot, the name is new (or "overwrite" is ticked), and the fence (1-6 m) and duration
+(1-30 min) are sane. STOP EXPLORING publishes `/ob15/mission/stop` and SIGINTs the explorer, never SIGKILL (it cancels its own Nav2 goal;
+if it does not exit, the log says to use the E-STOP). "SAVE MAP NOW" calls slam_toolbox `save_map` and `serialize_map` into `~/maps/NAME`
+with 3 retries each (the map_saver sometimes times out waiting for /map), refuses to overwrite silently, and (optionally) binds
+landmarks recorded in this SLAM session (`map_id: live`) to the saved map.
+
+### DO TASK
+
+MISSIONS > DO TASK picks a zone (stations from `stations.yaml`, policy default from the station, overridable), PLAN shows the graph or every
+reason it would be refused (no motion, no token needed), RUN TASK (token, readiness, confirm) starts `ros2 run ob15_mission do_task ...`
+as the mission job, so STOP MISSION and the event log work as for any mission. Needs `ob15_mission` importable by the panel (source the
+workspace before starting it); otherwise the card reports that.

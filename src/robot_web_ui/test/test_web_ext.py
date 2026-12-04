@@ -26,7 +26,7 @@ class FakeBridge:
     def __init__(self):
         self.calls = []
 
-    def state(self):
+    def state(self, joints=False):
         return {"available": True, "pose": {"x": 1.0, "y": 2.0, "yaw": 0.5}, "map": None, "estop": False, "joints": {}}
 
     def drive(self, vx, vy, wz, strafe=False):
@@ -60,6 +60,21 @@ class FakeBridge:
         self.calls.append(("initialpose", x, y, yaw))
         return True, "published"
 
+    def relocalize(self, timeout=25.0):
+        self.calls.append(("relocalize",))
+        return True, {"trusted": True, "pose": {"x": 1.0, "y": 2.0, "yaw_deg": 3.0, "score": 0.9}, "margin": 0.2, "reasons": []}
+
+    map_source = {"source": None}
+
+    def map_info(self):
+        return self.map_source
+
+    def save_map(self, base, retries=3):
+        self.calls.append(("save_map", base))
+        return {"base": base, "pgm_yaml": self.save_result, "posegraph": self.save_result}
+
+    save_result = "ok"
+
     def current_map_pose(self):
         return (1.0, 2.0, 0.5)
 
@@ -81,7 +96,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "STATIC_DIR", (Path(srv.__file__).parent / "static").resolve())     # source tree, not an installed copy
     monkeypatch.setattr(srv, "publish_estop", lambda state: (True, f"set_estop({state})"))      # never touch ROS from a test
     bridge = FakeBridge()
-    ext = Ext(bridge, FakeNav(), token="s3cret", missions_dir=tmp_path)
+    (tmp_path / "maps").mkdir()
+    ext = Ext(bridge, FakeNav(), token="s3cret", missions_dir=tmp_path, maps_dir=tmp_path / "maps")
     handler = srv.make_handler(srv.ProcessManager(tmp_path), tmp_path, FakeNav(), ext, bridge)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -269,7 +285,7 @@ from robot_web_ui import readiness as rd
 
 def good(**kw):
     base = dict(imu="bno055", map_mode="localize", odom_age=0.05, ekf_age=0.05, ekf_hz=30.0, imu_age=0.05, tf_odom_age=0.05,
-                tf_map_ok=True, nav_ready=True, estop_present=True, estop_latched=False)
+                tf_map_ok=True, initialpose_seen=True, amcl_sigma_m=0.1, nav_ready=True, estop_present=True, estop_latched=False)
     base.update(kw)
     return rd.Snapshot(**base)
 
@@ -301,7 +317,7 @@ def test_each_failure_blocks_the_right_things():
 
 def test_messages_tell_the_operator_what_to_do():
     msgs = {i["id"]: i["detail"] for i in rd.missing(rd.evaluate(good(ekf_age=None, ekf_hz=0, tf_map_ok=False)), "nav")}
-    assert msgs["ekf"] == "EKF: no /odometry/filtered" and "initial pose" in msgs["tf_map"]
+    assert msgs["ekf"] == "EKF: no /odometry/filtered" and msgs["tf_map"].startswith("AMCL: no map -> odom")
     assert "slam" in rd.evaluate(good(map_mode="slam", tf_map_ok=False))[-2]["detail"].lower()
 
 
@@ -375,3 +391,210 @@ def test_readiness_never_touches_the_estop(env):
     bridge.missing = [not_ready_item("estop_clear")]
     assert call(port, "/api/drive", {"vx": 0.1}, token="s3cret")[0] == 409
     assert not [c for c in bridge.calls if "estop" in str(c)]
+
+
+def test_a_default_amcl_pose_does_not_count_as_set(env):
+    # AMCL publishes map->odom from its default pose at once: the transform alone must not make navigation ready
+    assert ids(good(initialpose_seen=False), "nav") == {"tf_map"}
+    assert ids(good(initialpose_seen=False), "drive") == set()                     # manual drive does not need it
+    d = {i["id"]: i["detail"] for i in rd.missing(rd.evaluate(good(initialpose_seen=False)), "nav")}
+    assert d["tf_map"] == "AMCL: set the initial pose (map shows the default pose)"
+    assert ids(good(tf_map_ok=False, initialpose_seen=False), "nav") == {"tf_map"}
+    # SLAM has no initial pose
+    assert ids(good(map_mode="slam", initialpose_seen=False), "nav") == set()
+
+
+def test_amcl_uncertainty_is_advisory_only():
+    conf = lambda **k: [i for i in rd.evaluate(good(**k)) if i["id"] == "amcl_conf"][0]       # noqa: E731
+    assert conf(amcl_sigma_m=0.1)["ok"] and not conf(amcl_sigma_m=0.6)["ok"] and not conf(amcl_sigma_m=None)["ok"]
+    assert not conf(amcl_sigma_m=0.6)["required"] and "uncertain" in conf(amcl_sigma_m=0.6)["detail"]
+    assert ids(good(amcl_sigma_m=0.6), "nav") == set() and ids(good(amcl_sigma_m=None), "mission") == set()
+
+
+def test_relocalize_is_gated_and_needs_the_robot_standing_still(env):
+    port, bridge, ext, d = env
+    assert call(port, "/api/relocalize", {})[0] == 401                             # token like every other action
+    bridge.missing = [not_ready_item("odom")]
+    assert call(port, "/api/relocalize", {}, token="s3cret")[0] == 409
+    bridge.missing = []
+    bridge._drive_active = True
+    code, raw = call(port, "/api/relocalize", {}, token="s3cret")
+    assert code == 409 and "stand still" in json.loads(raw)["error"]
+    bridge._drive_active = False
+    code, raw = call(port, "/api/relocalize", {}, token="s3cret")
+    assert code == 200 and json.loads(raw)["trusted"] and ("relocalize",) in bridge.calls
+
+
+# ── landmarks tied to maps ────────────────────────────────────────────────────
+def make_pgm_map(d, name, fill):
+    import numpy as _np
+    from PIL import Image
+    img = _np.full((20, 30), 254, _np.uint8)
+    img[5:8, 5:8] = fill
+    Image.fromarray(img).save(d / f"{name}.pgm")
+    (d / f"{name}.yaml").write_text(yaml.safe_dump({"image": f"{name}.pgm", "resolution": 0.05, "origin": [0.0, 0.0, 0.0]}))
+    return str(d / f"{name}.yaml")
+
+
+def test_waypoints_are_tagged_and_other_maps_are_refused(env):
+    port, bridge, ext, d = env
+    a, b = make_pgm_map(d, "a", 0), make_pgm_map(d, "b", 100)
+    bridge.map_source = {"source": "saved", "yaml": a}
+    assert call(port, "/api/waypoints/save", {"name": "here", "x": 1, "y": 2, "yaw": 0}, token="s3cret")[0] == 200
+    wps = {w["name"]: w for w in json.loads(call(port, "/api/waypoints")[1])["waypoints"]}
+    assert wps["here"]["map_id"].startswith("a@") and wps["here"]["map_status"] == "ok"
+    assert call(port, "/api/goto", {"waypoint": "here"}, token="s3cret")[0] == 200
+    bridge.map_source = {"source": "saved", "yaml": b}                                  # another map is loaded now
+    wps = {w["name"]: w for w in json.loads(call(port, "/api/waypoints")[1])["waypoints"]}
+    assert wps["here"]["map_status"] == "mismatch"
+    code, raw = call(port, "/api/goto", {"waypoint": "here"}, token="s3cret")
+    assert code == 409 and "recorded on map" in json.loads(raw)["error"]
+    assert call(port, "/api/goto", {"x": 1, "y": 2, "yaw": 0}, token="s3cret")[0] == 200   # explicit poses are not tied to a map
+    bridge.map_source = {"source": "slam"}                                               # live SLAM: a saved-map waypoint is not usable
+    assert call(port, "/api/goto", {"waypoint": "here"}, token="s3cret")[0] == 409
+    bridge.map_source = {"source": None}                                                 # nothing identifiable
+    assert call(port, "/api/goto", {"waypoint": "here"}, token="s3cret")[0] == 409
+
+
+def test_untagged_waypoints_still_work_and_are_marked(env):
+    port, bridge, ext, d = env
+    bridge.map_source = {"source": "saved", "yaml": make_pgm_map(d, "a", 0)}
+    (d / "waypoints.yaml").write_text(yaml.safe_dump({"waypoints": [{"name": "old", "x": 1.0, "y": 2.0, "yaw_deg": 0.0}]}))
+    wps = json.loads(call(port, "/api/waypoints")[1])["waypoints"]
+    assert wps[0]["map_status"] == "untagged"
+    assert call(port, "/api/goto", {"waypoint": "old"}, token="s3cret")[0] == 200
+
+
+def test_panel_ids_match_ob15_mission_ids(tmp_path):
+    mapid = pytest.importorskip("ob15_mission.mapid")
+    y = make_pgm_map(tmp_path, "a", 0)
+    assert jobs.map_identity(y) == mapid.map_id(y)
+    for entry, cur in (("", "a@1"), ("a@1", "a@1"), ("a@1", "b@2"), ("live", "a@1"), ("a@1", "live"), ("a@1", None), ("x@1", "y@1")):
+        assert jobs.check_map(entry, cur)[0] == mapid.check(entry, cur)[0]
+
+
+def test_station_predock_map_status_is_reported(env):
+    port, bridge, ext, d = env
+    a, b = make_pgm_map(d, "a", 0), make_pgm_map(d, "b", 100)
+    from robot_web_ui import jobs as j
+    (d / "stations.yaml").write_text(yaml.safe_dump({"stations": [
+        {"name": "t1", "predock": {"x": 1.0, "y": 2.0, "yaw_deg": 0.0, "map_id": j.map_identity(a)}},
+        {"name": "t2", "predock": {"x": 1.0, "y": 2.0, "yaw_deg": 0.0}}, {"name": "t3"}]}))
+    bridge.map_source = {"source": "saved", "yaml": b}
+    st = {s["name"]: s["predock_map_status"] for s in json.loads(call(port, "/api/stations")[1])["stations"]}
+    assert st == {"t1": "mismatch", "t2": "untagged", "t3": "none"}
+
+
+# ── explore and save map ──────────────────────────────────────────────────────
+def slam_stack(ext):
+    ext.profile = lambda: ("bno055", "slam")
+
+
+def test_explore_needs_slam_readiness_a_free_robot_and_a_new_name(env):
+    port, bridge, ext, d = env
+    body = {"name": "flat", "fence_radius_m": 2.5, "max_duration_s": 600}
+    assert call(port, "/api/explore/start", body)[0] == 401                                 # token
+    ext.profile = lambda: ("bno055", "localize")
+    assert call(port, "/api/explore/start", body, token="s3cret")[0] == 409                 # not a SLAM stack
+    slam_stack(ext)
+    bridge.missing = [not_ready_item("tf_odom")]
+    assert call(port, "/api/explore/start", body, token="s3cret")[0] == 409                 # readiness gate
+    bridge.missing = []
+    started = []
+    ext.explore.start = lambda cmd, cwd=None: started.append(cmd)
+    assert call(port, "/api/explore/start", {**body, "name": "bad name"}, token="s3cret")[0] == 400
+    assert call(port, "/api/explore/start", {**body, "fence_radius_m": 50}, token="s3cret")[0] == 400
+    assert call(port, "/api/explore/start", {**body, "max_duration_s": 5}, token="s3cret")[0] == 400
+    (d / "maps" / "flat.yaml").write_text("x")
+    assert call(port, "/api/explore/start", body, token="s3cret")[0] == 409                 # would overwrite a saved map
+    bridge._drive_active = True
+    assert call(port, "/api/explore/start", {**body, "name": "new"}, token="s3cret")[0] == 409
+    bridge._drive_active = False
+    code, raw = call(port, "/api/explore/start", {**body, "name": "new", "dry_run": True}, token="s3cret")
+    cmd = started[0]
+    assert code == 200 and cmd[:4] == ["ros2", "run", "ob15_mission", "explore"] and "name:=new" in cmd and "dry_run:=true" in cmd
+    assert "fence_radius_m:=2.5" in cmd and "max_duration_s:=600" in cmd
+
+
+def test_explore_stop_sends_the_mission_stop_and_never_kills(env):
+    port, bridge, ext, d = env
+    stops = []
+    ext.explore.stop = lambda timeout_s=8.0, kill=True: stops.append((timeout_s, kill))
+    ext.explore.running = lambda: True
+    assert call(port, "/api/explore/stop", {}, token="s3cret")[0] == 200
+    assert ("mission_stop",) in bridge.calls and stops == [(20.0, False)]                    # SIGINT only: the explorer cancels its own goal
+
+
+def test_save_map_checks_mode_and_name_and_rebinds_live_waypoints(env):
+    port, bridge, ext, d = env
+    ext.profile = lambda: ("bno055", "localize")
+    assert call(port, "/api/map/save", {"name": "m1"}, token="s3cret")[0] == 409
+    slam_stack(ext)
+    assert call(port, "/api/map/save", {"name": "bad name"}, token="s3cret")[0] == 400
+    (d / "waypoints.yaml").write_text(yaml.safe_dump({"waypoints": [{"name": "live1", "x": 1.0, "y": 2.0, "yaw_deg": 0.0, "map_id": "live"},
+                                                                      {"name": "other", "x": 1.0, "y": 2.0, "yaw_deg": 0.0, "map_id": "z@1"}]}))
+    (d / "stations.yaml").write_text(yaml.safe_dump({"stations": [{"name": "t1", "predock": {"x": 1.0, "y": 2.0, "yaw_deg": 0.0, "map_id": "live"}}]}))
+
+    def fake_save(base, retries=3):                                                           # what slam_toolbox would have written
+        make_pgm_map(d / "maps", base.rsplit("/", 1)[1], 0)
+        return {"base": base, "pgm_yaml": "ok", "posegraph": "ok"}
+    bridge.save_map = fake_save
+    code, raw = call(port, "/api/map/save", {"name": "m1"}, token="s3cret")
+    out = json.loads(raw)
+    assert code == 200 and out["ok"] and len(out["retagged"]) == 2
+    new = jobs.map_identity(d / "maps" / "m1.yaml")
+    wps = {w["name"]: w["map_id"] for w in jobs.read_waypoints(d / "waypoints.yaml")}
+    assert wps == {"live1": new, "other": "z@1"}                                              # only the live-session landmarks are rebound
+    assert yaml.safe_load((d / "stations.yaml").read_text())["stations"][0]["predock"]["map_id"] == new
+    assert call(port, "/api/map/save", {"name": "m1"}, token="s3cret")[0] == 409             # no silent overwrite
+    bridge.save_map = lambda base, retries=3: {"base": base, "pgm_yaml": "failed (result 1)", "posegraph": "ok"}
+    code, raw = call(port, "/api/map/save", {"name": "m2"}, token="s3cret")
+    assert code == 502 and not json.loads(raw)["ok"]
+
+
+def test_save_map_is_refused_while_exploring(env):
+    port, bridge, ext, d = env
+    slam_stack(ext)
+    ext.explore.running = lambda: True
+    assert call(port, "/api/map/save", {"name": "m1"}, token="s3cret")[0] == 409
+
+
+# ── do task ───────────────────────────────────────────────────────────────────
+@pytest.fixture
+def task_env(env):
+    pytest.importorskip("ob15_mission.tasks")
+    port, bridge, ext, d = env
+    (d / "stations").mkdir()
+    (d / "stations" / "tbl.npz").write_bytes(b"x")
+    (d / "stations.yaml").write_text(yaml.safe_dump({"stations": [{"name": "tbl", "region": "workroom", "policy_profile": "blockpass_pi05",
+                                                                     "signature": "stations/tbl.npz", "predock": {"x": 0.5, "y": 0.3, "yaw_deg": -90.0}}]}))
+    (d / "zones.yaml").write_text(yaml.safe_dump({"zones": [{"name": "hall"}]}))
+    ext.zones_file = d / "zones.yaml"
+    return port, bridge, ext, d
+
+
+def test_tasks_registry_and_plan_need_no_token(task_env):
+    port, bridge, ext, d = task_env
+    code, raw = call(port, "/api/tasks")
+    reg = json.loads(raw)
+    assert code == 200 and {z["name"] for z in reg["zones"]} == {"workroom", "hall"} and reg["stations"]["tbl"]["taught"]
+    code, raw = call(port, "/api/task/plan", {"zone": "workroom"})
+    plan = json.loads(raw)
+    assert code == 200 and plan["ok"] and [s["id"] for s in plan["steps"]][0] == "preflight"
+    assert not json.loads(call(port, "/api/task/plan", {"zone": "hall"})[1])["ok"]            # a zone without a station says why
+
+
+def test_task_run_needs_token_a_plan_and_a_free_robot(task_env):
+    port, bridge, ext, d = task_env
+    assert call(port, "/api/task/run", {"zone": "workroom"})[0] == 401
+    started = []
+    ext.mission.start = lambda cmd, cwd=None: started.append(cmd)
+    code, raw = call(port, "/api/task/run", {"zone": "hall"}, token="s3cret")
+    assert code == 409 and "no taught station" in json.loads(raw)["error"] and not started    # refused: nothing starts
+    bridge._estop = True
+    assert call(port, "/api/task/run", {"zone": "workroom"}, token="s3cret")[0] == 409
+    bridge._estop = False
+    code, raw = call(port, "/api/task/run", {"zone": "workroom", "policy": "green_brackets_pi05", "duration_s": 20, "return_to": "start", "undock": False}, token="s3cret")
+    assert code == 200 and started[0][:5] == ["ros2", "run", "ob15_mission", "do_task", "workroom"]
+    assert "--policy" in started[0] and "green_brackets_pi05" in started[0] and "--return-to" in started[0] and "--no-undock" in started[0]
+    assert call(port, "/api/task/run", {"zone": "workroom"}, token="s3cret")[0] in (200, 409)
