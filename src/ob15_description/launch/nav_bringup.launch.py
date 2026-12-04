@@ -17,7 +17,7 @@ Usage:
 
   # Different saved map (full path; costmap masks only line up with the apartment map)
   ros2 launch ob15_description nav_bringup.launch.py \\
-    map:=$HOME/maps/room_2d.yaml static_map:= use_costmap_filters:=false
+    map:=$HOME/maps/room_2d.yaml static_map:=none use_costmap_filters:=false
 
   # Sensors only (no Nav2)
   ros2 launch ob15_description nav_bringup.launch.py launch_navigation:=false
@@ -248,6 +248,9 @@ def generate_launch_description():
         map_mode = LaunchConfiguration("map_mode").perform(context).strip()
         map_file = LaunchConfiguration("map").perform(context).strip()
         static_map = LaunchConfiguration("static_map").perform(context).strip()
+        # ros2 launch rejects an empty CLI value (static_map:= is "malformed"); none = no separate static map
+        if static_map.lower() in ("none", "''", '""'):
+            static_map = ""
         use_filters = LaunchConfiguration("use_costmap_filters").perform(context).strip()
         if map_mode == "slam":
             # The map/static_map/filter defaults point at the apartment map; they mean
