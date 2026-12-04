@@ -229,6 +229,23 @@ class StationConfig:
     freeze_turn_deg: float = 2.0            # inside the freeze distance, a turn in place only for an odom-propagated heading error above this
     closeup_hard_xy_m: float = 0.06         # an advisory fix this far from the odom prediction is a localisation failure ...
     closeup_hard_yaw_deg: float = 8.0       # ... (the soft 3 cm / 3 deg disagreements are only logged)
+    # close-up evidence (2026-12-04, a dock reported "docked within (-1,-1) mm" by odometry 10 cm short of the table): the odometry over-counts when a wheel
+    # slips or the mains cable pulls, and the fit inside freeze_m is only advisory. Consistent evidence is no longer ignored:
+    #  * CORRECTION: closeup_corr_n consecutive reliable matches that all read the robot SHORT of where odometry says (same sign, median >= closeup_corr_min_m, spread
+    #    <= closeup_corr_spread_m) move the frozen target by that median, i.e. drive that much further. Only in that direction: a match that says "already
+    #    past it" is the known sliding-fit artefact (test_closeup_fixes_that_slide...). Bounded by the travel cap and by closeup_hard_xy_m in total.
+    #  * STALL: odometry advanced stall_advance_m while stall_n+ matches moved less than stall_match_move_m -> stop, "wheel_slip" (never retried).
+    #  * VERDICT: "docked" needs the median of the last final_verify_n matches (propagated by odometry, at most final_verify_age_s old) within
+    #    tol_xy_m + final_verify_extra_m; otherwise the base re-approaches once on the match position, then fails.
+    closeup_corr_min_m: float = 0.015
+    closeup_corr_n: int = 3
+    closeup_corr_spread_m: float = 0.010
+    stall_advance_m: float = 0.02
+    stall_match_move_m: float = 0.005
+    stall_n: int = 3
+    final_verify_n: int = 3
+    final_verify_extra_m: float = 0.010
+    final_verify_age_s: float = 4.0
     # signature handover: the predock signature localises from far_m out, the target signature closer in. The offset that links the two is
     # taught by hand and can be stale by a few cm: the robot STOPS at the handover, settles, and re-anchors the target from a stationary
     # consensus with the target signature (no jump rule against the predock prediction). A re-anchor bigger than this fails.
@@ -365,6 +382,13 @@ class StationPlanner:
         self.frozen = False                          # inside freeze_m: target fixed in odom, fixes advisory only
         self.closeup: dict[str, Any] = {"n": 0, "max_xy_m": 0.0, "max_yaw_deg": 0.0}
         self.closeup_fail = ""
+        self.matches: list[tuple[float, Pose, Pose]] = []       # (t, odom at the fix, match pose in the target frame) of the last reliable matches
+        self.gaps: list[float] = []                              # close-up matches minus the odometry prediction along x (consecutive reliable ones)
+        self.corrected_m = 0.0                                   # total close-up correction applied (signed: negative = drove further)
+        self.closeup_events: list[dict[str, Any]] = []
+        self.slip_win: list[tuple[float, float]] = []            # (odometry advance, match x) of the matches while approaching
+        self.stall_fail = ""
+        self.verdict: dict[str, Any] | None = None
         self.hold_i = 0.0                            # integral of the heading hold (reset when a driving phase starts)
         self.psi_max = 0.0                           # largest |heading error| seen while driving (deg), for the post-mortem
         self.dt = 0.05
@@ -386,6 +410,7 @@ class StationPlanner:
                              "strafe_m": round(self.strafe_used, 4), "psi_max_deg": round(self.psi_max, 2),
                              "frozen": self.frozen, "closeup": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.closeup.items()},
                              "handover": self.handover, "handover_done": self.handover_done,
+                             "closeup_correction": {"total_m": round(self.corrected_m, 4), "events": self.closeup_events}, "verdict": self.verdict,
                              "seed_fallback": self.seed_fallback, "seed_fallbacks": self.seed_fallbacks,
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
@@ -462,11 +487,15 @@ class StationPlanner:
                 self._advisory_fix(o.fix)
                 if self.closeup_fail:
                     return self._fail("localization", self.closeup_fail)
+                if self.stall_fail:
+                    return self._fail("wheel_slip", self.stall_fail)
                 ready = stationary and o.t >= self.fresh_after            # settled: decide on the odometry-propagated pose
             elif stationary:
                 ready = self._take_stationary(o.fix, o.t)
             else:
                 self._take_fix(o.fix)
+                if self.stall_fail:
+                    return self._fail("wheel_slip", self.stall_fail)
         elif self.frozen and stationary:
             ready = o.t >= self.fresh_after
         if stationary and self.frozen:
@@ -554,6 +583,7 @@ class StationPlanner:
                 self.bad_since = fo.t
             self.bad_reason = why
             return False
+        self._note_match(fo)
         self.target_in_odom = compose(fo.odom, inverse(f.pose))
         self.fixes_used += 1
         self.bad_since = None
@@ -565,8 +595,10 @@ class StationPlanner:
         f = fo.fix
         pred = compose(inverse(self.target_in_odom), fo.odom)
         if not f.reliable:
+            self.gaps.clear()                                       # "consecutive reliable matches"
             self._log_fix(fo, "closeup", False, "advisory: unreliable fix ignored")
             return
+        self._note_match(fo)
         dxy = math.hypot(f.pose[0] - pred[0], f.pose[1] - pred[1])
         dyaw = abs(math.degrees(wrap(f.pose[2] - pred[2])))
         c = self.closeup
@@ -577,6 +609,85 @@ class StationPlanner:
         if dxy > self.cfg.closeup_hard_xy_m or dyaw > self.cfg.closeup_hard_yaw_deg:
             self.closeup_fail = (f"a close-up fix disagrees with the odometry prediction by {dxy*100:.1f} cm / {dyaw:.1f} deg "
                                  f"(limit {self.cfg.closeup_hard_xy_m*100:.0f} cm / {self.cfg.closeup_hard_yaw_deg:.0f} deg)")
+            return
+        self._maybe_correct(fo, pred, f.pose[0] - pred[0])
+
+    # -- close-up evidence: correction, stall, verdict -----------------------------
+    def _advance_at(self, odom: Pose) -> float | None:
+        if self.start_odom is None or self.axis is None:
+            return None
+        return (odom[0] - self.start_odom[0]) * math.cos(self.axis) + (odom[1] - self.start_odom[1]) * math.sin(self.axis)
+
+    def _note_match(self, fo: FixObs) -> None:
+        """Remember a reliable match (for the verdict) and watch for a stall: odometry moving while the matches are not."""
+        cfg = self.cfg
+        self.matches.append((fo.t, fo.odom, fo.fix.pose))
+        del self.matches[:-12]
+        adv = self._advance_at(fo.odom)
+        if self.phase != "approach" or adv is None or self.d0 is None:
+            return
+        self.slip_win.append((adv, float(fo.fix.pose[0])))
+        del self.slip_win[:-60]
+        j = None
+        for i in range(len(self.slip_win) - 1, -1, -1):
+            if adv - self.slip_win[i][0] >= cfg.stall_advance_m:
+                j = i
+                break
+        if j is None:
+            return
+        span = self.slip_win[j:]
+        if len(span) < cfg.stall_n:
+            return
+        # least-squares line through (odometry advance, match x): the displacement the matches show over the span (an honest base shows ~ the odometry's)
+        advs = np.array([q[0] for q in span])
+        xs = np.array([q[1] for q in span])
+        span_adv = float(advs[-1] - advs[0])
+        slope = float(np.polyfit(advs, xs, 1)[0]) if span_adv > 1e-6 else 0.0
+        moved = slope * span_adv
+        if abs(moved) < cfg.stall_match_move_m:
+            self.stall_fail = (f"wheel slip or blocked: odometry advanced {span_adv*100:.1f} cm while the last {len(span)} shape matches "
+                               f"moved only {abs(moved)*1000:.0f} mm (limit {cfg.stall_match_move_m*1000:.0f} mm). Stopped; check for a cable, a snagged "
+                               f"wheel or something in the way")
+
+    def _maybe_correct(self, fo: FixObs, pred: Pose, gap: float) -> None:
+        """Consistent close-up matches that read the robot short of where odometry says: drive that much further (see StationConfig)."""
+        cfg = self.cfg
+        self.gaps.append(gap)
+        del self.gaps[:-cfg.closeup_corr_n]
+        if len(self.gaps) < cfg.closeup_corr_n:
+            return
+        med = float(np.median(self.gaps))
+        if not (all(g < 0 for g in self.gaps) and -med >= cfg.closeup_corr_min_m and max(self.gaps) - min(self.gaps) <= cfg.closeup_corr_spread_m):
+            return
+        self.gaps.clear()
+        budget = cfg.closeup_hard_xy_m - abs(self.corrected_m)
+        delta = max(med, -budget)
+        why = "" if delta == med else f" (limited to {abs(delta)*1000:.0f} mm by the {cfg.closeup_hard_xy_m*1000:.0f} mm close-up limit)"
+        if self.cap is not None:
+            room = (self.cap - (self.advance() or 0.0)) - (-pred[0])
+            if room < abs(delta):
+                delta = -max(0.0, room)
+                why = f" (limited to {abs(delta)*1000:.0f} mm by the travel cap)"
+        if abs(delta) < 0.005:
+            self.closeup_events.append({"t": round(fo.t - self.t0, 2), "gap_mm": round(med * 1000, 1), "applied_mm": 0.0, "why": "no room: travel cap or close-up limit"})
+            return
+        new_rel = (pred[0] + delta, pred[1], pred[2])
+        self.target_in_odom = compose(fo.odom, inverse(new_rel))
+        self.corrected_m += delta
+        self.closeup_events.append({"t": round(fo.t - self.t0, 2), "gap_mm": round(med * 1000, 1), "applied_mm": round(delta * 1000, 1)})
+        self.plan_note += f" | close-up matches read {abs(med)*1000:.0f} mm short of the odometry: drive {abs(delta)*1000:.0f} mm further{why}"
+
+    def _match_verdict(self, o: Obs) -> dict[str, Any] | None:
+        """The last final_verify_n reliable matches, moved to the robot's pose now by odometry: their median against the taught pose. None = too few."""
+        cfg = self.cfg
+        recent = [m for m in self.matches if o.t - m[0] <= cfg.final_verify_age_s][-cfg.final_verify_n:]
+        if len(recent) < cfg.final_verify_n:
+            return None
+        now = [compose(p, compose(inverse(od), o.odom)) for _t, od, p in recent]
+        mx, my = float(np.median([n[0] for n in now])), float(np.median([n[1] for n in now]))
+        lim = cfg.tol_xy_m + cfg.final_verify_extra_m
+        return {"n": len(recent), "match_x_mm": round(mx * 1000, 1), "match_y_mm": round(my * 1000, 1), "limit_mm": round(lim * 1000, 1),
+                "ok": abs(mx) <= lim and abs(my) <= lim}
 
     def _take_stationary(self, fo: FixObs, t: float) -> bool:
         n0 = len(self.buf)
@@ -610,6 +721,7 @@ class StationPlanner:
                 self._gate_buf.clear()
             return False
         self._gate_buf.clear()
+        self._note_match(fo)
         tin = compose(fo.odom, inverse(f.pose))                     # target pose in the odom frame, from this fix
         self.buf.append((tin, f.pose, fo.t))
         self.buf = self.buf[-cfg.acq_n:]
@@ -738,10 +850,32 @@ class StationPlanner:
             self.axis = self.target_in_odom[2] if self.target_in_odom is not None else None
         in_tol = (abs(x) <= cfg.tol_xy_m and abs(y) <= cfg.tol_xy_m and abs(psi) <= math.radians(cfg.tol_yaw_deg))
         if self.phase in ("settle", "wait_fix", "acquire") and self.final and in_tol:
-            self.phase = "done"
-            return Action(phase="done", done=True, ok=True, reason="docked",
-                          message=f"at the taught pose within ({x*1000:+.0f}, {y*1000:+.0f}) mm, {math.degrees(psi):+.1f} deg",
-                          data=self._data())
+            v = self._match_verdict(o)
+            self.verdict = None if v is None else {**v, "odom_x_mm": round(x * 1000, 1), "odom_y_mm": round(y * 1000, 1)}
+            if v is None or v["ok"]:
+                self.phase = "done"
+                seen = ("; no close-up matches to verify it" if v is None else
+                        f"; the last {v['n']} shape matches say ({v['match_x_mm']:+.0f}, {v['match_y_mm']:+.0f}) mm")
+                return Action(phase="done", done=True, ok=True, reason="docked",
+                              message=f"at the taught pose by odometry within ({x*1000:+.0f}, {y*1000:+.0f}) mm, {math.degrees(psi):+.1f} deg{seen}",
+                              data=self._data())
+            # odometry says docked, the shape matches do not: do not claim it. One re-approach on the match position, then fail.
+            what = (f"by odometry ({x*1000:+.0f}, {y*1000:+.0f}) mm but the last {v['n']} shape matches say ({v['match_x_mm']:+.0f}, {v['match_y_mm']:+.0f}) mm "
+                    f"(limit {v['limit_mm']:.0f} mm)")
+            if abs(v["match_y_mm"]) > v["limit_mm"] or self.reapproach >= cfg.max_reapproach:
+                return self._fail("final_error", f"not docked: at the taught pose {what}" + (" after a re-approach" if self.reapproach else ""))
+            mx = v["match_x_mm"] / 1000.0
+            room = (self.cap - (self.advance() or 0.0)) if self.cap is not None else 1.0
+            if abs(mx - x) > cfg.closeup_hard_xy_m - abs(self.corrected_m) + 1e-9 or -mx > room + 0.005:
+                return self._fail("final_error", f"not docked: at the taught pose {what}; the correction would exceed the close-up limit or the travel cap")
+            self.corrected_m += mx - x
+            self.closeup_events.append({"t": round(o.t - self.t0, 2), "gap_mm": round((mx - x) * 1000, 1), "applied_mm": round((mx - x) * 1000, 1), "why": "final verdict"})
+            self.target_in_odom = compose(o.odom, inverse((mx, y, psi)))
+            self.rel = (mx, y, psi)
+            self.plan_note += f" | final verdict: {what}: re-approach"
+            x, y, psi = self.rel
+            rem = -x
+            in_tol = False
         if self.final:
             # the approach ended and the final check missed: one re-approach, else fail
             if self.reapproach >= cfg.max_reapproach:
@@ -808,6 +942,7 @@ class StationPlanner:
             self.phase = "settle"
             return self._decide(o) if in_tol else self._fail("final_error", "stopped short of tolerance with nothing left to drive")
         self.goal_heading = self.target_in_odom[2]
+        self.slip_win.clear()
         if not self.strafe_on and rem > cfg.strafe_min_rem_m + 0.05 and self.strafe_used < cfg.strafe_cap_m:
             self.strafe_on, self.strafe_y0 = True, abs(y)           # small errors (and later drift) are trimmed the same way
         if not self.plan_note.startswith("lateral"):

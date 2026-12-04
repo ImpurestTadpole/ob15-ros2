@@ -282,6 +282,21 @@ the travel cap has left, fails with `signature_offset_stale` and says to re-teac
 starts inside `far_m` never hands over. `teach_station` stores when the predock was taught (`predock_taught`) and warns when the target is re-taught
 over an existing predock; the dock logs `data.predock_stale` when the predock is older than the target.
 
+### Close-up evidence: correction, wheel slip, and what "docked" means
+
+2026-12-04: a dock reported "docked within (-1, -1) mm" by odometry while the robot stood about 10 cm short of the table. Predock-to-target was 0.382 m, odometry counted 0.394 m, the shape
+match moved 0.340 m, and the close-up advisory gaps grew 1 -> 11 -> 22 -> 31 -> 41 mm, all "(ignored)" under the 6 cm hard limit (slip, or the mains cable pulling). Inside `freeze_m` the target
+is still dead-reckoned from odometry and the fits are advisory, but consistent evidence is no longer thrown away (all values in `StationConfig`, none of the speeds, tolerances, freeze or e-stop rules changed):
+
+* **Correction**: `closeup_corr_n` (3) consecutive reliable matches that all read the robot SHORT of where odometry says, with a median gap >= 15 mm and a spread <= 10 mm, move the frozen target by that median (the base drives
+  that much further). Bounded by the travel cap (d0 + 5 cm) and by 6 cm in total (`closeup_hard_xy_m`); the existing hard limit (a match 6 cm from the prediction fails the dock) still applies. Only in that direction:
+  a match that says "already past it" is the sliding-fit artefact that `freeze_m` was introduced for (`test_closeup_fixes_that_slide...`).
+* **Stall** (`wheel_slip`): while approaching, if odometry advanced >= 2 cm and the least-squares displacement of >= 3 reliable matches over that span is < 5 mm, the base stops and the dock fails with "wheel slip or blocked: odometry
+  advanced X cm while the last N shape matches moved only Y mm". It is never retried (a retry would drive into the same problem); the mission's usual failure handling applies.
+* **Verdict**: "docked" now also needs the median of the last 3 reliable matches (moved to the final pose by odometry, at most 4 s old) within `tol_xy_m` + 10 mm (30 mm). Otherwise the base re-approaches ONCE on the match position
+  (`reapproach`), then fails with `final_error` "not docked: at the taught pose by odometry (x, y) mm but the last 3 shape matches say (x, y) mm". With fewer than 3 matches (the table out of view) the old odometry verdict stands and the
+  message says "no close-up matches to verify it". The done message and `data.verdict` carry both numbers; `data.closeup_correction` lists the corrections.
+
 ### The map seed must not decide the dock
 
 The first station fix starts from the map pose when it is trusted (tight seed gate, no wide search), else unseeded with the wide search and the
