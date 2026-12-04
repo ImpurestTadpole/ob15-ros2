@@ -23,7 +23,7 @@ def test_interact_profile_is_a_short_allowlist():
     p = bridge_params(interact=True)
     assert p["capabilities"] == CAPABILITIES_INTERACT and "parameters" not in p["capabilities"]
     assert sorted(p["client_topic_whitelist"]) == sorted(CLIENT_TOPICS_INTERACT) and len(p["client_topic_whitelist"]) <= 6
-    assert len(p["service_whitelist"]) <= 5
+    assert len(p["service_whitelist"]) <= 7
     for t in ("/initialpose", "/ob15/nav_goal", "/ob15/mission/stop"):
         assert matches(p["client_topic_whitelist"], t)
     for s in ("/ob15/relocalize", "/safety_monitor/trigger_estop"):

@@ -32,6 +32,8 @@ def _bridge(context):
     if interact:                                    # GO TO ZONE needs nothing of ours; SAVE WAYPOINT and click-to-navigate need their nodes
         actions.append(Node(package="ob15_foxglove", executable="nav_relay", name="foxglove_nav_relay", output="screen"))
         actions.append(Node(package="ob15_foxglove", executable="waypoint_saver", name="foxglove_waypoint_saver", output="screen"))
+    # the simple operator interface (/ob15/do_task, /ob15/stop, /ob15/status, /ob15/zones): always started; its services are only reachable in interact+ profiles
+    actions.append(Node(package="ob15_foxglove", executable="ob15_api", name="ob15_api", output="screen", parameters=[{"allow_policy": tasks}]))
     if tasks:
         actions.append(Node(package="ob15_foxglove", executable="task_launcher", name="foxglove_task_launcher", output="screen"))
     if drive:

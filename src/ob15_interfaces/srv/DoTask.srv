@@ -1,0 +1,8 @@
+# /ob15/do_task: go to a zone, or go there, dock and run its policy. Returns once the request is accepted or refused (progress is on /ob15/status).
+string zone
+bool dry_run         # true: check and describe the plan, move nothing
+bool skip_policy     # true: only drive to the zone (no dock, no policy); false: the full task
+---
+bool accepted
+string message       # why it was refused, or what is now happening
+string[] steps       # the plan, one line per step
