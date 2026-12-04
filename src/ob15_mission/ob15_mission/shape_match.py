@@ -753,11 +753,13 @@ def unexpected_in_envelope(depth3d: np.ndarray, rel_pose: Pose, sig: Signature, 
 
 
 def unexpected_lidar_ahead(lidar_xy: np.ndarray, rel_pose: Pose, sig: Signature, *, half_width_m: float = 0.20,
-                           front_x_m: float = 0.15, gap_m: float = 0.05, tol_m: float = 0.03) -> np.ndarray:
+                           front_x_m: float = 0.15, gap_m: float = 0.05, tol_m: float = 0.03,
+                           left_extra_m: float = 0.0, right_extra_m: float = 0.0) -> np.ndarray:
     """Lidar returns in the base corridor (|y| <= half_width, x up to base front + gap) that are not part of the
-    taught lidar signature (within tol after moving by the pose estimate)."""
+    taught lidar signature (within tol after moving by the pose estimate). While strafing the corridor is widened on
+    the side the base moves toward (left = +y)."""
     p = np.asarray(lidar_xy, float).reshape(-1, 2)
-    sel = (np.abs(p[:, 1]) <= half_width_m) & (p[:, 0] > 0.0) & (p[:, 0] <= front_x_m + gap_m)
+    sel = (p[:, 1] <= half_width_m + left_extra_m) & (p[:, 1] >= -(half_width_m + right_extra_m)) & (p[:, 0] > 0.0) & (p[:, 0] <= front_x_m + gap_m)
     p = p[sel]
     if not len(p):
         return p

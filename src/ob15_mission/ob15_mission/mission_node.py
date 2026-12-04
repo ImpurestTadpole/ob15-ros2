@@ -55,7 +55,7 @@ from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
 from ob15_mission.shape_match import quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
-                                  StationLocalizer, StationPlanner, check_stops, resolve_station)
+                                  StationLocalizer, StationPlanner, check_stops, resolve_station, seed_rel)
 from ob15_mission.runner import Outcome, StopRequested, run_and_restore
 from ob15_mission.waypoints import NavGoalError, load_waypoints, resolve_nav_goal
 
@@ -426,7 +426,9 @@ class MissionNode(Node):
             poor, why_poor = amcl_is_poor(self._amcl_cov)
             if here is not None and not poor:
                 want = dataclasses_replace_yaw(pose, orig_yaw)
-                near, how = already_there(here, want, float(prm0["skip_if_within_m"]), float(prm0.get("skip_if_within_deg", 15.0)))
+                lat = prm0.get("skip_if_lateral_m")
+                near, how = already_there(here, want, float(prm0["skip_if_within_m"]), float(prm0.get("skip_if_within_deg", 15.0)),
+                                          None if lat is None else float(lat))
                 if near:
                     return Outcome(True, "already_there", f"skipped the Nav2 leg: {how}; {why_poor}", {"skipped": True})
         if not self.nav.wait_for_server(timeout_sec=10.0):
@@ -1025,8 +1027,25 @@ class MissionNode(Node):
             return self._station_measure(loc, st, scfg, data, prm)
 
         # the very first fix (robot just stopped by Nav2, maybe 0.35 m short / 25 deg off its predock pose) uses the wide capture
-        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3],
-                                              gate=(scfg.acq_gate_along_m, scfg.acq_gate_across_m, scfg.acq_gate_yaw_deg) if job[3] else None))
+        # with a trusted map pose the first fix searches only a tight window around it; without one, the wide capture
+        work = _FixWorker(lambda job: loc.fix(job[0], job[1], job[2], search=job[3], wide=job[3] and not job[5],
+                                              gate=((scfg.seed_gate_along_m, scfg.seed_gate_across_m, scfg.seed_gate_yaw_deg) if job[5]
+                                                    else (scfg.acq_gate_along_m, scfg.acq_gate_across_m, scfg.acq_gate_yaw_deg)) if job[3] else None))
+        from ob15_mission.mapid import LIVE, check as map_check
+        from ob15_mission.tasks import amcl_is_poor
+        seed = seed_why = None
+        poor, why_poor = amcl_is_poor(self._amcl_cov)
+        mid = self._current_map_id()
+        if not prm.get("no_seed"):
+            verdict = map_check((st.predock or {}).get("map_id"), mid)[0]
+            seed, seed_why = seed_rel(st.predock or {}, st.predock_offset, self.robot_pose("map"), verdict, poor and mid != LIVE, why_poor)
+        data["seed"] = list(seed) if seed else None
+        data["seed_why"] = seed_why
+        if seed:
+            self.get_logger().info(f"[{task.get('id','station')}] first fix seeded from the map pose: robot is ({seed[0]:+.3f}, {seed[1]:+.3f}, "
+                                   f"{math.degrees(seed[2]):+.1f} deg) from the target; searching +-{scfg.seed_gate_along_m*100:.0f} cm / +-{scfg.seed_gate_yaw_deg:.0f} deg")
+        else:
+            self.get_logger().info(f"[{task.get('id','station')}] first fix NOT seeded ({seed_why}): wide search")
         last_good = None            # last reliable fix pose: the guess for the next fix while no consensus exists yet
         n_fix = 0
         planner = StationPlanner(scfg, time.monotonic())
@@ -1056,13 +1075,13 @@ class MissionNode(Node):
                     if depth is not None and lid is not None and odom_stamp is not None:
                         # the multi-start search is only for the very first fix (or after a refused one); the
                         # guess is then the last reliable fix, not the predock offset
-                        guess = planner.rel or last_good or st.predock_offset
-                        work.submit((lid, depth, guess, planner.target_in_odom is None and last_good is None,
-                                     odom_stamp, self._cloud_t, t_depth))
+                        first = planner.target_in_odom is None and last_good is None
+                        guess = planner.rel or last_good or (seed if (seed and first) else None) or st.predock_offset
+                        work.submit((lid, depth, guess, first, odom_stamp, self._cloud_t, t_depth, bool(seed) and first))
                 res = work.take()
                 fixobs = None
                 if res is not None:
-                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_), fx = res
+                    (_l, _d, _i, _s, odom_stamp, t_cloud, t_depth_, _seeded), fx = res
                     fixobs = FixObs(fx, odom_stamp, t_cloud)
                     n_fix += 1
                     last_good = fx.pose if fx.reliable else None
@@ -1083,7 +1102,8 @@ class MissionNode(Node):
                 lid_now = self._station_lidar()
                 rel = planner.rel or st.predock_offset
                 sc = check_stops(lid_now if lid_now is not None else np.zeros((0, 2)),
-                                 depth if depth is not None else np.zeros((0, 3)), rel, sig_t, scfg.shape)
+                                 depth if depth is not None else np.zeros((0, 3)), rel, sig_t, scfg.shape,
+                                 strafe_side=planner.strafe_side, strafe_widen_m=scfg.strafe_widen_m)
                 age = time.monotonic() - self._cloud_t
                 if lid_now is None or depth is None:
                     age = max(age, 99.0)
@@ -1092,9 +1112,11 @@ class MissionNode(Node):
                     break
                 cmd = Twist()
                 # hard clamp, whatever the planner or mission params say: forward only (undock is a
-                # separate step), <= 0.05 m/s, |yaw rate| <= 0.15 rad/s
+                # separate step), <= 0.05 m/s, |yaw rate| <= 0.15 rad/s, |sideways| <= 0.02 m/s (and only while moving forward)
                 cmd.linear.x = min(0.05, max(0.0, float(action.v)))
                 cmd.angular.z = min(0.15, max(-0.15, float(action.w)))
+                # a gentle diagonal only: sideways speed <= 2 cm/s and never without forward motion
+                cmd.linear.y = min(0.02, max(-0.02, float(action.vy))) if cmd.linear.x > 0.0 else 0.0
                 self.cmd_pub.publish(cmd)
                 if planner.d0:
                     progress(max(0.0, min(1.0, planner.path / planner.d0)))
@@ -1112,6 +1134,7 @@ class MissionNode(Node):
                 {"t": time.time(), "frame": "odom", "start": p0, "end": p1, "trail": trail}))
         except OSError:
             pass
+        data["fix_log"] = list(planner.fix_log)
         data.update(action.data)
         data.update({"start_pose": p0, "end_pose": p1, "reason": action.reason})
         if action.ok:

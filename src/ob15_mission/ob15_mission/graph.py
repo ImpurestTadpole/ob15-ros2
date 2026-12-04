@@ -19,7 +19,7 @@ Format follows ohho-omnibot's ``ohho.taskgraph/v1`` (subtasks with ``id``, ``dep
           fresh scan / depth cloud, and the station's predock pose belongs to the loaded map (see tasks.preflight_problems)
   relocalize  params: {"only_if_poor": true}  match the lidar scan to the loaded map (/ob15/relocalize) when AMCL is unsure; fails
           the mission if it is unsure and no trusted match is found (the robot never drives on a guess)
-  nav2 also takes {"skip_if_within_m": 0.3, "skip_if_within_deg": 15}: succeed without driving when the robot is already that close to the
+  nav2 also takes {"skip_if_within_m": 0.3, "skip_if_within_deg": 10, "skip_if_lateral_m": 0.05}: succeed without driving when the robot is already that close to the
           goal (as taught) and AMCL is sure of its pose; {"yaw_mode": "travel", "max_dev_deg": 25}: arrive heading along the travel direction (when within max_dev of the
           given yaw) so Nav2 makes no final turn in place; {"mission_start": true} is the map pose the robot had when the mission began (to drive back)
 

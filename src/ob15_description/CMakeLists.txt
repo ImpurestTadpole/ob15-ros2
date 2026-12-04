@@ -26,6 +26,7 @@ install(
     scripts/xbox_teleop_node.py
     scripts/check_stack.py
     scripts/cloud_self_filter.py
+    scripts/selftest_core.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -34,6 +35,13 @@ install(
   PROGRAMS scripts/go_to.py
   DESTINATION lib/${PROJECT_NAME}
   RENAME go_to
+)
+
+# ros2 run ob15_description selftest   (read-only checks; --motion ... for the guided tests: see the file's docstring)
+install(
+  PROGRAMS scripts/selftest.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME selftest
 )
 
 ament_package()

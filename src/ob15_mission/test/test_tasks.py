@@ -1,3 +1,4 @@
+import math
 """do_task planning: zones -> stations -> policies, refusals, preflight rules, graph execution (no ROS)."""
 import json
 
@@ -203,7 +204,7 @@ def test_do_task_graph_asks_for_the_skip_and_one_retry(files):
     p = plan_task("workroom", **files)
     nav = [t for t in p.graph["subtasks"] if t["backend"] == "nav2"][0]["params"]
     dock = [t for t in p.graph["subtasks"] if t["backend"] == "station"][0]["params"]
-    assert nav["skip_if_within_m"] == 0.30 and nav["skip_if_within_deg"] == 15.0 and dock["retries"] == 1
+    assert nav["skip_if_within_m"] == 0.30 and nav["skip_if_within_deg"] == 10.0 and nav["skip_if_lateral_m"] == 0.05 and dock["retries"] == 1
 
 
 @pytest.mark.parametrize("reason, data, attempt, retries, ok", [
@@ -324,3 +325,16 @@ def test_set_predock_graph_and_refusal(files, capsys):
     assert "unknown station" in str(e.value)
     set_predock.main(["tbl", "--stations-file", str(files["stations_file"]), "--dry-run"])
     assert "set_predock" in capsys.readouterr().out
+
+
+def test_already_there_needs_the_lateral_offset_small_too():
+    """Robot run 2026-12-05: it skipped Nav2 although 18 cm to the side of the docking line (0.30 m radius was met)."""
+    from ob15_mission.waypoints import NavPose, already_there
+    goal = NavPose("p", 0.236, 0.258, math.radians(-95))
+    here = (0.055, 0.115, math.radians(-93))                  # the pose the robot had
+    near, how = already_there(here, goal, 0.30, 10, 0.05)
+    assert not near and "sideways" in how
+    assert already_there(here, goal, 0.30, 10)[0]                 # without the lateral rule the old test passed
+    on_line = (goal.x + 0.15 * math.cos(goal.yaw) + 0.03 * -math.sin(goal.yaw), goal.y + 0.15 * math.sin(goal.yaw) + 0.03 * math.cos(goal.yaw), goal.yaw + 0.05)
+    assert already_there(on_line, goal, 0.30, 10, 0.05)[0]        # 15 cm short but on the line
+    assert not already_there((goal.x, goal.y, goal.yaw + math.radians(12)), goal, 0.30, 10, 0.05)[0]   # 12 deg off

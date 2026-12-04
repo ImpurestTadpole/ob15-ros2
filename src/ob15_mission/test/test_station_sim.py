@@ -60,7 +60,7 @@ class Sim:
             fixobs = FixObs(fx, self.odom, self.t)
             self._lid, self._dep = lid, dep
         rel = self.planner.rel or self.est
-        stops = check_stops(self._lid, self._dep, rel, self.target_sig, self.cfg.shape) if getattr(self, "_lid", None) is not None else None
+        stops = check_stops(self._lid, self._dep, rel, self.target_sig, self.cfg.shape, strafe_side=self.planner.strafe_side) if getattr(self, "_lid", None) is not None else None
         o = Obs(self.t, self.odom, fixobs, 0.1, stops.lidar if stops else "", stops.camera if stops else "",
                 stops.turn_strict if stops else True, stops.turn_expected if stops else True)
         a = self.planner.step(o)
@@ -68,14 +68,16 @@ class Sim:
         self.max_w = max(self.max_w, abs(a.w))
         # move the true robot (and its odometry, with a yaw scale error)
         x, y, th = self.true
-        nx, ny = x + a.v * DT * math.cos(th), y + a.v * DT * math.sin(th)
+        nx = x + (a.v * math.cos(th) - a.vy * math.sin(th)) * DT
+        ny = y + (a.v * math.sin(th) + a.vy * math.cos(th)) * DT
+        self.strafed = getattr(self, "strafed", 0.0) + abs(a.vy) * DT
         nth = wrap(th + a.w * DT)
         self.driven += abs(a.v) * DT
         self.true = (nx, ny, nth)
         c, s = math.cos(self.odom[2]), math.sin(self.odom[2])
         # odometry integrates body-frame motion: v along the (odom) heading, yaw rate scaled
-        ox = self.odom[0] + a.v * DT * c
-        oy = self.odom[1] + a.v * DT * s
+        ox = self.odom[0] + (a.v * c - a.vy * s) * DT
+        oy = self.odom[1] + (a.v * s + a.vy * c) * DT
         self.odom = (ox, oy, wrap(self.odom[2] + a.w * DT * self.yaw_scale))
         self.t += DT
         return a
@@ -117,21 +119,30 @@ def test_speed_drops_to_20mm_per_s_near_the_end(sigs):
     assert near and max(near) <= 0.05 * 0.14 / 0.15 + 1e-6 and min(near) >= 0.02 - 1e-9
 
 
-def test_lateral_error_is_fixed_from_far_out_without_strafing(sigs):
+def test_small_lateral_error_is_strafed_out_on_the_way_in_with_real_fixes(sigs):
     sim = Sim(SCENE, (-0.70, 0.04, math.radians(-2.0)), sigs)
     a = sim.run()
     assert a.ok, (a.reason, a.message)
     x, y, th = final_error(sim)
     assert abs(x) < 0.02 and abs(y) < 0.02 and abs(th) < 2.0, (x, y, th)
-    assert a.data["corrections"] >= 1 and a.data["corrections"] <= 2
+    assert a.data["corrections"] == 0 and 0.02 <= sim.strafed <= 0.10 + 1e-6      # no turn/leg/turn: a gentle diagonal
     assert sim.driven <= 0.70 + 0.05 + 1e-6
 
 
-def test_lateral_error_close_to_the_table_fails_instead_of_strafing(sigs):
-    sim = Sim(SCENE, (-0.40, 0.05, 0.0), sigs)
-    sim.est = (-0.4, 0.0, 0.0)
+def test_larger_lateral_error_is_fixed_with_turns_from_far_out(sigs):
+    sim = Sim(SCENE, (-0.75, 0.13, math.radians(-2.0)), sigs)
     a = sim.run()
-    assert not a.ok and a.reason == "lateral_error" and "no strafe" in a.message
+    assert a.ok, (a.reason, a.message)
+    x, y, th = final_error(sim)
+    assert abs(x) < 0.02 and abs(y) < 0.02 and abs(th) < 2.0, (x, y, th)
+    assert 1 <= a.data["corrections"] <= 2
+
+
+def test_lateral_error_close_to_the_table_fails_instead_of_strafing(sigs):
+    sim = Sim(SCENE, (-0.30, 0.09, 0.0), sigs)
+    sim.est = (-0.3, 0.0, 0.0)
+    a = sim.run()
+    assert not a.ok and a.reason == "lateral_error" and "too close to strafe" in a.message
 
 
 def test_unexpected_object_in_the_envelope_stops_the_robot(sigs):
@@ -163,3 +174,21 @@ def test_wall_only_is_refused(sigs):
     a = sim.run()
     assert not a.ok and a.reason == "localization"
     assert abs(sim.true[0] + 0.70) < 1e-6
+
+
+def test_a_seeded_first_fix_lands_on_the_truth_for_a_robot_well_off_the_line(sigs):
+    """The robot stopped 17 cm to the side of the docking line. With the map pose as the start guess and a +-10 cm / +-8 deg gate the
+    first fix finds the truth (the wide grid without a seed is what accepted a wrong +25 deg / -14 cm basin on the real robot)."""
+    from ob15_mission.station import StationConfig
+    cfg = StationConfig()
+    loc = StationLocalizer(sigs[0], sigs[1], (-0.7, 0.0, 0.0), cfg.shape)
+    truth = (-0.55, -0.17, math.radians(2.0))
+    lid, dep = observe(SCENE, truth, np.random.default_rng(3))
+    seed = (-0.545, -0.165, math.radians(1.5))                 # the map pose is a few cm / degrees off
+    fx = loc.fix(lid, dep, seed, search=True, wide=False,
+                 gate=(cfg.seed_gate_along_m, cfg.seed_gate_across_m, cfg.seed_gate_yaw_deg))
+    assert fx.reliable, fx.summary()
+    assert abs(fx.pose[0] - truth[0]) < 0.03 and abs(fx.pose[1] - truth[1]) < 0.03 and abs(math.degrees(fx.pose[2] - truth[2])) < 3.0, fx.pose
+    # and a fix that would have to leave the window is refused rather than followed
+    far = loc.fix(lid, dep, (-0.55, 0.0, math.radians(25.0)), search=True, wide=False, gate=(0.10, 0.10, 8.0))
+    assert not far.reliable or (abs(far.pose[1] - 0.0) <= 0.10 + 1e-6 and abs(math.degrees(far.pose[2]) - 25.0) <= 8.0 + 1e-6)

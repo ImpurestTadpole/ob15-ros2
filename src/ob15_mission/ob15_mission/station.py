@@ -178,6 +178,18 @@ class StationConfig:
     leg_max_deg: float = 25.0               # was 15: a steeper leg fixes the same lateral error in a shorter drive
     leg_min_m: float = 0.12
     rem_after_leg_min_m: float = 0.15       # was 0.25: still >= 0.15 m of straight line after turning back (edge is ~0.4 m further)
+    # small strafing while driving forward (replaces the turn/leg/turn for errors up to strafe_cap_m): a gentle diagonal, never a sideways slide
+    strafe_gain: float = 0.8                # 1/s: vy = -gain * y  (target frame), clamped to strafe_max_mps
+    strafe_max_mps: float = 0.02
+    strafe_cap_m: float = 0.10              # total lateral strafe allowed per dock (commanded, summed over re-approaches)
+    strafe_min_rem_m: float = 0.10          # no strafing closer than this to the target: only yaw and forward there
+    strafe_deadband_m: float = 0.004
+    strafe_widen_m: float = 0.05            # lidar corridor widening on the strafe side (the node uses it)
+    strafe_reserve_factor: float = 1.3      # forward distance needed to converge is padded by this
+    # first fix seeded from the map pose (AMCL): search only a tight window around where the map says the robot is
+    seed_gate_along_m: float = 0.10
+    seed_gate_across_m: float = 0.10
+    seed_gate_yaw_deg: float = 8.0
     max_corrections: int = 2            # lateral turn/drive/turn tries
     max_turn_fixes: int = 2             # heading-only turns in place
     lat_tolerable_m: float = 0.016      # when a lateral error can no longer be corrected, this much is still driven
@@ -242,6 +254,7 @@ class Action:
     reason: str = ""
     message: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+    vy: float = 0.0                 # body-frame sideways speed: nonzero only together with v > 0 (small strafe while approaching)
 
 
 class StationPlanner:
@@ -279,6 +292,13 @@ class StationPlanner:
         self.plan_note = ""
         self.buf: list[tuple[Pose, Pose, float]] = []     # (target-in-odom, robot-in-target, t) of recent fixes
         self.stat_start = now
+        self.fix_log: list[dict[str, Any]] = []       # every localisation result with the verdict (for the post-mortem)
+        self.strafe_used = 0.0                       # lateral distance commanded so far (summed |vy| dt)
+        self.strafe_on = False
+        self.strafe_y0 = 0.0
+        self.strafe_side = 0                         # sign of the last vy command (+1 left): the node widens the lidar corridor there
+        self._t_prev: float | None = None
+        self.dt = 0.05
 
     # -- helpers ---------------------------------------------------------------
     def _fail(self, reason: str, message: str, **data: Any) -> Action:
@@ -289,6 +309,7 @@ class StationPlanner:
         d: dict[str, Any] = {"d0_m": self.d0, "cap_m": self.cap, "path_m": round(self.path, 4),
                              "advance_m": round(self.advance(), 4),
                              "corrections": self.corrections, "turn_fixes": self.turn_fixes, "reapproach": self.reapproach,
+                             "strafe_m": round(self.strafe_used, 4),
                              "fixes_used": self.fixes_used, "fixes_rejected": self.fixes_rejected,
                              "rel": None if self.rel is None else tuple(round(v, 4) for v in self.rel),
                              "plan": self.plan_note}
@@ -327,6 +348,9 @@ class StationPlanner:
         if self.last_odom is not None and self.phase in ("leg", "approach"):
             self.path += math.hypot(o.odom[0] - self.last_odom[0], o.odom[1] - self.last_odom[1])
         self.last_odom = o.odom
+        self.dt = 0.05 if self._t_prev is None else min(0.25, max(0.0, o.t - self._t_prev))
+        self._t_prev = o.t
+        self.strafe_side = 0
 
         # sensor staleness: pause, fail after no_sensor_fail_s
         if o.cloud_age_s > cfg.max_cloud_age_s:
@@ -390,7 +414,23 @@ class StationPlanner:
             return self._approach(o)
         return self._hold()
 
+    def _log_fix(self, fo: FixObs, mode: str, accepted: bool, state: str = "") -> None:
+        f = fo.fix
+        why = "" if accepted and f.reliable else ("; ".join(f.reasons) if not f.reliable else self.bad_reason)
+        self.fix_log.append({
+            "t": round(fo.t - self.t0, 2), "phase": self.phase, "mode": mode, "reliable": bool(f.reliable), "accepted": bool(accepted),
+            "state": state or ("accepted" if accepted else "rejected"), "why": why[:200],
+            "pose": [round(f.pose[0], 4), round(f.pose[1], 4), round(math.degrees(f.pose[2]), 2)],
+            "inliers": f"{f.n_inliers}/{f.n_live}", "rms_mm": round(f.rms_m * 1000, 1) if math.isfinite(f.rms_m) else None,
+            "odom": [round(fo.odom[0], 4), round(fo.odom[1], 4), round(math.degrees(fo.odom[2]), 2)]})
+        del self.fix_log[:-80]
+
     def _take_fix(self, fo: FixObs) -> bool:
+        ok = self._take_fix_inner(fo)
+        self._log_fix(fo, "moving", ok)
+        return ok
+
+    def _take_fix_inner(self, fo: FixObs) -> bool:
         """Moving phases: every reliable fix must agree with the pose predicted from the previous one + odometry
         (jump rule); an accepted fix refreshes the fixed target pose in the odom frame."""
         f = fo.fix
@@ -415,6 +455,14 @@ class StationPlanner:
         return True
 
     def _take_stationary(self, fo: FixObs, t: float) -> bool:
+        n0 = len(self.buf)
+        stale = fo.t < self.fresh_after
+        ready = self._take_stationary_inner(fo, t)
+        state = "waiting for the robot to settle" if stale else "consensus" if ready else "buffered" if len(self.buf) > n0 else "rejected"
+        self._log_fix(fo, "stationary", ready or state == "buffered", state)
+        return ready
+
+    def _take_stationary_inner(self, fo: FixObs, t: float) -> bool:
         """Standing still (start, after a turn, final check): average cfg.acq_n mutually consistent reliable fixes taken
         after the robot settled (the lateral position from the predock is only weakly observed, so one fix is not
         trusted); the median becomes the fixed target pose. True once that has happened."""
@@ -485,13 +533,22 @@ class StationPlanner:
         if x > cfg.tol_xy_m:
             return self._fail("overshoot", f"{x*1000:.0f} mm past the target; the base never reverses here (undock instead)")
         lat_bad, yaw_bad = abs(y) > cfg.lat_ok_m, abs(psi) > math.radians(cfg.yaw_ok_deg)
+        self.strafe_on, self.strafe_y0 = False, abs(y)
+        if lat_bad:
+            can, sw = self._can_strafe(y, rem)
+            if can:
+                self.strafe_on = True                   # fixed on the way in by a gentle diagonal (see _approach)
+                self.plan_note = f"lateral {y*1000:+.0f} mm: strafe {abs(y)*1000:.0f} mm while driving in"
+                lat_bad = False
+            elif sw:
+                self.plan_note = f"lateral {y*1000:+.0f} mm: no strafe ({sw}), turn/leg/turn"
         if lat_bad:
             why = ""
             if self.corrections >= cfg.max_corrections:
                 why = f"still {y*1000:+.0f} mm off the line after {self.corrections} corrections"
             elif rem < cfg.min_out_for_lateral_m:
                 why = (f"{y*1000:+.0f} mm off the line with {rem:.2f} m to go: lateral errors are only corrected from "
-                       f"{cfg.min_out_for_lateral_m} m out (no strafe)")
+                       f"{cfg.min_out_for_lateral_m} m out (and too close to strafe it out)")
             else:
                 d = max(cfg.leg_min_m, abs(y) / math.sin(math.radians(cfg.leg_max_deg)))
                 phi = -math.copysign(math.asin(min(1.0, abs(y) / d)), y)        # leg heading in the target frame
@@ -531,9 +588,27 @@ class StationPlanner:
             self.phase = "settle"
             return self._decide(o) if in_tol else self._fail("final_error", "stopped short of tolerance with nothing left to drive")
         self.goal_heading = self.target_in_odom[2]
-        self.plan_note = f"straight drive {rem:.3f} m"
+        if not self.strafe_on and rem > cfg.strafe_min_rem_m + 0.05 and self.strafe_used < cfg.strafe_cap_m:
+            self.strafe_on, self.strafe_y0 = True, abs(y)           # small errors (and later drift) are trimmed the same way
+        if not self.plan_note.startswith("lateral"):
+            self.plan_note = f"straight drive {rem:.3f} m"
         self.phase = "approach"
         return self._approach(o)
+
+    def _can_strafe(self, y: float, rem: float) -> tuple[bool, str]:
+        """Can a lateral error y be removed by a gentle diagonal on the way in? (ok, why not). Needs the error inside what is
+        left of the per-dock strafe budget and enough forward distance for the P loop to converge before the last strafe_min_rem_m."""
+        cfg = self.cfg
+        left = cfg.strafe_cap_m - self.strafe_used
+        if abs(y) > left + 1e-9:
+            return False, f"{abs(y)*1000:.0f} mm is more than the {left*1000:.0f} mm strafe budget left"
+        y_sat = cfg.strafe_max_mps / cfg.strafe_gain
+        t = ((abs(y) - y_sat) / cfg.strafe_max_mps if abs(y) > y_sat else 0.0) \
+            + math.log(max(min(abs(y), y_sat), cfg.strafe_deadband_m * 2) / (cfg.strafe_deadband_m * 2)) / cfg.strafe_gain
+        need = cfg.strafe_min_rem_m + cfg.speed * t * cfg.strafe_reserve_factor
+        if rem < need:
+            return False, f"it needs {need:.2f} m of forward drive to converge, {rem:.2f} m left"
+        return True, ""
 
     def _clear_for_turn(self, o: Obs) -> bool:
         big = self.turn_size > math.radians(self.cfg.turn_big_deg)
@@ -575,15 +650,42 @@ class StationPlanner:
         cfg = self.cfg
         x, y, psi = self.rel
         rem = -x
-        if abs(y) > cfg.lat_abort_m or abs(psi) > math.radians(cfg.drive_yaw_abort_deg):
+        lat_lim = max(cfg.lat_abort_m, self.strafe_y0 + 0.02) if self.strafe_on else cfg.lat_abort_m
+        if abs(y) > lat_lim or abs(psi) > math.radians(cfg.drive_yaw_abort_deg):
             self._begin_wait(o)               # stop, then re-decide (correct if far enough out, else fail)
             return self._hold()
         if rem <= cfg.stop_margin_m:
             self.final = True
             self._begin_wait(o, final=True)
             return self._hold()
-        return Action(min(cfg.speed, approach_speed(rem, cfg)), self._hold_heading(o.odom), "approach",
-                      data=self._data({"rem_m": round(rem, 4)}))
+        v = min(cfg.speed, approach_speed(rem, cfg))
+        vy = 0.0
+        if (self.strafe_on and v > 0.0 and rem > cfg.strafe_min_rem_m and abs(y) > cfg.strafe_deadband_m
+                and self.strafe_used < cfg.strafe_cap_m):
+            vy = max(-cfg.strafe_max_mps, min(cfg.strafe_max_mps, -cfg.strafe_gain * y))      # toward the line, never beyond the cap
+            vy = math.copysign(min(abs(vy), (cfg.strafe_cap_m - self.strafe_used) / max(self.dt, 1e-3)), vy)
+            self.strafe_used += abs(vy) * self.dt
+            self.strafe_side = 1 if vy > 0 else -1
+        return Action(v, self._hold_heading(o.odom), "approach", vy=vy, data=self._data({"rem_m": round(rem, 4)}))
+
+
+def seed_rel(predock: Mapping[str, Any], offset: Pose, robot_map: Pose | None, map_verdict: str, amcl_poor: bool,
+             amcl_why: str = "") -> tuple[Pose | None, str]:
+    """The robot's pose in the TARGET frame as the map says (AMCL), to seed the first station fix: offset o inverse(predock) o robot.
+    (None, why) when the map pose cannot be trusted: no robot pose, no predock pose on the map, the predock was taught on another
+    map, or AMCL is unsure."""
+    if robot_map is None:
+        return None, "no map->base_link pose"
+    try:
+        p = (float(predock["x"]), float(predock["y"]),
+             math.radians(float(predock["yaw_deg"])) if "yaw_deg" in predock else float(predock["yaw"]))
+    except (KeyError, TypeError, ValueError):
+        return None, "the station has no predock pose on the map"
+    if map_verdict != "ok":
+        return None, f"the predock pose is not usable on this map ({map_verdict})"
+    if amcl_poor:
+        return None, f"the AMCL pose is not trusted ({amcl_why})"
+    return compose(offset, compose(inverse(p), robot_map)), ""
 
 
 # reasons a failed dock may be tried once more from the predock pose: localisation / geometry problems the retreat has fixed.
@@ -641,12 +743,13 @@ class StopCheck:
 
 
 def check_stops(lidar_xy: np.ndarray, depth3d: np.ndarray, rel: Pose, sig: Signature, cfg: ShapeConfig = ShapeConfig(),
-                camera_min_points: int = 3, ahead_m: float = 0.03) -> StopCheck:
+                camera_min_points: int = 3, ahead_m: float = 0.03, strafe_side: int = 0, strafe_widen_m: float = 0.05) -> StopCheck:
     """The stop rules against the signature, with the current pose estimate `rel` (robot in the target frame):
     lidar base corridor (+-0.20 m, base front 0.15 m + 0.05 m gap) for anything NOT in the signature; any depth point
     inside the footprint extended `ahead_m` ahead that is NOT in the expected occupancy; the 0.46 m turning circle."""
     out = StopCheck()
-    lp = unexpected_lidar_ahead(lidar_xy, rel, sig)
+    lp = unexpected_lidar_ahead(lidar_xy, rel, sig, left_extra_m=strafe_widen_m if strafe_side > 0 else 0.0,
+                                right_extra_m=strafe_widen_m if strafe_side < 0 else 0.0)
     if len(lp):
         out.lidar = f"{len(lp)} unexpected lidar return(s) in the base corridor, nearest x={lp[:, 0].min():.2f} m"
     cp = unexpected_in_envelope(depth3d, rel, sig, cfg, ahead_m=ahead_m)

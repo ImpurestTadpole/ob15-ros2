@@ -6,7 +6,7 @@ import yaml
 
 from ob15_mission.graph import MissionGraphError, load_graph
 from ob15_mission.shape_match import Fix, compose, wrap
-from ob15_mission.station import (FixObs, Obs, StationConfig, StationPlanner, load_stations, resolve_station,
+from ob15_mission.station import (FixObs, Obs, StationConfig, StationPlanner, load_stations, resolve_station, seed_rel,
                                   upsert_station, StationError)
 
 DT = 0.05
@@ -39,6 +39,8 @@ class World:
         self.driven = 0.0
         self.vmax = 0.0
         self.wmax = 0.0
+        self.vymax = 0.0
+        self.strafed = 0.0
         self.trace = []
 
     @property
@@ -53,8 +55,10 @@ class World:
         a = self.p.step(Obs(self.t, self.odom, fx, self.cloud_age(self.t) if callable(self.cloud_age) else self.cloud_age,
                             self.lidar, self.camera, self.strict, self.expected))
         self.vmax, self.wmax = max(self.vmax, abs(a.v)), max(self.wmax, abs(a.w))
+        self.vymax = max(self.vymax, abs(a.vy))
+        self.strafed += abs(a.vy) * DT
         x, y, th = self.true
-        self.true = (x + a.v * DT * math.cos(th), y + a.v * DT * math.sin(th), wrap(th + a.w * DT))
+        self.true = (x + (a.v * math.cos(th) - a.vy * math.sin(th)) * DT, y + (a.v * math.sin(th) + a.vy * math.cos(th)) * DT, wrap(th + a.w * DT))
         self.driven += abs(a.v) * DT
         self.t += DT
         self.trace.append((self.t, a))
@@ -104,7 +108,7 @@ def test_target_never_grows_gradual_drift_hits_the_travel_cap():
 def test_lateral_correction_leg_does_not_eat_the_travel_cap():
     # 2026-12-04 on the robot: d0 0.68 m, a lateral correction, then travel_cap 4.5 cm short of the target,
     # because the cap counted path length (leg included) instead of advance along the docking line
-    w = World((-0.68, 0.10, math.radians(9.0)))
+    w = World((-0.68, 0.15, math.radians(9.0)))       # 15 cm is more than the 10 cm strafe budget: turn / leg / turn
     a = w.run()
     assert a.ok and a.reason == "docked", (a.reason, a.message)
     assert a.data["corrections"] >= 1
@@ -172,20 +176,65 @@ def test_stop_rules_stop_and_fail(kind):
     assert a.v == 0.0 and a.w == 0.0
 
 
-def test_lateral_error_is_corrected_with_turns_only():
-    w = World((-0.70, 0.04, math.radians(-1.0)))
+def test_a_large_lateral_error_is_still_corrected_with_turns():
+    w = World((-0.70, 0.12, math.radians(-1.0)))                  # > 10 cm: beyond the strafe budget
     a = w.run()
     assert a.ok, (a.reason, a.message)
-    assert a.data["corrections"] == 1 and w.driven <= 0.75 + 1e-6
+    assert a.data["corrections"] == 1 and w.driven <= 0.75 + 1e-6 and w.strafed == 0.0
     assert any(act.phase == "turn1" and act.v == 0.0 and act.w != 0.0 for _t, act in w.trace)       # turned in place
     assert all(act.v >= 0.0 for _t, act in w.trace)         # forward only: it never reverses
 
 
-def test_lateral_error_too_close_to_the_table_fails_instead_of_strafing():
-    w = World((-0.32, 0.05, 0.0))
+def test_6_cm_lateral_at_0_6_m_is_strafed_out_without_turns():
+    w = World((-0.60, 0.06, 0.0))
     a = w.run()
-    assert not a.ok and a.reason == "lateral_error" and "no strafe" in a.message
-    assert abs(w.true[0] + 0.32) < 1e-9                     # it did not move at all
+    assert a.ok, (a.reason, a.message)
+    assert a.data["corrections"] == 0 and not any(act.phase in ("turn1", "leg", "turn2") for _t, act in w.trace)
+    assert 0.05 <= w.strafed <= 0.10 + 1e-6 and a.data["strafe_m"] <= 0.10 + 1e-6      # moved sideways about 6 cm, within the cap
+    assert w.vymax <= 0.02 + 1e-9 and abs(w.true[1]) <= 0.02                              # gentle, and on the line at the end
+    assert all(act.v >= 0.0 for _t, act in w.trace)
+    # a diagonal, never a slide: every sideways command comes with forward motion, and none in the last 10 cm
+    assert all(act.v > 0.0 for _t, act in w.trace if act.vy != 0.0)
+
+
+def test_negative_lateral_error_strafes_the_other_way():
+    w = World((-0.60, -0.05, 0.0))
+    a = w.run()
+    assert a.ok and any(act.vy > 0 for _t, act in w.trace) and not any(act.vy < 0 for _t, act in w.trace)
+
+
+def test_no_strafe_in_the_last_10_cm_and_never_without_forward_motion():
+    w = World((-0.60, 0.06, 0.0))
+    seen = []
+    while w.t < 120:
+        a = w.step()
+        if a.vy != 0.0:
+            seen.append((-w.true[0], a.v))
+        if a.done:
+            break
+    assert seen and min(r for r, _v in seen) > 0.10 - 0.01 and all(v > 0.0 for _r, v in seen)
+    # strafe only while approaching: a stationary decision (turn / settle / wait) never carries vy
+    assert all(act.vy == 0.0 for _t, act in w.trace if act.phase != "approach")
+
+
+def test_strafe_budget_is_never_exceeded_even_with_a_lateral_bias_in_the_fixes():
+    def lateral(t, true):                                    # the fixes keep claiming the robot is 8 cm off the line
+        return good((true[0], true[1] + 0.08, true[2])) if true[0] > -0.4 else good(true)
+    w = World((-0.70, 0.0, 0.0), fix_fn=lateral)
+    w.run()
+    assert w.strafed <= 0.10 + 1e-6
+
+
+def test_strafe_needs_forward_room_to_converge():
+    cfg = StationConfig()
+    p = StationPlanner(cfg, 0.0)
+    assert p._can_strafe(0.06, 0.60)[0]
+    ok, why = p._can_strafe(0.06, 0.25)
+    assert not ok and "forward drive" in why
+    ok, why = p._can_strafe(0.11, 0.9)
+    assert not ok and "budget" in why
+    p.strafe_used = 0.06
+    assert not p._can_strafe(0.06, 0.9)[0]                # only 4 cm of budget left
 
 
 @pytest.mark.parametrize("start", [(-0.40, 0.05, 0.0), (-0.45, -0.08, math.radians(4)), (-0.42, 0.10, math.radians(-10))])
@@ -308,3 +357,36 @@ def test_a_30_degree_heading_error_from_nav2_is_turned_out_in_place():
 def test_acquisition_gate_defaults():
     c = StationConfig()
     assert (c.acq_gate_along_m, c.acq_gate_across_m, c.acq_gate_yaw_deg) == (0.50, 0.25, 30.0) and c.shape.gate_xy_m == 0.25 and c.shape.gate_yaw_deg == 15.0   # moving fixes keep the tight gate
+
+
+# ── seeding the first fix from the map pose ──────────────────────────────────
+PREDOCK = {"x": 0.236, "y": 0.258, "yaw_deg": -95.0, "map_id": "m@abc"}
+
+
+def test_seed_is_the_robots_pose_in_the_target_frame_from_the_map():
+    # the robot AMCL had in the failed run: ~18 cm to the side of the docking line, heading within 2 deg
+    seed, why = seed_rel(PREDOCK, (-0.70, 0.0, 0.0), (0.055, 0.115, math.radians(-93.0)), "ok", False)
+    assert why == "" and abs(seed[1] + 0.168) < 0.01 and abs(math.degrees(seed[2]) - 2.0) < 0.1 and abs(seed[0] + 0.70 - 0.158) < 0.01
+    at_predock, _ = seed_rel(PREDOCK, (-0.70, 0.0, 0.0), (0.236, 0.258, math.radians(-95.0)), "ok", False)
+    assert all(abs(a - b) < 1e-9 for a, b in zip(at_predock, (-0.70, 0.0, 0.0)))      # standing on the predock = the taught offset
+
+
+@pytest.mark.parametrize("pre, here, verdict, poor, word", [
+    (PREDOCK, None, "ok", False, "no map"),
+    ({}, (0, 0, 0), "ok", False, "no predock pose"),
+    (PREDOCK, (0, 0, 0), "mismatch", False, "not usable"),
+    (PREDOCK, (0, 0, 0), "untagged", False, "not usable"),
+    (PREDOCK, (0, 0, 0), "ok", True, "not trusted"),
+])
+def test_no_seed_when_the_map_pose_cannot_be_trusted(pre, here, verdict, poor, word):
+    seed, why = seed_rel(pre, (-0.70, 0.0, 0.0), here, verdict, poor, "sigma 0.4 m")
+    assert seed is None and word in why
+
+
+def test_fix_log_records_every_fix_with_the_verdict():
+    w = World((-0.60, 0.04, 0.0), fix_fn=lambda t, true: bad(true) if 0.5 < t < 1.0 else good(true))
+    w.run()
+    log = w.p.fix_log
+    assert len(log) >= 5 and all({"t", "pose", "inliers", "rms_mm", "odom", "reliable", "accepted", "state", "why"} <= set(e) for e in log)
+    assert any(e["state"] == "consensus" for e in log) and any(not e["reliable"] and "inlier ratio" in e["why"] for e in log)
+    assert any(e["mode"] == "moving" and e["accepted"] for e in log)

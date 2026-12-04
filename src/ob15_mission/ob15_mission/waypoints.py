@@ -111,11 +111,18 @@ def travel_yaw(start_xy: tuple[float, float], goal: NavPose, max_dev_deg: float 
     return bearing if abs(math.degrees(d)) <= max_dev_deg else goal.yaw
 
 
-def already_there(here: tuple[float, float, float], goal: NavPose, xy_m: float, yaw_deg: float) -> tuple[bool, str]:
-    """Is the robot (map pose x, y, yaw) within xy_m and yaw_deg of the goal's own pose? (-> skip the Nav2 leg)"""
-    d = math.hypot(here[0] - goal.x, here[1] - goal.y)
+def already_there(here: tuple[float, float, float], goal: NavPose, xy_m: float, yaw_deg: float,
+                  lateral_m: float | None = None) -> tuple[bool, str]:
+    """Is the robot (map pose x, y, yaw) within xy_m and yaw_deg of the goal's own pose? (-> skip the Nav2 leg)
+    lateral_m: also require the sideways offset in the goal's frame to be this small (a dock wants the robot ON its line: 18 cm to
+    the side is "0.18 m away" but leaves the dock a big lateral correction that Nav2 would have removed)."""
+    dx, dyw = here[0] - goal.x, here[1] - goal.y
+    d = math.hypot(dx, dyw)
     dy = abs(math.degrees(math.atan2(math.sin(here[2] - goal.yaw), math.cos(here[2] - goal.yaw))))
-    return (d <= xy_m and dy <= yaw_deg), f"{d:.2f} m / {dy:.0f} deg from {goal.name}"
+    along = math.cos(goal.yaw) * dx + math.sin(goal.yaw) * dyw
+    lat = -math.sin(goal.yaw) * dx + math.cos(goal.yaw) * dyw
+    ok = d <= xy_m and dy <= yaw_deg and (lateral_m is None or abs(lat) <= lateral_m)
+    return ok, f"{d:.2f} m / {dy:.0f} deg from {goal.name} (along {along*100:+.0f} cm, sideways {lat*100:+.0f} cm)"
 
 
 def resolve_nav_goal(params: Mapping[str, Any], poses: Mapping[str, NavPose], current_map: str | None = None,

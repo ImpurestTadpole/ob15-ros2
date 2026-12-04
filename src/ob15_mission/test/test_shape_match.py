@@ -228,3 +228,12 @@ def test_a_wrong_table_matching_to_a_close_pose_is_still_height_checked(sig):
     lid, dep = observe(Scene(table_z=0.55), (-0.70, 0.0, 0.0), np.random.default_rng(7))
     f = localize(lid, dep, sig, init=(-0.70, 0.0, 0.0), cfg=CFG)
     assert not f.reliable
+
+
+def test_lidar_corridor_is_widened_only_on_the_strafe_side(sig):
+    p = np.array([[0.18, 0.23]])                                   # 23 cm to the left: outside the normal +-0.20 corridor
+    assert len(unexpected_lidar_ahead(p, (0.0, 0.0, 0.0), sig)) == 0
+    assert len(unexpected_lidar_ahead(p, (0.0, 0.0, 0.0), sig, left_extra_m=0.05)) == 1       # strafing left
+    assert len(unexpected_lidar_ahead(p, (0.0, 0.0, 0.0), sig, right_extra_m=0.05)) == 0      # strafing right: the left side is unchanged
+    q = np.array([[0.18, -0.23]])
+    assert len(unexpected_lidar_ahead(q, (0.0, 0.0, 0.0), sig, right_extra_m=0.05)) == 1
