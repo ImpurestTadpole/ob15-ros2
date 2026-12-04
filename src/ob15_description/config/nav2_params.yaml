@@ -160,7 +160,7 @@ controller_server:
       plugin:           "nav2_controller::SimpleGoalChecker"
       # 2026-12-02: was 0.12 m / 0.15 rad -- missions park the robot for a manipulation
       # policy, so arrival must be tight (ended 8-13 cm / 8-10 deg off with the old values).
-      xy_goal_tolerance:    0.05
+      xy_goal_tolerance:    0.08
       yaw_goal_tolerance:   0.087
       stateful:             true
 
@@ -188,10 +188,10 @@ controller_server:
       allow_reversing: false
       use_rotate_to_heading: true
       rotate_to_heading_min_angle: 0.6
-      rotate_to_heading_angular_vel: 0.35
+      rotate_to_heading_angular_vel: 0.4
       max_angular_accel: 0.6
-      min_approach_linear_velocity: 0.05       # above the kiwi deadband + stiction
-      approach_velocity_scaling_dist: 0.4
+      min_approach_linear_velocity: 0.08       # above the kiwi deadband + stiction
+      approach_velocity_scaling_dist: 0.2
       use_collision_detection: true
       max_allowed_time_to_collision_up_to_carrot: 1.5
       use_regulated_linear_velocity_scaling: true
