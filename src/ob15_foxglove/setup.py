@@ -22,5 +22,6 @@ setup(
     tests_require=["pytest"],
     entry_points={"console_scripts": ["drive_relay = ob15_foxglove.drive_relay:main",
                                          "waypoint_saver = ob15_foxglove.waypoint_saver:main",
-                                         "nav_relay = ob15_foxglove.nav_relay:main"]},
+                                         "nav_relay = ob15_foxglove.nav_relay:main",
+                                         "task_launcher = ob15_foxglove.task_launcher:main"]},
 )
