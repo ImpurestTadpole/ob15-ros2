@@ -2,7 +2,7 @@
 import os
 
 os.environ["ROS_LOCALHOST_ONLY"] = "1"
-os.environ.setdefault("ROS_DOMAIN_ID", "89")
+os.environ["ROS_DOMAIN_ID"] = "89"          # FORCED, never setdefault: sourcing setup.bash leaves 0 = the live robot
 
 import threading
 import time

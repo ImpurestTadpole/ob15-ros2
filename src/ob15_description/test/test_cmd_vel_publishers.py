@@ -9,8 +9,8 @@ SRC = Path(__file__).resolve().parents[2]
 SKIP_DIRS = {"archive", "bob_1", "build", "install", "log", "test", "tests", "realsense-ros", "node_modules"}
 PKGS = ("ob15_description", "ob15_foxglove", "ob15_mission", "robot_web_ui", "robot_lerobot_bridge", "skill_executor", "robot_zones", "self_collision_monitor")
 
-if not (SRC / "ob15_foxglove").is_dir():
-    pytest.skip("not run from the source tree", allow_module_level=True)
+# a skipif mark, NOT a module-level pytest.skip: with the pytest 6 here a module-level skip silently drops the whole directory's other tests
+pytestmark = pytest.mark.skipif(not (SRC / "ob15_foxglove").is_dir(), reason="not run from the source tree")
 
 PUB = re.compile(r"create_publisher\(\s*[\w.]+\s*,\s*[\"']/?(cmd_vel_raw|cmd_vel_mux|cmd_vel)[\"']")
 CFG = re.compile(r"""["'](cmd_vel_topic|cmd_vel_out_topic)["']\s*,\s*["']/?cmd_vel_raw["']""")

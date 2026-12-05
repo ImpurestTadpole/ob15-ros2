@@ -2,9 +2,6 @@
 latch services, a 4 x 3 m room seen by a lidar, odometry with an adjustable scale error. Takes ~40 s."""
 import os
 
-os.environ["ROS_LOCALHOST_ONLY"] = "1"
-os.environ["ROS_DOMAIN_ID"] = "85"
-
 import importlib.util
 import math
 import pathlib
@@ -24,6 +21,15 @@ from sensor_msgs.msg import JointState, LaserScan  # noqa: E402
 from std_msgs.msg import Bool  # noqa: E402
 from std_srvs.srv import SetBool, Trigger  # noqa: E402
 from tf2_msgs.msg import TFMessage  # noqa: E402
+
+import _ros_isolation as iso  # noqa: E402
+
+iso.force_env(85)                      # own DDS island (before rclpy initialises), see _ros_isolation.py
+NS = iso.new_namespace()               # every fake node lives here, every absolute name is remapped under it
+NAMES = ["/scan", "/odom", "/odometry/filtered", "/bno055/imu", "/joint_states", "/tf", "/tf_static", "/e_stop", "/cmd_vel", "/cmd_vel_raw",
+         "/cmd_vel/teleop_joy", "/amcl_pose", "/camera/camera/depth/color/points", "/camera/camera/depth/color/points_self_filtered",
+         "/safety_monitor/set_estop", "/safety_monitor/reset_estop", "/cmd_vel_limiter/get_parameters"]
+NODE_KW = dict(namespace=NS, cli_args=iso.remap_args(NS, NAMES))
 
 SCRIPTS = pathlib.Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -46,10 +52,10 @@ class Sim:
         self.cmd_t = 0.0
         self.estop = False
         self.limit_log = []
-        self.node = Node("cmd_vel_limiter")
+        self.node = Node("cmd_vel_limiter", **NODE_KW)         # the selftest looks for this NAME; the namespace keeps it off the live /cmd_vel_limiter
         for n, v in (("max_linear_vel", 0.3), ("max_angular_vel", 1.0), ("max_linear_accel", accel), ("max_angular_accel", 2.0), ("watchdog_timeout_s", 0.5)):
             self.node.declare_parameter(n, v)
-        self.safety = Node("safety_monitor")
+        self.safety = Node("safety_monitor", **NODE_KW)
         self.safety.create_service(SetBool, "/safety_monitor/set_estop", self._set)
         self.safety.create_service(Trigger, "/safety_monitor/reset_estop", self._reset)
         self.node.create_subscription(Twist, "/cmd_vel/teleop_joy", self._raw, 10)    # the selftest's input; the fake limiter stands in for mux + limiter
@@ -138,13 +144,14 @@ def world():
 
     def make(**kw):
         rclpy.init()
+        iso.refuse_if_live_graph(rclpy, NS)
         sim = Sim(**kw)
         ex = MultiThreadedExecutor(num_threads=3)
         ex.add_node(sim.node)
         ex.add_node(sim.safety)
         th = threading.Thread(target=ex.spin, daemon=True)
         th.start()
-        rig = st.Rig()
+        rig = st.Rig(**NODE_KW)
         made.append((sim, ex, rig))
         rig.spin(2.0)
         return sim, rig
@@ -223,3 +230,17 @@ def test_a_stray_near_return_does_not_stop_a_drive_but_a_wall_does():
     assert g.update(3, wall) is None                                          # the same scan again counts once
     assert abs(g.update(4, wall) - 0.30) < 1e-9                               # two consecutive scans: stop
     assert g.update(5, stray) is None                                         # and it clears when the wall is gone
+
+
+def test_the_sim_and_the_runner_never_use_the_live_names(world):
+    """While the sim runs on its island, none of the live topic / service names exists un-namespaced: everything is under the test namespace."""
+    sim, rig = world()
+    topics = {n for n, _ in rig.get_topic_names_and_types()}
+    services = {n for n, _ in rig.get_service_names_and_types()}
+    for name in ("/e_stop", "/cmd_vel", "/cmd_vel_raw", "/cmd_vel/teleop_joy", "/scan", "/odom"):
+        assert name not in topics, f"{name} exists un-namespaced"
+        assert NS + name in topics or name == "/cmd_vel_raw" or name == "/cmd_vel/teleop_joy", f"{NS + name} missing"
+    for name in ("/safety_monitor/set_estop", "/safety_monitor/reset_estop"):
+        assert name not in services and NS + name in services, name
+    nodes = {(n, s) for n, s in rig.get_node_names_and_namespaces()}
+    assert ("safety_monitor", "/") not in nodes and ("cmd_vel_limiter", "/") not in nodes

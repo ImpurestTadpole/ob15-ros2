@@ -73,8 +73,8 @@ def unwrap(prev: float, new: float) -> float:
 class Rig(Node):
     """One node that listens to everything the checks need and can publish drive commands."""
 
-    def __init__(self) -> None:
-        super().__init__("ob15_selftest")
+    def __init__(self, **node_kwargs) -> None:       # node_kwargs: namespace / cli_args (tests move every name off the live graph)
+        super().__init__("ob15_selftest", **node_kwargs)
         self.t0 = time.monotonic()
         self.stats: dict[str, dict] = {}
         self.last: dict[str, object] = {}
