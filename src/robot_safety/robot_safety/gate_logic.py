@@ -3,7 +3,7 @@
     sources -> twist_mux -> /cmd_vel_mux -+-> collision_monitor -> /cmd_vel_safe -+-> [GATE] -> /cmd_vel_raw -> cmd_vel_limiter -> /cmd_vel
                                           +-----------------(dock only)----------+
 
-Owen's decision: the dock (it approaches a table inside footprint + 3 cm) skips the monitor but still goes through the mux (so teleop 90/100 beats it, the
+Owen's decision: the dock (it approaches a table inside the footprint margins) skips the monitor but still goes through the mux (so teleop 90/100 beats it, the
 e-stop lock blocks it) and the limiter (e-stop, unknown, stale gates) and the dock's own stop rules. Everything else goes through the monitor.
 
 BYPASS RULE (all three, or no bypass):

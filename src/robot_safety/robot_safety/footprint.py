@@ -1,4 +1,4 @@
-"""Grow a convex footprint polygon outward by a margin (pure Python): the collision monitor's stop and slowdown zones are the robot footprint + 3 cm / + 15 cm."""
+"""Grow a convex footprint polygon outward by a margin (pure Python): the collision monitor's emergency stop ring (+ 1 cm; also the approach shape) and slowdown zone (+ 15 cm) are the robot footprint grown by a margin."""
 from __future__ import annotations
 
 import math

@@ -74,6 +74,8 @@ def collision_monitor_actions(enabled, params_file, mux_params_file, use_cloud, 
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_collision_monitor", output="log",
              parameters=[{"autostart": True, "node_names": ["collision_monitor"], "bond_timeout": 4.0}]),
         Node(package="robot_safety", executable="cmd_vel_gate", name="cmd_vel_gate", output="log", parameters=[{"mux_config": mux_params_file}]),
+        # the footprint the monitor's approach polygon reads (+1 cm ring from the same yaml): without it the approach rule never fires
+        Node(package="robot_safety", executable="footprint_pub", name="footprint_pub", output="log", parameters=[{"monitor_config": params_file}]),
     ]
 
 

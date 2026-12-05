@@ -2,8 +2,17 @@
 # Chain: twist_mux -> /cmd_vel_mux -> collision_monitor -> /cmd_vel_safe -> cmd_vel_gate -> /cmd_vel_raw -> cmd_vel_limiter -> /cmd_vel.
 # The dock (/cmd_vel/dock) skips this monitor but not the mux, the gate's rules or the limiter (robot_safety/gate_logic.py): it approaches a table inside
 # footprint + 3 cm, and it enforces its own stop rules. Everything else is stopped / slowed here.
-# Polygons are OB15_FOOTPRINT (ob15_mission/frontier.py, same as Nav2's footprint) grown by 3 cm (stop) and 15 cm (slow to 50 %); tested in robot_safety/test/test_footprint.py.
-# Limitation to know: a stop zone stops EVERY direction, also a move away from the obstacle, while something is within 3 cm of the footprint.
+# Zones (OB15_FOOTPRINT = ob15_mission/frontier.py, same as Nav2's footprint; tested in robot_safety/test/test_footprint.py and test_monitor_model.py):
+#   FootprintApproach  the footprint + 1 cm, action "approach": the commanded velocity (vx, vy AND wz) is projected for time_before_collision and scaled by
+#                      (time to touch)/(time_before_collision), so a move TOWARD the obstacle slows to a stop at contact while a reverse or a turn AWAY from it is untouched.
+#   PolygonStop        footprint + 1 cm "emergency ring": stops EVERY direction (Humble cannot tell directions apart), so it must stay thin or it traps the robot.
+#   PolygonSlow        footprint + 15 cm, 50 %.
+# The approach polygon is NOT the bare footprint (and is not defined here: footprint_pub publishes the PolygonStop ring on /ob15/collision_footprint, and the monitor reads
+# it from there; if footprint_pub is dead the approach rule is OFF, stop ring and slow zone stay): the leg of the incident sits at r 0.4637 from base_link and the front-left corner sweeps at r 0.4607, so a clockwise turn
+# skims it by 3 mm (inside odometry and lidar noise) and a bare-footprint projection would call it clear. +1 cm makes that turn hit (test_monitor_model.py).
+# 2026-12-04: the stop ring was footprint + 3 cm and blocked the final turn AND every way out when a table leg was 1.7 cm from the front-left corner (robot freed by hand).
+# Limits of "approach" (source nav2_collision_monitor humble): it needs MORE than max_points points inside the swept footprint to count a hit, and if >= max_points are
+# already inside the footprint at rest it stops everything (time 0); a point inside the footprint (a leg touching it) therefore still blocks all directions.
 collision_monitor:
   ros__parameters:
     use_sim_time: false
@@ -15,14 +24,25 @@ collision_monitor:
     source_timeout: 1.0              # a source silent for this long: the monitor stops the base (fail closed); launch drops the cloud source without a RealSense
     base_shift_correction: true
     stop_pub_timeout: 2.0
-    polygons: ["PolygonStop", "PolygonSlow"]
+    polygons: ["PolygonStop", "FootprintApproach", "PolygonSlow"]
     PolygonStop:
       type: "polygon"
-      points: [0.37, 0.34, 0.37, -0.34, -0.014, -0.34, -0.19, -0.131, -0.19, 0.131, -0.014, 0.34]
+      points: [0.35, 0.32, 0.35, -0.32, -0.005, -0.32, -0.17, -0.124, -0.17, 0.124, -0.005, 0.32]
       action_type: "stop"
       max_points: 3
       visualize: true
       polygon_pub_topic: "polygon_stop"
+      enabled: true
+    FootprintApproach:
+      type: "polygon"
+      # an approach polygon has NO `points` in Humble: its shape is read from this topic, published by robot_safety/footprint_pub from PolygonStop's points (below)
+      footprint_topic: "/ob15/collision_footprint"
+      action_type: "approach"
+      time_before_collision: 1.0
+      simulation_time_step: 0.05
+      max_points: 3
+      visualize: true
+      polygon_pub_topic: "polygon_approach"
       enabled: true
     PolygonSlow:
       type: "polygon"

@@ -72,7 +72,7 @@ def test_disabled_or_missing_package_is_reported_not_fatal(nb):
 def test_collision_monitor_actions_and_refusal(nb):
     cfg = str(ROOT / "config" / "collision_monitor.yaml")
     acts = nb.collision_monitor_actions(True, cfg, "mux.yaml", True, True, True)
-    assert [type(a).__name__ for a in acts] == ["Node", "Node", "Node"]
+    assert [type(a).__name__ for a in acts] == ["Node", "Node", "Node", "Node"]
     assert nb.collision_monitor_actions(False, cfg, "mux.yaml", True, True, True) == []
     for kw in ((False, True), (True, False), (False, False)):
         with pytest.raises(RuntimeError) as e:

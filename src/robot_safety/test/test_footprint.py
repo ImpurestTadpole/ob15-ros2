@@ -1,4 +1,4 @@
-"""The offset polygon, and the collision monitor config = OB15_FOOTPRINT grown by 3 cm and 15 cm."""
+"""The offset polygon, and the collision monitor config = OB15_FOOTPRINT grown by 1 cm (emergency stop ring; footprint_pub publishes it as the approach shape) and 15 cm (slowdown)."""
 import importlib.util
 import math
 import sys
@@ -43,14 +43,16 @@ def test_zero_margin_is_the_polygon_and_bad_input_is_refused():
 
 
 @pytest.mark.skipif(not (FRONTIER.is_file() and CFG.is_file()), reason="sibling packages not present")
-def test_the_monitor_polygons_are_the_footprint_plus_3_and_15_cm():
+def test_the_monitor_polygons_are_the_footprint_and_plus_1_and_15_cm():
     spec = importlib.util.spec_from_file_location("frontier_t", FRONTIER)
     fr = importlib.util.module_from_spec(spec)
     sys.modules["frontier_t"] = fr                                   # dataclasses look the module up by name
     spec.loader.exec_module(fr)
     fp = [tuple(p) for p in fr.OB15_FOOTPRINT]
     cfg = yaml.safe_load(CFG.read_text())["collision_monitor"]["ros__parameters"]
-    for name, margin in (("PolygonStop", 0.03), ("PolygonSlow", 0.15)):
+    assert cfg["polygons"] == ["PolygonStop", "FootprintApproach", "PolygonSlow"]
+    assert "points" not in cfg["FootprintApproach"] and cfg["FootprintApproach"]["footprint_topic"] == "/ob15/collision_footprint"   # Humble: approach reads the topic
+    for name, margin in (("PolygonStop", 0.01), ("PolygonSlow", 0.15)):
         pts = cfg[name]["points"]
         assert pts == flat(offset_polygon(fp, margin)), name
         poly = list(zip(pts[0::2], pts[1::2]))
@@ -58,3 +60,16 @@ def test_the_monitor_polygons_are_the_footprint_plus_3_and_15_cm():
         for v in fp:                                                            # every footprint corner is `margin` inside the zone's edges (>= margin)
             assert dist_to_polygon_edges(v, poly) >= margin - 2e-3, (name, v)
     assert cfg["PolygonStop"]["action_type"] == "stop" and cfg["PolygonSlow"]["action_type"] == "slowdown" and cfg["PolygonSlow"]["slowdown_ratio"] == 0.5
+    ap = cfg["FootprintApproach"]
+    assert ap["action_type"] == "approach" and ap["time_before_collision"] == 1.0 and ap["simulation_time_step"] == 0.05 and ap["max_points"] == 3
+
+
+@pytest.mark.skipif(not (FRONTIER.is_file() and CFG.is_file()), reason="sibling packages not present")
+def test_footprint_pub_publishes_the_stop_ring_which_is_the_footprint_plus_1_cm():
+    from robot_safety.footprint_pub import ring_points
+    spec = importlib.util.spec_from_file_location("frontier_t2", FRONTIER)
+    fr = importlib.util.module_from_spec(spec)
+    sys.modules["frontier_t2"] = fr
+    spec.loader.exec_module(fr)
+    pts = ring_points(yaml.safe_load(CFG.read_text()))
+    assert [p for xy in pts for p in xy] == pytest.approx(flat(offset_polygon([tuple(p) for p in fr.OB15_FOOTPRINT], 0.01)))
