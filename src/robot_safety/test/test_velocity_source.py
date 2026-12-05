@@ -28,7 +28,7 @@ def test_the_table_is_the_real_one(table):
     inputs, locks = table
     assert {e.name: (e.topic, e.priority, e.timeout) for e in inputs} == {
         "teleop_joy": ("/cmd_vel/teleop_joy", 100, 0.3), "teleop_foxglove": ("/cmd_vel/teleop_foxglove", 90, 0.3), "dock": ("/cmd_vel/dock", 60, 0.3),
-        "policy": ("/cmd_vel/policy", 50, 0.3), "nav": ("/cmd_vel/nav", 10, 0.5)}
+        "hold": ("/cmd_vel/hold", 55, 0.3), "policy": ("/cmd_vel/policy", 50, 0.3), "nav": ("/cmd_vel/nav", 10, 0.5)}
     assert [(l.name, l.topic, l.priority, l.timeout) for l in locks] == [("e_stop", "/e_stop", 255, 0.0)]
 
 
@@ -113,3 +113,23 @@ def test_non_finite_commands_are_ignored(table):
 def test_a_malformed_table_is_refused(bad):
     with pytest.raises(ValueError):
         load_table(bad)
+
+
+def test_hold_beats_the_policy_slot_and_nav_but_loses_to_the_dock_and_the_humans(table):
+    for lower, name in (("nav", "nav"), ("policy", "policy")):
+        tr = fresh_tracker(table, heard_lock=True)
+        tr.on_cmd(lower, 10.0, (0.1, 0.0, 0.0))
+        tr.on_cmd("hold", 10.0, (0.0, 0.0, 0.0))
+        assert tr.decide(10.05).source == "hold", name
+    for higher in ("dock", "teleop_foxglove", "teleop_joy"):
+        tr = fresh_tracker(table, heard_lock=True)
+        tr.on_cmd("hold", 10.0, (0.0, 0.0, 0.0))
+        tr.on_cmd(higher, 10.0, (0.05, 0.0, 0.0))
+        assert tr.decide(10.05).source == higher, higher
+
+
+def test_hold_gives_the_base_back_after_its_timeout(table):
+    tr = fresh_tracker(table, heard_lock=True)
+    tr.on_cmd("hold", 10.0, (0.0, 0.0, 0.0))
+    tr.on_cmd("nav", 10.2, (0.1, 0.0, 0.0))
+    assert tr.decide(10.25).source == "hold" and tr.decide(10.35).source == "nav"      # hold timeout 0.3 s from its last message

@@ -357,3 +357,11 @@ def test_the_dock_bypass_does_not_depend_on_the_scan(scan_rig):
     tr, g = scan_rig
     dock_says(tr, g, 10.0)
     assert g.on_mux(10.01, DOCK_V).path == "bypass"
+
+
+def test_a_fresh_hold_is_the_winner_so_nothing_bypasses_and_the_zero_goes_through_the_monitor_path(rig):
+    tr, g = rig
+    tr.on_cmd("hold", 10.0, (0.0, 0.0, 0.0))
+    tr.on_cmd("nav", 10.0, (0.1, 0.0, 0.0))
+    assert g.on_mux(10.01, (0.0, 0.0, 0.0)) is None and "hold" in g.last_why
+    assert g.on_safe(10.02, (0.0, 0.0, 0.0)).path == "monitor"

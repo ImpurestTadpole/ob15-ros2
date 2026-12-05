@@ -22,6 +22,10 @@ twist_mux:
         topic: /cmd_vel/dock                # ob15_mission (dock, undock, arrival refine)
         timeout: 0.3
         priority: 60
+      hold:
+        topic: /cmd_vel/hold                # ob15_mission publishes ZEROS at 10 Hz for the whole policy run (handoff .. hand-back): while the rollout owns the motor buses
+        timeout: 0.3                        # nothing of Nav2/teleop-below-55 may drive the base; above the policy slot, below the dock and the human inputs. Silent otherwise.
+        priority: 55
       policy:
         topic: /cmd_vel/policy              # unused: see above
         timeout: 0.3

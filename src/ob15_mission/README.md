@@ -371,3 +371,10 @@ differences; `data.seed_source` has the map pose, AMCL sigma, the predock it was
   It runs the station's `measure_only`, derives target = AMCL pose o inverse(measure) and predock = target o predock_offset, and writes the predock
   (and the predock waypoint, if the station names one) tagged with the loaded map's id. It moves nothing, and writes nothing if AMCL is unsure,
   the map is unknown or the measurement is not reliable (3 of the fixes must be). The panel button runs exactly this.
+
+
+### `/cmd_vel/hold` (M0.5)
+
+While a `policy` subtask runs (from the start of `run_policy` until the hardware is back under ROS, every exit path) the mission node publishes a zero `Twist` at 10 Hz on
+`/cmd_vel/hold` (twist_mux input, priority 55, timeout 0.3 s): above Nav2 (10) and the unused policy slot (50), below the dock (60) and the human inputs (90/100).
+Nothing else may drive the base during the rollout; outside a policy run it is silent (an input that streams idle zeros would block every lower one).

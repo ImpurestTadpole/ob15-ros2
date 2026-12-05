@@ -19,3 +19,5 @@ https://docs.nav2.org/rolling/configuration_and_development/
 - Hardware checks still to run with Owen at the e-stop: see the phase 1 task messages (priority, joystick override, lock-zero, mux-kill).
 
 H6b/H6c addendum: Humble's collision_monitor IGNORES a source silent for source_timeout (measured: command passes unchanged), so cmd_vel_gate also closes the monitor path when /scan_filtered is older than 1 s (same events/latch as the footprint watchdog). /scan_filtered = /scan minus the lidar's own-body return (robot_safety/scan_self_filter, a mask box at base_link x 0.10..0.16, y 0.26..0.30, validated to lie inside the footprint). Costmaps, AMCL and slam still read the raw /scan (switching them is a separate decision). Dock bypass limits: |vx|,|vy| <= 0.06, |wz| <= 0.15 (tolerance 1e-6 for float32).
+
+M0.5: /cmd_vel/hold (twist_mux input, priority 55, timeout 0.3 s): ob15_mission publishes zeros at 10 Hz for the whole policy run (handoff .. hand-back); silent otherwise. Hardware check: during a policy run, a Nav2 goal / teleop-below-55 must not move the base, /ob15/cmd_vel_source says "hold"; the dock (60) and Foxglove/joystick (90/100) still win.

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CFG = yaml.safe_load((ROOT / "config" / "twist_mux.yaml").read_text())["twist_mux"]["ros__parameters"]
 
 PLAN = {  # topic -> (priority, timeout)
-    "/cmd_vel/teleop_joy": (100, 0.3), "/cmd_vel/teleop_foxglove": (90, 0.3), "/cmd_vel/dock": (60, 0.3),
+    "/cmd_vel/teleop_joy": (100, 0.3), "/cmd_vel/teleop_foxglove": (90, 0.3), "/cmd_vel/dock": (60, 0.3), "/cmd_vel/hold": (55, 0.3),
     "/cmd_vel/policy": (50, 0.3), "/cmd_vel/nav": (10, 0.5),
 }
 

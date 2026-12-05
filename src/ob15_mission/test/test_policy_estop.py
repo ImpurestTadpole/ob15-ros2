@@ -144,7 +144,7 @@ def test_estop_abort_reports_failed_buses_and_skips_the_hold():
 
 def test_the_policy_loop_is_wired_to_the_watch_and_never_stows_or_releases_torque_on_estop():
     text = SRC.read_text()
-    body = text[text.index("    def run_policy"):text.index("    # ── dock / undock")]
+    body = text[text.index("    def _run_policy"):text.index("    # ── dock / undock")]
     assert "EstopWatch(" in body and "self.estop_abort(" in body and "watch.update(" in body
     assert 'if "estop_abort" in data:' in body                       # no second hand-back / no stow check after the abort
     abort = text[text.index("    def estop_abort"):text.index("    def _wait_feedback")]
@@ -178,8 +178,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def _policy_me(estop, heard):
     def boom(*_a, **_k):
         raise AssertionError("the hardware must not be touched")
-    return SimpleNamespace(cfg={"policies_file": str(ROOT / "config" / "policies.yaml")}, _estop=estop, _estop_t=heard, run_dir=None, _check_stop=lambda: None,
-                           handoff=boom, handback=boom, _hold_arms=boom, _set_bus=boom, _set_camera=boom)
+    from ob15_mission.mission_node import MissionNode
+    me = SimpleNamespace(cfg={"policies_file": str(ROOT / "config" / "policies.yaml")}, _estop=estop, _estop_t=heard, run_dir=None, _check_stop=lambda: None,
+                         handoff=boom, handback=boom, _hold_arms=boom, _set_bus=boom, _set_camera=boom, _hold_active=False)
+    me._run_policy = lambda task, progress: MissionNode._run_policy(me, task, progress)
+    return me
 
 
 @pytest.mark.parametrize("estop,heard_age,reason", [(True, 0.1, "estop"), (None, None, "estop_stale"), (False, 5.0, "estop_stale")])
@@ -234,9 +237,39 @@ def test_a_hold_that_raises_is_a_failed_hold_not_an_exception():
 
 def test_run_policy_wiring_checks_before_the_handoff_and_after_every_handback():
     text = SRC.read_text()
-    body = text[text.index("    def run_policy"):text.index("    # ── dock / undock")]
+    body = text[text.index("    def _run_policy"):text.index("    # ── dock / undock")]
     assert body.index("start_check(") < body.index("self.handoff()")
     assert body.count("self._estop_after_handback(") == 2
     assert body.index("self._estop_after_handback(", body.index('if "estop_abort" in data:\n            return outcome')) < body.index('if not hb_ok:\n            return Outcome(False, "handback"')
     late = text[text.index("    def _estop_after_handback"):text.index("    def estop_abort")]
     assert "stowed" not in late.replace("no stow", "") and "data=False" not in late
+
+
+# ---- M0.5: /cmd_vel/hold ------------------------------------------------------------------------------------------------------------------------------------------
+def test_hold_tick_publishes_a_zero_only_while_a_policy_run_is_active():
+    from ob15_mission.mission_node import MissionNode
+    sent = []
+    me = SimpleNamespace(_hold_active=False, hold_pub=SimpleNamespace(publish=sent.append))
+    MissionNode._hold_tick(me)
+    assert sent == []
+    me._hold_active = True
+    MissionNode._hold_tick(me)
+    assert len(sent) == 1 and (sent[0].linear.x, sent[0].linear.y, sent[0].angular.z) == (0.0, 0.0, 0.0)
+
+
+def test_run_policy_holds_for_the_whole_run_and_always_releases_even_on_an_exception():
+    from ob15_mission.mission_node import MissionNode
+    seen = []
+    me = SimpleNamespace(_hold_active=False)
+    me._run_policy = lambda t, p: (seen.append(me._hold_active) or "done")
+    assert MissionNode.run_policy(me, {}, None) == "done" and seen == [True] and me._hold_active is False
+    me2 = SimpleNamespace(_hold_active=False, _run_policy=lambda t, p: (_ for _ in ()).throw(RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        MissionNode.run_policy(me2, {}, None)
+    assert me2._hold_active is False
+
+
+def test_the_hold_publisher_is_a_mux_input_and_not_the_dock_topic():
+    text = SRC.read_text()
+    assert 'p("hold_topic", "/cmd_vel/hold")' in text and "create_timer(0.1, self._hold_tick)" in text
+    assert 'create_publisher(Twist, self.cfg["hold_topic"]' in text

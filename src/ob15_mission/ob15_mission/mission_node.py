@@ -154,6 +154,7 @@ class MissionNode(Node):
         p("camera_node", "/camera/camera")
         p("camera_stream_params", ["enable_color", "enable_depth", "enable_gyro", "enable_accel"])
         p("camera_check_topic", "/camera/camera/depth/image_rect_raw")
+        p("hold_topic", "/cmd_vel/hold")        # twist_mux input, priority 55: zeros at 10 Hz for the whole policy run (see run_policy)
         p("cmd_vel_topic", "/cmd_vel/dock")     # twist_mux input, priority 60: dock, undock, arrival refine
         # dock / undock: straight approach to a table using the head depth camera (see dock.py)
         p("dock_cloud_topic", "/camera/camera/depth/color/points_self_filtered")
@@ -199,6 +200,9 @@ class MissionNode(Node):
         self.events_pub = self.create_publisher(String, "/ob15/mission/events", latched)
         self.replan_pub = self.create_publisher(String, "/ob15/mission/replan", latched)
         self.cmd_pub = self.create_publisher(Twist, self.cfg["cmd_vel_topic"], 10)
+        self.hold_pub = self.create_publisher(Twist, self.cfg["hold_topic"], 10)
+        self._hold_active = False
+        self.create_timer(0.1, self._hold_tick)
         # the dock's current estimate of the table target in odom: look at it in RViz (PoseStamped + TF odom -> station_target) before the robot moves
         self.detected_pub = self.create_publisher(PoseStamped, "/ob15/station/detected_pose", 10)
         self.tf_broadcaster = TransformBroadcaster(self)
@@ -283,6 +287,12 @@ class MissionNode(Node):
             return None
         q = t.rotation
         return t.translation.x, t.translation.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+    def _hold_tick(self) -> None:
+        """10 Hz zero on /cmd_vel/hold while a policy run owns the hardware: Nav2, explore and anything below priority 55 cannot move the base; silent otherwise
+        (a source that streams idle zeros would block every lower one)."""
+        if self._hold_active:
+            self.hold_pub.publish(Twist())
 
     def zero_base(self, seconds: float = 0.5) -> None:
         end = time.monotonic() + seconds
@@ -648,6 +658,14 @@ class MissionNode(Node):
             return Outcome(False, reason, f"NavigateToPose ended with status {status}", data)
 
     def run_policy(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
+        """The policy subtask. /cmd_vel/hold publishes zeros from here until the hardware is back under ROS (every exit path, exceptions included)."""
+        self._hold_active = True
+        try:
+            return self._run_policy(task, progress)
+        finally:
+            self._hold_active = False
+
+    def _run_policy(self, task: Mapping[str, Any], progress: Callable[[float], None]) -> Outcome:
         params = task.get("params") or {}
         try:
             run = build_run(load_profiles(self.cfg["policies_file"]), params)
