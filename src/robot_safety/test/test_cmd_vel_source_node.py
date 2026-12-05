@@ -69,3 +69,56 @@ def test_the_node_reports_unknown_then_the_winner_then_the_estop():
     ex.shutdown()
     node.destroy_node()
     t.destroy_node()
+
+
+def test_the_footprint_flag_follows_the_footprint_publisher():
+    from geometry_msgs.msg import PolygonStamped
+    from robot_safety.cmd_vel_source import CmdVelSource
+    ns = iso.new_namespace()
+    P = rclpy.parameter.Parameter
+    node = CmdVelSource(namespace=ns, parameter_overrides=[P("mux_config", value=str(CFG)), P("topic_prefix", value=ns), P("publish_hz", value=20.0), P("watch_footprint", value=True)])
+    t = rclpy.create_node("fakes", namespace=ns)
+    fp = t.create_publisher(PolygonStamped, f"{ns}/ob15/collision_footprint", 10)
+    got: list[dict] = []
+    t.create_subscription(String, f"{ns}/ob15/cmd_vel_source", lambda m: got.append(json.loads(m.data)), QoSProfile(
+        depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
+    ex = rclpy.executors.MultiThreadedExecutor(4)
+    ex.add_node(node)
+    ex.add_node(t)
+    threading.Thread(target=ex.spin, daemon=True).start()
+    node.fp_watch.grace_s, node.fp_watch.stale_s = 0.5, 0.6                     # shorter than the production values so the test stays quick
+    end = time.monotonic() + 1.2
+    while time.monotonic() < end:                                               # publisher alive
+        fp.publish(PolygonStamped())
+        time.sleep(0.1)
+    assert got and got[-1]["footprint_ok"] is True
+    time.sleep(1.2)                                                            # publisher dead
+    assert got[-1]["footprint_ok"] is False
+    end = time.monotonic() + 0.8
+    while time.monotonic() < end:                                               # respawned
+        fp.publish(PolygonStamped())
+        time.sleep(0.1)
+    assert got[-1]["footprint_ok"] is True
+    ex.shutdown()
+    node.destroy_node()
+    t.destroy_node()
+
+
+def test_the_footprint_flag_is_null_when_not_watched():
+    from robot_safety.cmd_vel_source import CmdVelSource
+    ns = iso.new_namespace()
+    P = rclpy.parameter.Parameter
+    node = CmdVelSource(namespace=ns, parameter_overrides=[P("mux_config", value=str(CFG)), P("topic_prefix", value=ns), P("publish_hz", value=20.0)])
+    t = rclpy.create_node("fakes", namespace=ns)
+    got: list[dict] = []
+    t.create_subscription(String, f"{ns}/ob15/cmd_vel_source", lambda m: got.append(json.loads(m.data)), QoSProfile(
+        depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
+    ex = rclpy.executors.MultiThreadedExecutor(4)
+    ex.add_node(node)
+    ex.add_node(t)
+    threading.Thread(target=ex.spin, daemon=True).start()
+    time.sleep(0.6)
+    assert got and got[-1]["footprint_ok"] is None
+    ex.shutdown()
+    node.destroy_node()
+    t.destroy_node()

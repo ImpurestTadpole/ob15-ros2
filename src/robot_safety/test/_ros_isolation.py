@@ -6,6 +6,9 @@ live nodes' names and topics. Three independent layers, all used here:
   2. own names: every node lives in a unique namespace (/ostest_<pid>_<n>), so its `~/` services (set_estop, trigger_estop, reset_estop...) can never be the live
      /safety_monitor/* ones, and every topic is a parameter / name inside that namespace (/ostest_.../e_stop), never the live /e_stop or /cmd_vel;
   3. a guard: refuse to run when the graph already shows a node called safety_monitor, cmd_vel_limiter or anything that is not ours.
+Harness notes: (a) `ros2 node list` (or any ros2cli command) on the test domain leaves a ros2cli daemon in the graph and the guard then, correctly, refuses: run `ros2 daemon stop`
+(or use `--no-daemon`). (b) robot_safety and ob15_description each carry their own copy of this module (different helpers): run each package's tests in its OWN pytest call,
+not both directories in one (the second import finds the first module and fails with "no attribute ...").
 """
 from __future__ import annotations
 

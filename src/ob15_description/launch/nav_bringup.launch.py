@@ -73,13 +73,16 @@ def collision_monitor_actions(enabled, params_file, mux_params_file, use_cloud, 
              parameters=[params_file, {"observation_sources": sources}]),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_collision_monitor", output="log",
              parameters=[{"autostart": True, "node_names": ["collision_monitor"], "bond_timeout": 4.0}]),
+        # /scan -> /scan_filtered (own-body return removed): the monitor's scan source. No filter output = the gate closes the monitor path (Humble ignores a silent source)
+        Node(package="robot_safety", executable="scan_self_filter", name="scan_self_filter", output="log", respawn=True, respawn_delay=2.0),
         Node(package="robot_safety", executable="cmd_vel_gate", name="cmd_vel_gate", output="log", parameters=[{"mux_config": mux_params_file}]),
         # the footprint the monitor's approach polygon reads (+1 cm ring from the same yaml): without it the approach rule never fires
-        Node(package="robot_safety", executable="footprint_pub", name="footprint_pub", output="log", parameters=[{"monitor_config": params_file}]),
+        Node(package="robot_safety", executable="footprint_pub", name="footprint_pub", output="log", parameters=[{"monitor_config": params_file}],
+             respawn=True, respawn_delay=2.0),
     ]
 
 
-def twist_mux_actions(enabled, params_file, package_present, source_present=True, output="/cmd_vel_raw"):
+def twist_mux_actions(enabled, params_file, package_present, source_present=True, output="/cmd_vel_raw", watch_footprint=False):
     """The velocity arbiter (config/twist_mux.yaml): inputs /cmd_vel/*, /e_stop lock, output /cmd_vel_raw (the collision monitor is inserted by a later task),
     plus cmd_vel_source (robot_safety), which publishes /ob15/cmd_vel_source from the same table (listens only)."""
     if not enabled:
@@ -89,7 +92,7 @@ def twist_mux_actions(enabled, params_file, package_present, source_present=True
     acts = [Node(package="twist_mux", executable="twist_mux", name="twist_mux", output="log", parameters=[params_file],
                  remappings=[("cmd_vel_out", output)])]
     if source_present:
-        acts.append(Node(package="robot_safety", executable="cmd_vel_source", name="cmd_vel_source", output="log", parameters=[{"mux_config": params_file}]))
+        acts.append(Node(package="robot_safety", executable="cmd_vel_source", name="cmd_vel_source", output="log", parameters=[{"mux_config": params_file, "watch_footprint": bool(watch_footprint)}]))
     else:
         acts.append(LogInfo(msg="[ob15] robot_safety has no cmd_vel_source: /ob15/cmd_vel_source is NOT published"))
     return acts
@@ -309,6 +312,7 @@ def generate_launch_description():
             _package_present("twist_mux"),
             _package_present("robot_safety"),
             output="/cmd_vel_mux" if use_monitor else "/cmd_vel_raw",
+            watch_footprint=use_monitor,
         ))
         actions.extend(collision_monitor_actions(
             use_monitor,

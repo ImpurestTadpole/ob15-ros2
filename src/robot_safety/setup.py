@@ -29,6 +29,7 @@ setup(
             'cmd_vel_source = robot_safety.cmd_vel_source:main',
             'cmd_vel_gate = robot_safety.cmd_vel_gate:main',
             'footprint_pub = robot_safety.footprint_pub:main',
+            'scan_self_filter = robot_safety.scan_self_filter:main',
         ],
     },
 )

@@ -72,7 +72,7 @@ def test_disabled_or_missing_package_is_reported_not_fatal(nb):
 def test_collision_monitor_actions_and_refusal(nb):
     cfg = str(ROOT / "config" / "collision_monitor.yaml")
     acts = nb.collision_monitor_actions(True, cfg, "mux.yaml", True, True, True)
-    assert [type(a).__name__ for a in acts] == ["Node", "Node", "Node", "Node"]
+    assert [type(a).__name__ for a in acts] == ["Node"] * 5
     assert nb.collision_monitor_actions(False, cfg, "mux.yaml", True, True, True) == []
     for kw in ((False, True), (True, False), (False, False)):
         with pytest.raises(RuntimeError) as e:
@@ -92,5 +92,21 @@ def test_the_monitor_config_wires_the_gate_topics_and_sources():
     c = _y.safe_load((ROOT / "config" / "collision_monitor.yaml").read_text())["collision_monitor"]["ros__parameters"]
     assert c["cmd_vel_in_topic"] == "/cmd_vel_mux" and c["cmd_vel_out_topic"] == "/cmd_vel_safe"
     assert c["base_frame_id"] == "base_link" and c["observation_sources"] == ["scan", "depth_cloud"]
-    assert c["scan"]["topic"] == "/scan" and c["depth_cloud"]["topic"].endswith("points_self_filtered")
-    assert c["source_timeout"] <= 1.0                    # a silent source must stop the base soon
+    assert c["scan"]["topic"] == "/scan_filtered" and c["depth_cloud"]["topic"].endswith("points_self_filtered")
+    assert c["source_timeout"] <= 1.0                    # Humble IGNORES a silent source (measured); the gate watchdog (1 s) is what stops the base
+
+
+def test_footprint_pub_is_respawned_and_the_source_node_watches_it_only_with_the_monitor(nb):
+    text = (ROOT / "launch" / "nav_bringup.launch.py").read_text()
+    i = text.index('executable="footprint_pub"')
+    assert "respawn=True, respawn_delay=2.0" in text[i:i + 400]
+    assert "watch_footprint=use_monitor" in text and '"watch_footprint": bool(watch_footprint)' in text
+    assert [type(a).__name__ for a in nb.twist_mux_actions(True, "x.yaml", True, True, watch_footprint=True)] == ["Node", "Node"]
+
+
+def test_the_scan_self_filter_is_launched_respawned_and_feeds_the_monitor_not_the_costmaps():
+    text = (ROOT / "launch" / "nav_bringup.launch.py").read_text()
+    i = text.index('executable="scan_self_filter"')
+    assert "respawn=True, respawn_delay=2.0" in text[i:i + 300]
+    for f in ("nav2_params.yaml", "slam_toolbox.yaml", "slam_toolbox_mapping.yaml"):                  # nothing but the monitor reads /scan_filtered
+        assert "scan_filtered" not in (ROOT / "config" / f).read_text(), f

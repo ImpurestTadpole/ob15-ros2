@@ -91,18 +91,36 @@ def source_line(cmd_source: Mapping[str, Any] | None) -> str:
     if not isinstance(cmd_source, Mapping):
         return ""
     src = str(cmd_source.get("source", ""))
+    warn = "collision monitor: no footprint (approach rule may be off)" if cmd_source.get("footprint_ok") is False else ""
     if src == "e_stop":
-        return "e-stop locks the base"
-    if src == "unknown":
-        return "base arbiter has no e-stop state: holding"
-    if cmd_source.get("passes") and cmd_source.get("moving") and src:
-        return f"driving: {src}"
+        main = "e-stop locks the base"
+    elif src == "unknown":
+        main = "base arbiter has no e-stop state: holding"
+    elif cmd_source.get("passes") and cmd_source.get("moving") and src:
+        main = f"driving: {src}"
+    else:
+        main = ""
+    return " | ".join(x for x in (main, warn) if x)
+
+
+def gate_event_line(ev: Mapping[str, Any] | None) -> str:
+    """The gate's last footprint-watchdog event (/ob15/gate_event) for the status detail ('' when none): closed / reopened / e-stop latched, with the reason."""
+    if not isinstance(ev, Mapping):
+        return ""
+    kind, why = str(ev.get("kind", "")), str(ev.get("why", ""))
+    if kind == "closed":
+        return f"MONITOR PATH CLOSED ({int(ev.get('count', 0) or 0)} in 5 min): {why}"
+    if kind == "reopened":
+        return f"monitor path reopened: {why}"
+    if kind == "estop_latch":
+        return f"E-STOP LATCHED by the gate: {why}"
     return ""
 
 
 def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mapping[str, Any] | None, task: Mapping[str, Any] | None,
                  event: Mapping[str, Any] | None, last_error: str = "", stopping: bool = False,
-                 waypoint: tuple[str, float, float] | None = None, cmd_source: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                 waypoint: tuple[str, float, float] | None = None, cmd_source: Mapping[str, Any] | None = None,
+                 gate_event: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The one status. Priority: a running task, then go-to-zone, then a click-to-navigate goal. Failures become last_error (the caller keeps it)."""
     goto, nav, task = goto or {}, nav or {}, task or {}
     out: dict[str, Any] = {"mode": "idle", "phase": "", "zone": "", "detail": "", "remaining_m": math.nan, "last_error": last_error,
@@ -144,7 +162,7 @@ def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mappin
                 break
     if stopping:
         out["mode"] = "stopping"
-    extra = source_line(cmd_source)
+    extra = " | ".join(x for x in (source_line(cmd_source), gate_event_line(gate_event)) if x)
     if extra:
         out["detail"] = f"{out['detail']} | {extra}" if out["detail"] else extra
     return out

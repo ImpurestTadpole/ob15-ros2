@@ -8,7 +8,10 @@
 #   PolygonStop        footprint + 1 cm "emergency ring": stops EVERY direction (Humble cannot tell directions apart), so it must stay thin or it traps the robot.
 #   PolygonSlow        footprint + 15 cm, 50 %.
 # The approach polygon is NOT the bare footprint (and is not defined here: footprint_pub publishes the PolygonStop ring on /ob15/collision_footprint, and the monitor reads
-# it from there; if footprint_pub is dead the approach rule is OFF, stop ring and slow zone stay): the leg of the incident sits at r 0.4637 from base_link and the front-left corner sweeps at r 0.4607, so a clockwise turn
+# it from there. Humble keeps the LAST footprint it received forever (no timeout; verified with the real monitor, test_collision_monitor_node.py), so a footprint_pub that dies
+# AFTER the monitor has the shape leaves the approach rule ON (a stale shape); one that never published leaves it OFF. NEVER TRUSTED (H6b): cmd_vel_gate closes the monitor
+# path (zero once, then nothing) when no footprint arrived for 1 s, and reopens by itself when it is back; launch respawns footprint_pub after 2 s; /ob15/status detail says
+# "collision monitor: no footprint". The dock bypass is unaffected): the leg of the incident sits at r 0.4637 from base_link and the front-left corner sweeps at r 0.4607, so a clockwise turn
 # skims it by 3 mm (inside odometry and lidar noise) and a bare-footprint projection would call it clear. +1 cm makes that turn hit (test_monitor_model.py).
 # 2026-12-04: the stop ring was footprint + 3 cm and blocked the final turn AND every way out when a table leg was 1.7 cm from the front-left corner (robot freed by hand).
 # Limits of "approach" (source nav2_collision_monitor humble): it needs MORE than max_points points inside the swept footprint to count a hit, and if >= max_points are
@@ -21,7 +24,8 @@ collision_monitor:
     cmd_vel_in_topic: "/cmd_vel_mux"
     cmd_vel_out_topic: "/cmd_vel_safe"
     transform_tolerance: 0.3
-    source_timeout: 1.0              # a source silent for this long: the monitor stops the base (fail closed); launch drops the cloud source without a RealSense
+    source_timeout: 1.0              # a source silent for this long is IGNORED by Humble's monitor (measured: the command passes unchanged, log "Ignoring the source"), NOT a stop.
+                                     # Fail closed is done by cmd_vel_gate: no /scan_filtered for 1 s closes the monitor path. launch drops the cloud source without a RealSense
     base_shift_correction: true
     stop_pub_timeout: 2.0
     polygons: ["PolygonStop", "FootprintApproach", "PolygonSlow"]
@@ -56,7 +60,7 @@ collision_monitor:
     observation_sources: ["scan", "depth_cloud"]
     scan:
       type: "scan"
-      topic: "/scan"
+      topic: "/scan_filtered"        # /scan minus the lidar's own-body return (robot_safety/scan_self_filter); costmaps/AMCL still read the raw /scan
       enabled: true
     depth_cloud:
       type: "pointcloud"

@@ -68,6 +68,9 @@ class Api(Node):
         self.cmd_source: dict | None = None
         self.cmd_source_t = 0.0
         self.create_subscription(String, "/ob15/cmd_vel_source", self._on_cmd_source, latched, callback_group=cb)
+        self.gate_event: dict | None = None
+        self.gate_event_t = 0.0
+        self.create_subscription(String, "/ob15/gate_event", self._on_gate_event, latched, callback_group=cb)
         self.status_pub = self.create_publisher(Status, "/ob15/status", latched)
         self.zones_pub = self.create_publisher(Zones, "/ob15/zones", latched)
         self.tasks_pub = self.create_publisher(Tasks, "/ob15/tasks", latched)
@@ -92,6 +95,11 @@ class Api(Node):
     def _on_estop(self, m: Bool) -> None:
         with self.lock:
             self.estop = bool(m.data)
+
+    def _on_gate_event(self, m: String) -> None:
+        with self.lock:
+            d = _loads(m.data)
+            self.gate_event, self.gate_event_t = (d if isinstance(d, dict) else None), time.monotonic()
 
     def _on_cmd_source(self, m: String) -> None:
         d = _loads(m.data)
@@ -187,7 +195,8 @@ class Api(Node):
     def _snapshot(self) -> dict:
         with self.lock:
             d = merge_status(self.estop, self.goto, self.nav, self.task, self.event, self.last_error, time.monotonic() < self.stopping_until, self.wp_label,
-                             self.cmd_source if time.monotonic() - self.cmd_source_t < 3.0 else None)       # a silent tracker says nothing
+                             self.cmd_source if time.monotonic() - self.cmd_source_t < 3.0 else None,       # a silent tracker says nothing
+                             self.gate_event if time.monotonic() - self.gate_event_t < 60.0 else None)      # the last gate event is shown for a minute
             if d["last_error"] != self.last_error and d["last_error"]:
                 self.last_error = d["last_error"]
         return d
