@@ -1,0 +1,37 @@
+# Velocity arbitration (phase 1 of the autonomy plan): exactly one source drives the base at a time.
+# The highest-priority input that is still alive (heard within its timeout) wins; /e_stop (Bool, true) is a LOCK that blocks every input.
+# Chain: sources -> twist_mux -> (collision_monitor, task 3) -> /cmd_vel_raw -> robot_safety/cmd_vel_limiter -> /cmd_vel -> kiwi drive.
+# Until the collision monitor exists the mux publishes straight to /cmd_vel_raw (launch remap cmd_vel_out).
+#
+# A source must publish ONLY while it wants to drive (and one zero when it lets go): a source that streams idle zeros holds its priority
+# and blocks every lower one.
+#
+# /cmd_vel/policy has NO publisher: during a policy the base is driven on the motor bus by lerobot-rollout, outside this chain (phase 6).
+twist_mux:
+  ros__parameters:
+    topics:
+      teleop_joy:
+        topic: /cmd_vel/teleop_joy
+        timeout: 0.3
+        priority: 100
+      teleop_foxglove:
+        topic: /cmd_vel/teleop_foxglove     # Foxglove drive relay, web UI drive, /ob15/stop zero burst
+        timeout: 0.3
+        priority: 90
+      dock:
+        topic: /cmd_vel/dock                # ob15_mission (dock, undock, arrival refine)
+        timeout: 0.3
+        priority: 60
+      policy:
+        topic: /cmd_vel/policy              # unused: see above
+        timeout: 0.3
+        priority: 50
+      nav:
+        topic: /cmd_vel/nav                 # Nav2 velocity smoother, explore, auto_map_wander
+        timeout: 0.5
+        priority: 10
+    locks:
+      e_stop:
+        topic: /e_stop
+        timeout: 0.0                        # 0 = never expires (the monitor publishes at 10 Hz; the limiter has its own stale gate)
+        priority: 255

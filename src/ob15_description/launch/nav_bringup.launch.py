@@ -58,6 +58,16 @@ def relocalize_actions(map_mode, map_file, enabled, package_present):
                  parameters=[{"map_yaml": map_file, "publish": True}])]
 
 
+def twist_mux_actions(enabled, params_file, package_present):
+    """The velocity arbiter (config/twist_mux.yaml): inputs /cmd_vel/*, /e_stop lock, output /cmd_vel_raw (task 3 of phase 1 inserts the collision monitor)."""
+    if not enabled:
+        return []
+    if not package_present:
+        return [LogInfo(msg="[ob15] twist_mux is not installed (sudo apt install ros-humble-twist-mux): NO velocity arbitration")]
+    return [Node(package="twist_mux", executable="twist_mux", name="twist_mux", output="log", parameters=[params_file],
+                 remappings=[("cmd_vel_out", "/cmd_vel_raw")])]
+
+
 def _package_present(name):
     try:
         get_package_share_directory(name)
@@ -262,6 +272,12 @@ def generate_launch_description():
                     }.items(),
                 )
             )
+
+        actions.extend(twist_mux_actions(
+            LaunchConfiguration("use_twist_mux").perform(context).strip().lower() in ("true", "1", "yes"),
+            LaunchConfiguration("twist_mux_params").perform(context).strip(),
+            _package_present("twist_mux"),
+        ))
 
         launch_nav = LaunchConfiguration("launch_navigation").perform(context).strip().lower() == "true"
         map_mode = LaunchConfiguration("map_mode").perform(context).strip()
@@ -508,6 +524,9 @@ def generate_launch_description():
                 description="Start go_to_zone (drive to named places from robot_zones; "
                 "go_to CLI + web UI 'Go to'). Only started when launch_navigation:=true.",
             ),
+            DeclareLaunchArgument("use_twist_mux", default_value="true",
+                                  description="Velocity arbitration: highest-priority live source drives, /e_stop locks all (config/twist_mux.yaml)"),
+            DeclareLaunchArgument("twist_mux_params", default_value=os.path.join(ob15_share, "config", "twist_mux.yaml")),
             DeclareLaunchArgument("use_safety", default_value="true"),
             DeclareLaunchArgument("use_estop", default_value="true"),
             DeclareLaunchArgument("use_safety_monitor", default_value="true"),
