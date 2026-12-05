@@ -365,7 +365,7 @@ def test_task_request_parsing():
 
 # ── the simple operator interface (/ob15/do_task, /ob15/status, /ob15/stop) ───────────────────────────────
 from ob15_foxglove.profiles import FORBIDDEN_SERVICES   # noqa: E402
-from ob15_foxglove.api_logic import check_zone, merge_status, mission_phase, zone_lists   # noqa: E402
+from ob15_foxglove.api_logic import check_zone, merge_status, mission_phase, source_line, zone_lists   # noqa: E402
 
 
 def test_api_topics_and_services_are_where_they_should_be():
@@ -636,3 +636,16 @@ def test_turning_is_faster_but_never_above_the_relay_clamp():
     for name in ("ob15_drive.json", "ob15_all.json"):
         t = _cfg(name)["Teleop!drive"]
         assert t["leftButton"]["value"] == 0.4 == -t["rightButton"]["value"] <= clamp + 1e-9, name
+
+
+def test_status_detail_names_the_velocity_source_only_when_it_matters():
+    idle = {"source": "nav", "passes": True, "moving": False}
+    assert merge_status(False, None, None, None, None, cmd_source=idle)["detail"] == ""
+    assert merge_status(False, None, None, None, None, cmd_source={"source": "teleop_joy", "passes": True, "moving": True})["detail"] == "driving: teleop_joy"
+    assert merge_status(True, None, None, None, None, cmd_source={"source": "e_stop", "passes": False, "moving": False})["detail"] == "e-stop locks the base"
+    assert source_line({"source": "unknown", "passes": False}).startswith("base arbiter has no e-stop state")
+    s = merge_status(False, {"state": "navigating", "zone": "kitchen", "message": "driving to kitchen"}, None, None, None,
+                     cmd_source={"source": "nav", "passes": True, "moving": True})
+    assert s["detail"] == "driving to kitchen | driving: nav"
+    for junk in (None, "x", {}, {"source": "nav"}):
+        assert source_line(junk) == ""

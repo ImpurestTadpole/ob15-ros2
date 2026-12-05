@@ -8,3 +8,9 @@ also make sure to get proper VIO using all of these sensors
 ALso being able to navigate while mapping https://docs.nav2.org/rolling/tutorials/general_tutorials/navigation2_with_slam/navigation2_with_slam/#navigating-while-mapping-slam
 https://docs.nav2.org/rolling/configuration_and_development/ 
 
+
+
+## Autonomy plan, phase 1 (velocity arbitration) -- in progress on branch phase-1
+- Every driver now publishes to a twist_mux input (/cmd_vel/teleop_joy 100, teleop_foxglove 90, dock 60, policy 50, nav 10); /e_stop locks the mux. Output /cmd_vel_raw -> cmd_vel_limiter -> /cmd_vel. `cmd_vel_source` publishes which source the mux passes on /ob15/cmd_vel_source (shown in /ob15/status.detail while driving).
+- DURING A POLICY RUN the base, arms and lift are driven on the motor bus by lerobot-rollout, OUTSIDE mux, collision monitor and limiter (/cmd_vel/policy has no publisher). There is no software e-stop path to a running policy (mission_node.run_policy ignores /e_stop; lerobot's ob15 robot has no /e_stop subscription): only /ob15/stop (SIGINT, up to 20 s) or the physical e-stop. Phase 6 item. Measure with scripts/estop_probe.py (passive).
+- Hardware checks still to run with Owen at the e-stop: see the phase 1 task messages (priority, joystick override, lock-zero, mux-kill).

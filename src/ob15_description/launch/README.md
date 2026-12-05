@@ -76,7 +76,7 @@ and go-to are switched off automatically.
 `/e_stop` locks all of them. Inputs: `/cmd_vel/teleop_joy` 100, `/cmd_vel/teleop_foxglove` 90, `/cmd_vel/dock` 60, `/cmd_vel/policy` 50 (no publisher: during a
 policy the base is driven on the motor bus, outside this chain), `/cmd_vel/nav` 10. Output: `/cmd_vel_raw` -> `cmd_vel_limiter` -> `/cmd_vel`.
 A source must publish only while it wants to drive (and one zero when it lets go): idle zeros would hold its priority.
-Task 1 only adds the mux (nothing publishes to its inputs yet); task 2 moves the publishers over.
+`cmd_vel_source` (robot_safety, listens only) publishes which input the mux is passing on `/ob15/cmd_vel_source` (JSON; `unknown` until it has heard `/e_stop`, `e_stop` while locked), and `/ob15/status.detail` shows `driving: <source>` while a source is moving the base. Its rule is `robot_safety/velocity_source.py`, tested against `config/twist_mux.yaml`.
 
 ## Common variations
 

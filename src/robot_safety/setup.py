@@ -26,6 +26,7 @@ setup(
         'console_scripts': [
             'cmd_vel_limiter = robot_safety.cmd_vel_limiter:main',
             'safety_monitor = robot_safety.safety_monitor:main',
+            'cmd_vel_source = robot_safety.cmd_vel_source:main',
         ],
     },
 )

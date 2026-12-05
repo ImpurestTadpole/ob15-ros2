@@ -57,7 +57,8 @@ def nb():
 
 def test_the_mux_node_is_started_and_remapped_to_cmd_vel_raw(nb):
     acts = nb.twist_mux_actions(True, str(ROOT / "config" / "twist_mux.yaml"), True)
-    assert len(acts) == 1 and type(acts[0]).__name__ == "Node"
+    assert [type(a).__name__ for a in acts] == ["Node", "Node"]                  # twist_mux + cmd_vel_source
+    assert [type(a).__name__ for a in nb.twist_mux_actions(True, "x.yaml", True, False)] == ["Node", "LogInfo"]
     text = (ROOT / "launch" / "nav_bringup.launch.py").read_text()
     assert '("cmd_vel_out", "/cmd_vel_raw")' in text and '"use_twist_mux"' in text and "twist_mux_actions(" in text
 

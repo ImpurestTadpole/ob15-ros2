@@ -76,9 +76,23 @@ def mission_phase(ev: Mapping[str, Any] | None) -> tuple[str, str]:
     return "", ""
 
 
+def source_line(cmd_source: Mapping[str, Any] | None) -> str:
+    """What /ob15/cmd_vel_source (robot_safety's tracker of the twist_mux) adds to the status detail: '' when the chain is idle or unknown to this node."""
+    if not isinstance(cmd_source, Mapping):
+        return ""
+    src = str(cmd_source.get("source", ""))
+    if src == "e_stop":
+        return "e-stop locks the base"
+    if src == "unknown":
+        return "base arbiter has no e-stop state: holding"
+    if cmd_source.get("passes") and cmd_source.get("moving") and src:
+        return f"driving: {src}"
+    return ""
+
+
 def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mapping[str, Any] | None, task: Mapping[str, Any] | None,
                  event: Mapping[str, Any] | None, last_error: str = "", stopping: bool = False,
-                 waypoint: tuple[str, float, float] | None = None) -> dict[str, Any]:
+                 waypoint: tuple[str, float, float] | None = None, cmd_source: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The one status. Priority: a running task, then go-to-zone, then a click-to-navigate goal. Failures become last_error (the caller keeps it)."""
     goto, nav, task = goto or {}, nav or {}, task or {}
     out: dict[str, Any] = {"mode": "idle", "phase": "", "zone": "", "detail": "", "remaining_m": math.nan, "last_error": last_error,
@@ -120,6 +134,9 @@ def merge_status(estop: bool | None, goto: Mapping[str, Any] | None, nav: Mappin
                 break
     if stopping:
         out["mode"] = "stopping"
+    extra = source_line(cmd_source)
+    if extra:
+        out["detail"] = f"{out['detail']} | {extra}" if out["detail"] else extra
     return out
 
 

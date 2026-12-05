@@ -58,14 +58,20 @@ def relocalize_actions(map_mode, map_file, enabled, package_present):
                  parameters=[{"map_yaml": map_file, "publish": True}])]
 
 
-def twist_mux_actions(enabled, params_file, package_present):
-    """The velocity arbiter (config/twist_mux.yaml): inputs /cmd_vel/*, /e_stop lock, output /cmd_vel_raw (task 3 of phase 1 inserts the collision monitor)."""
+def twist_mux_actions(enabled, params_file, package_present, source_present=True):
+    """The velocity arbiter (config/twist_mux.yaml): inputs /cmd_vel/*, /e_stop lock, output /cmd_vel_raw (the collision monitor is inserted by a later task),
+    plus cmd_vel_source (robot_safety), which publishes /ob15/cmd_vel_source from the same table (listens only)."""
     if not enabled:
         return []
     if not package_present:
         return [LogInfo(msg="[ob15] twist_mux is not installed (sudo apt install ros-humble-twist-mux): NO velocity arbitration")]
-    return [Node(package="twist_mux", executable="twist_mux", name="twist_mux", output="log", parameters=[params_file],
+    acts = [Node(package="twist_mux", executable="twist_mux", name="twist_mux", output="log", parameters=[params_file],
                  remappings=[("cmd_vel_out", "/cmd_vel_raw")])]
+    if source_present:
+        acts.append(Node(package="robot_safety", executable="cmd_vel_source", name="cmd_vel_source", output="log", parameters=[{"mux_config": params_file}]))
+    else:
+        acts.append(LogInfo(msg="[ob15] robot_safety has no cmd_vel_source: /ob15/cmd_vel_source is NOT published"))
+    return acts
 
 
 def _package_present(name):
@@ -277,6 +283,7 @@ def generate_launch_description():
             LaunchConfiguration("use_twist_mux").perform(context).strip().lower() in ("true", "1", "yes"),
             LaunchConfiguration("twist_mux_params").perform(context).strip(),
             _package_present("twist_mux"),
+            _package_present("robot_safety"),
         ))
 
         launch_nav = LaunchConfiguration("launch_navigation").perform(context).strip().lower() == "true"
