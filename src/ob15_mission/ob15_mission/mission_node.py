@@ -5,7 +5,7 @@
 Needs nav_bringup.launch.py running (Nav2 + the two sts3215 drivers + RealSense). For each
 ``policy`` subtask it hands the hardware to LeRobot and takes it back:
 
-  handoff : zero /cmd_vel_raw -> RealSense streams off (params on /camera/camera) ->
+  handoff : zero /cmd_vel/dock -> RealSense streams off (params on /camera/camera) ->
             /sts3215_node and /head_feedback_node ~/enable_bus false (both Feetech buses free)
   run     : lerobot-rollout (policies.yaml profile), non-interactive, bounded by --duration
   handback: ~/enable_bus true on both drivers -> RealSense streams on -> wait until the camera
@@ -153,7 +153,7 @@ class MissionNode(Node):
         p("camera_node", "/camera/camera")
         p("camera_stream_params", ["enable_color", "enable_depth", "enable_gyro", "enable_accel"])
         p("camera_check_topic", "/camera/camera/depth/image_rect_raw")
-        p("cmd_vel_topic", "/cmd_vel_raw")
+        p("cmd_vel_topic", "/cmd_vel/dock")     # twist_mux input, priority 60: dock, undock, arrival refine
         # dock / undock: straight approach to a table using the head depth camera (see dock.py)
         p("dock_cloud_topic", "/camera/camera/depth/color/points_self_filtered")
         p("dock_max_cloud_age_s", 0.8)       # self-filtered cloud runs ~2-4 Hz; final approach is 2 cm/s

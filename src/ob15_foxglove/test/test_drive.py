@@ -103,7 +103,7 @@ def test_yields_to_another_driver_and_never_publishes_while_it_is_active():
     c = core()
     c.on_cmd(10.0, (0.1, 0.0, 0.0))
     assert c.tick(10.05) == (0.1, 0.0, 0.0)
-    c.on_other(10.1, (0.12, 0.0, 0.0))                                         # a mission publishes on /cmd_vel_raw
+    c.on_other(10.1, (0.12, 0.0, 0.0))                                         # a mission / Nav2 publishes on /cmd_vel/dock or /cmd_vel/nav
     c.on_cmd(10.1, (0.1, 0.0, 0.0))
     assert c.tick(10.12) is None and "yielding" in c.status
     c.on_cmd(10.4, (0.1, 0.0, 0.0))
@@ -158,7 +158,7 @@ def test_drive_adds_exactly_one_client_topic_and_only_under_drive():
 
 @pytest.mark.parametrize("params", [bridge_params(), bridge_params(interact=True), bridge_params(drive=True)])
 def test_real_velocity_topics_are_never_reachable_from_a_client(params):
-    for bad in FORBIDDEN_CLIENT_TOPICS + ("/cmd_vel_raw", "/cmd_vel_nav_unsmoothed", "/cmd_vel_smoothed"):
+    for bad in FORBIDDEN_CLIENT_TOPICS + ("/cmd_vel_raw", "/cmd_vel_mux", "/cmd_vel/teleop_joy", "/cmd_vel/nav", "/cmd_vel_nav_unsmoothed", "/cmd_vel_smoothed"):
         assert not matches(params["client_topic_whitelist"], bad), bad
     assert matches(params["client_topic_whitelist"], "/foxglove/cmd_vel") == (DRIVE_TOPIC in params["client_topic_whitelist"])
     assert not matches(params["client_topic_whitelist"], "/foxglove/cmd_vel_raw") and not matches(params["client_topic_whitelist"], "/foxglove")

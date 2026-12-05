@@ -52,7 +52,7 @@ class Sim:
         self.safety = Node("safety_monitor")
         self.safety.create_service(SetBool, "/safety_monitor/set_estop", self._set)
         self.safety.create_service(Trigger, "/safety_monitor/reset_estop", self._reset)
-        self.node.create_subscription(Twist, "/cmd_vel_raw", self._raw, 10)
+        self.node.create_subscription(Twist, "/cmd_vel/teleop_joy", self._raw, 10)    # the selftest's input; the fake limiter stands in for mux + limiter
         self.pub_cmd = self.node.create_publisher(Twist, "/cmd_vel", 10)
         self.pub_odom = self.node.create_publisher(Odometry, "/odom", 10)
         self.pub_scan = self.node.create_publisher(LaserScan, "/scan", 10)

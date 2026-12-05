@@ -436,8 +436,8 @@ def _nav2_nodes(context, *args, **kwargs):
                 nav2_params,
                 {"use_sim_time": use_sim == "true"},
             ],
-            # Routed through velocity_smoother before it reaches the shared /cmd_vel_raw
-            # topic (see nav2_params.yaml's velocity_smoother block for the full chain).
+            # Routed through velocity_smoother before it reaches the twist_mux input /cmd_vel/nav
+            # (see nav2_params.yaml's velocity_smoother block for the full chain).
             remappings=[("cmd_vel", "/cmd_vel_nav_unsmoothed")],
         )
     )
@@ -453,8 +453,7 @@ def _nav2_nodes(context, *args, **kwargs):
             ],
             remappings=[
                 ("cmd_vel", "/cmd_vel_nav_unsmoothed"),
-                ("cmd_vel_smoothed", "/cmd_vel_raw"),  # shared with xbox_teleop_node -- see
-                # nav2_params.yaml's velocity_smoother comment for why this isn't arbitration
+                ("cmd_vel_smoothed", "/cmd_vel/nav"),  # twist_mux input, priority 10 (config/twist_mux.yaml)
             ],
         )
     )
@@ -475,8 +474,8 @@ def _nav2_nodes(context, *args, **kwargs):
             # real recovery Twist and the base barely moves -> spin/backup time out.
             # Worse, it's a safety bypass -- recovery motion skipped the limiter's
             # clipping/slew AND the E-stop gate entirely. Route through the same path as
-            # controller_server -> velocity_smoother -> /cmd_vel_raw -> cmd_vel_limiter
-            # -> /cmd_vel.
+            # controller_server -> velocity_smoother -> /cmd_vel/nav -> twist_mux -> /cmd_vel_raw
+            # -> cmd_vel_limiter -> /cmd_vel.
             remappings=[("cmd_vel", "/cmd_vel_nav_unsmoothed")],
         )
     )

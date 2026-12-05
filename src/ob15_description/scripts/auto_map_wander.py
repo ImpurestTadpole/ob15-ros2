@@ -12,7 +12,7 @@ revision just slide sideways forever without ever escaping. Run this on top
 of an already-running SLAM session (nav_bringup.launch.py ... map_mode:=slam)
 so slam_toolbox builds /map while this drives.
 
-Publishes to /cmd_vel_raw (NOT /cmd_vel directly) so the existing
+Publishes to /cmd_vel/nav (twist_mux input, NOT /cmd_vel directly) so the existing
 cmd_vel_limiter safety node (E-stop, speed clipping, 0.5s watchdog) is always
 between this node and the wheels -- if this node dies or stops publishing,
 cmd_vel_limiter zeros the output on its own.
@@ -91,7 +91,7 @@ class AutoMapWander(Node):
         self._periodic_strafe_until: float | None = None  # monotonic seconds, None = not active
         self._rotate_dir = 1.0  # sticky rotation direction while boxed in
 
-        self._cmd_pub = self.create_publisher(Twist, "cmd_vel_raw", 10)
+        self._cmd_pub = self.create_publisher(Twist, "/cmd_vel/nav", 10)
         # Lidar drivers publish sensor data as BEST_EFFORT; a default (RELIABLE)
         # subscription is QoS-incompatible with that and silently receives
         # nothing -- no error either side, just an eternally stale scan.
@@ -103,7 +103,7 @@ class AutoMapWander(Node):
         self.get_logger().info(
             f"auto_map_wander started: forward={self._forward_speed}m/s "
             f"strafe={self._strafe_speed}m/s max_duration={self._max_duration}s "
-            f"(publishing to /cmd_vel_raw, cmd_vel_limiter remains the safety floor)"
+            f"(publishing to /cmd_vel/nav, cmd_vel_limiter remains the safety floor)"
         )
 
     def _on_scan(self, msg: LaserScan) -> None:

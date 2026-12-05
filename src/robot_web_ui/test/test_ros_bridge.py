@@ -32,7 +32,7 @@ def world():
     assert bridge.available, bridge.error
     probe = rclpy.create_node("web_ui_test_probe")
     got = []
-    probe.create_subscription(Twist, "/cmd_vel_raw", lambda m: got.append((time.monotonic(), m.linear.x, m.angular.z)), 10)
+    probe.create_subscription(Twist, "/cmd_vel/teleop_foxglove", lambda m: got.append((time.monotonic(), m.linear.x, m.angular.z)), 10)
     wrong = []
     probe.create_subscription(Twist, "/cmd_vel", lambda m: wrong.append(m), 10)
     ex = SingleThreadedExecutor()

@@ -8,12 +8,15 @@ from pathlib import Path
 
 import pytest
 
-rclpy = pytest.importorskip("rclpy")
-if subprocess.run(["bash", "-c", "ros2 pkg prefix twist_mux"], capture_output=True).returncode != 0:
-    pytest.skip("twist_mux is not installed", allow_module_level=True)
+try:
+    import rclpy
+    from geometry_msgs.msg import Twist
+    from std_msgs.msg import Bool
+    HAVE = subprocess.run(["bash", "-c", "ros2 pkg prefix twist_mux"], capture_output=True).returncode == 0
+except ImportError:
+    HAVE = False
 
-from geometry_msgs.msg import Twist  # noqa: E402
-from std_msgs.msg import Bool  # noqa: E402
+pytestmark = pytest.mark.skipif(not HAVE, reason="rclpy or twist_mux is not installed")
 
 CFG = Path(__file__).resolve().parents[1] / "config" / "twist_mux.yaml"
 DOMAIN = "96"

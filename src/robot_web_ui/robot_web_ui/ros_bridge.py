@@ -5,7 +5,7 @@ panel stays one process and the HTTP server stays stdlib-only. Everything is opt
 is missing, `available` is False and every method reports why instead of raising.
 
 Safety rules baked in here (the UI repeats them, but the server is what enforces them):
-  * manual driving publishes ONLY to /cmd_vel_raw (the limiter applies accel limits and the e-stop), capped at
+  * manual driving publishes ONLY to /cmd_vel/teleop_foxglove (twist_mux priority 90, then the limiter: accel limits and the e-stop), capped at
     0.15 m/s and 0.4 rad/s, and stops 0.3 s after the last command from the browser (dead-man). Sideways motion is
     refused unless the request says strafe is enabled; reversing is limited to 0.08 m/s.
   * the base is never commanded while the e-stop is latched; a manual command first cancels a Nav2 goal.
@@ -172,7 +172,7 @@ class RosBridge:
             # raw=True: the bytes are not deserialised. Only arrival times matter here, and at 50 Hz x 4 topics the
             # Python deserialisation alone cost ~1/3 of a core on the Orin.
             node.create_subscription(typ, topic, lambda m, k=key: self._arr[k].add(time.monotonic()), qos_profile_sensor_data, raw=True)
-        self._cmd_pub = node.create_publisher(Twist, "/cmd_vel_raw", 10)
+        self._cmd_pub = node.create_publisher(Twist, "/cmd_vel/teleop_foxglove", 10)
         self._mission_stop = node.create_publisher(Empty, "/ob15/mission/stop", 10)
         self._initialpose = node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
         node.create_subscription(PoseWithCovarianceStamped, "/initialpose", self._on_initialpose, 10)
@@ -431,7 +431,7 @@ class RosBridge:
             out[side] = bool(len(errs) == 5 and max(errs) <= STOWED_TOL)
         return out
 
-    # ── drive (dead-man, /cmd_vel_raw only) ──────────────────────────────
+    # ── drive (dead-man, /cmd_vel/teleop_foxglove only) ──────────────────────────────
     def drive(self, vx: float, vy: float, wz: float, strafe: bool = False) -> tuple[bool, str]:
         if not self.available:
             return False, self.error

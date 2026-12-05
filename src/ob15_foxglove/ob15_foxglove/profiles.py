@@ -2,7 +2,7 @@
 
 Two profiles:
   view      (default) read-only: a fixed list of topics, no publishing, no services, no parameters.
-  drive     interact + ONE more client topic, /foxglove/cmd_vel, that the drive_relay node clamps and forwards to /cmd_vel_raw.
+  drive     interact + ONE more client topic, /foxglove/cmd_vel, that the drive_relay node clamps and forwards to /cmd_vel/teleop_foxglove (twist_mux).
   tasks     interact + ONE more client topic, /ob15/task/start: start a taught task (go to a zone, dock, run the policy) via task_launcher.
   interact  adds a SHORT allowlist of things a person at a laptop may trigger: set the initial pose, click-to-navigate (checked, then Nav2),
             stop the mission, relocalize, assert the software e-stop, go to a named zone (and cancel it), save the current pose as a waypoint. Never velocity commands, never clearing the e-stop,
@@ -54,7 +54,7 @@ SERVICES_INTERACT = [
 ]
 
 # patterns that must never be reachable from a client; the tests enforce it
-FORBIDDEN_CLIENT_TOPICS = ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_nav", "/e_stop", "/joint_trajectory", "/gantry", "/arm", "/head")
+FORBIDDEN_CLIENT_TOPICS = ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_mux", "/cmd_vel_safe", "/cmd_vel/teleop_joy", "/cmd_vel/teleop_foxglove", "/cmd_vel/dock", "/cmd_vel/policy", "/cmd_vel/nav", "/cmd_vel_nav", "/e_stop", "/joint_trajectory", "/gantry", "/arm", "/head")
 FORBIDDEN_SERVICES = ("set_estop", "reset_estop", "set_parameters", "/lerobot", "/controller_manager")
 
 TASK_TOPIC = r"^/ob15/task/start$"     # tasks profile only: a JSON task request (zone, policy ...) that task_launcher plans (dry_run by default) and may run

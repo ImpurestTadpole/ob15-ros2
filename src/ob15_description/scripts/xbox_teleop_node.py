@@ -24,9 +24,12 @@ in this workspace that reads Xbox input):
   X             -> resume slam_toolbox mapping (unpause new measurements)
   Y             -> pause slam_toolbox mapping (stop incorporating new scans)
 
-Publishes to /cmd_vel_raw (NOT /cmd_vel), same convention as
-auto_map_wander.py and Nav2's controller_server -- cmd_vel_limiter is the
-sole authoritative publisher on /cmd_vel.
+Publishes to /cmd_vel/teleop_joy (twist_mux input, priority 100, NOT /cmd_vel):
+twist_mux -> /cmd_vel_raw -> cmd_vel_limiter is the only way to /cmd_vel.
+It publishes ONLY while a stick is outside the deadzone, plus one zero when the
+sticks come back to centre or the teleop is deactivated: an idle stream of
+zeros would hold priority 100 and block Nav2 and docking for as long as the
+controller is plugged in.
 
 Mapping toggle calls slam_toolbox's /slam_toolbox/pause_new_measurements
 service. That service is a bare TOGGLE (empty request, `bool status`
@@ -99,7 +102,8 @@ class XboxTeleopNode(Node):
         self._last_joy_time = 0.0
         self._latest_axes: list[float] = []
 
-        self._cmd_pub = self.create_publisher(Twist, "cmd_vel_raw", 10)
+        self._cmd_pub = self.create_publisher(Twist, "/cmd_vel/teleop_joy", 10)
+        self._moving = False  # the last published Twist was non-zero: one zero is owed when the sticks come back
         self.create_subscription(Joy, "joy", self._on_joy, 10)
 
         self._pause_client = self.create_client(
@@ -147,6 +151,7 @@ class XboxTeleopNode(Node):
             self._active = False
             self.get_logger().info("teleop DEACTIVATED — all input stopped")
             self._cmd_pub.publish(Twist())  # zero immediately, don't wait for the timer tick
+            self._moving = False
 
         if pressed(self._btn_map_resume) and self._mapping_paused:
             self._call_pause_toggle(desired_paused=False)
@@ -190,7 +195,14 @@ class XboxTeleopNode(Node):
             twist.linear.y = y * self._max_linear * self._speed_scale
             twist.angular.z = yaw * self._max_angular * self._speed_scale
         # else: stays zero Twist() -- deactivated, sticks ignored
-        self._cmd_pub.publish(twist)
+        self._publish_if_driving(twist)
+
+    def _publish_if_driving(self, twist: Twist) -> None:
+        """Publish while driving; one zero on release; silence otherwise (see the module docstring)."""
+        driving = bool(twist.linear.x or twist.linear.y or twist.angular.z)
+        if driving or self._moving:
+            self._cmd_pub.publish(twist)
+        self._moving = driving
 
 
 def main(args=None) -> None:

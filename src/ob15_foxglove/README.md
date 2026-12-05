@@ -58,7 +58,7 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 - `skip_policy: true` is "go to zone" (go_to_zone_node, Nav2 to the zone's pose); `false` is the full task (preflight, drive to the predock, dock, policy, undock) through the task launcher. A full task needs the bridge launched with `tasks:=true`, otherwise the service says so and refuses.
   `dry_run: true` checks and returns the plan without moving anything.
 - Refused while something is already running (`busy`), while the e-stop is latched or unknown (a dry run is still allowed), and for an unknown or unmeasured zone, with the reason in `message`. The last refusal or failure stays in `last_error` until the next accepted request.
-- `/ob15/stop` is idempotent and always safe: it publishes `/ob15/mission/stop` (dock, policy, undock), cancels go_to_zone, the click-to-navigate goal and every Nav2 goal (action cancel-all), then publishes zero velocity on `/cmd_vel_raw` for 0.5 s. The reply lists which parts answered.
+- `/ob15/stop` is idempotent and always safe: it publishes `/ob15/mission/stop` (dock, policy, undock), cancels go_to_zone, the click-to-navigate goal and every Nav2 goal (action cancel-all), then publishes zero velocity on `/cmd_vel/teleop_foxglove` (twist_mux priority 90, so it beats Nav2 and docking) for 0.5 s. The reply lists which parts answered.
 - Why a service and not an action: Foxglove (and `foxglove_bridge`) can call services and publish topics but cannot send ROS actions, so progress is on `/ob15/status` and the request returns when accepted or refused.
 - Try it from the Jetson: `ros2 service call /ob15/do_task ob15_interfaces/srv/DoTask "{task: blockpass, dry_run: true}"`, `ros2 topic echo /ob15/status`, `ros2 service call /ob15/stop std_srvs/srv/Trigger`.
 - The software stop over a WebSocket can be delayed: keep the hardware e-stop within reach.
@@ -130,7 +130,7 @@ Teaching a station (`teach_station`) and running `do_task` are not in Foxglove.
 ## Drive from Foxglove
 
 `drive:=true` starts the bridge in the interact profile plus ONE more client topic, `/foxglove/cmd_vel` (a `geometry_msgs/Twist`), and the `drive_relay` node. The relay is the only thing
-that publishes to `/cmd_vel_raw`, so the velocity limiter's acceleration caps and the safety monitor's e-stop still apply. `/cmd_vel*` itself is never reachable from a client.
+that publishes to `/cmd_vel/teleop_foxglove` (twist_mux input, priority 90), so the mux, the velocity limiter's acceleration caps and the safety monitor's e-stop still apply. `/cmd_vel*` itself is never reachable from a client (the allowlist tests cover every `/cmd_vel/*` input and `/cmd_vel_mux`).
 
 Import `layouts/ob15_drive.json` (the dock layout plus a **Teleop** panel). Hold the arrow buttons: 0.08 m/s forward / backward, 0.4 rad/s turning (the relay's own clamp: the panel can never ask for more), published at 15 Hz while held.
 
@@ -138,8 +138,8 @@ The relay's rules (`ob15_foxglove/drive_logic.py`, tested):
 - **Deadman**: if the last command is older than 0.3 s (button released, network hiccup, Foxglove closed) it publishes zeros for 1 s and then goes quiet.
 - **Clamps**: forward +0.15 / backward -0.08 m/s, turning +-0.40 rad/s; sideways 0 unless you launch with `allow_strafe:=true` (then +-0.10 m/s). Non-finite values become zero.
 - **E-stop**: nothing is published while `/e_stop` is true or unknown (one zero when it trips). The relay never touches `set_estop` / `reset_estop`.
-- **Yields**: if any other node publishes on `/cmd_vel_raw` (a mission, Nav2's chain, another operator tool), the relay publishes nothing, so a running mission is never overridden. The
-  web panel bridge and the velocity smoother stream exact zeros on `/cmd_vel_raw` even at idle, so `ignore_other_zero` is **true by default** (launch arg `ignore_other_zero:=false`
+- **Yields**: if any other node publishes on `/cmd_vel/nav` or `/cmd_vel/dock` (Nav2's chain, a mission, docking), the relay publishes nothing, so a running mission is never overridden
+  (the mux alone would let priority 90 win; making teleop pre-empt a task is a later phase). The velocity smoother streams exact zeros on `/cmd_vel/nav` even at idle, so `ignore_other_zero` is **true by default** (launch arg `ignore_other_zero:=false`
   to turn it off): zeros from others never block driving, any non-zero command from another publisher still does.
 
 Use it only on a trusted network, with someone watching the robot and a hand near the physical e-stop. Foxglove has no way to CLEAR the e-stop on purpose; the layout's ASSERT E-STOP

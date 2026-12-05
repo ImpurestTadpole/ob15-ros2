@@ -634,11 +634,11 @@ global_costmap:
         inflation_radius:    0.35
 
 # ── Velocity smoother ──────────────────────────────────────────────────────────
-# Sits between controller_server's raw DWB output and the shared /cmd_vel_raw topic
+# Sits between controller_server's raw output and the twist_mux input /cmd_vel/nav
 # (see navigation.launch.py: controller_server -> /cmd_vel_nav_unsmoothed ->
-# velocity_smoother -> /cmd_vel_raw -> robot_safety/cmd_vel_limiter -> /cmd_vel).
-# /cmd_vel_raw stays the shared topic xbox_teleop_node also publishes to -- this only
-# smooths Nav2's own contribution before it lands there, it doesn't add arbitration.
+# velocity_smoother -> /cmd_vel/nav (priority 10) -> twist_mux -> /cmd_vel_raw ->
+# robot_safety/cmd_vel_limiter -> /cmd_vel). The mux (config/twist_mux.yaml) does the arbitration:
+# joystick and Foxglove drive pre-empt Nav2. The smoother streams idle zeros at the lowest priority.
 #
 # Limits mirror controller_server's FollowPath/DWB limits above EXACTLY (holonomic: vy is
 # non-zero, unlike a diff-drive robot) -- these must stay in sync if the DWB limits above

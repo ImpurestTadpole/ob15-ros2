@@ -36,7 +36,8 @@ def test_no_velocity_arm_head_or_estop_clearing_is_reachable_from_a_client(inter
     for bad in FORBIDDEN_CLIENT_TOPICS:
         assert not matches(p["client_topic_whitelist"], bad), bad
         assert not matches(p["client_topic_whitelist"], bad + "/x"), bad
-    for name in ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_nav_unsmoothed", "/e_stop", "/arm_controller/joint_trajectory", "/gantry_controller/commands",
+    for name in ("/cmd_vel", "/cmd_vel_raw", "/cmd_vel_mux", "/cmd_vel/teleop_joy", "/cmd_vel/teleop_foxglove", "/cmd_vel/dock", "/cmd_vel/policy", "/cmd_vel/nav",
+                 "/cmd_vel_nav_unsmoothed", "/e_stop", "/arm_controller/joint_trajectory", "/gantry_controller/commands",
                  "/head_controller/joint_trajectory"):
         assert not matches(p["client_topic_whitelist"], name), name
     for name in ("/safety_monitor/set_estop", "/safety_monitor/reset_estop", "/controller_manager/switch_controller", "/foxglove_bridge/set_parameters",

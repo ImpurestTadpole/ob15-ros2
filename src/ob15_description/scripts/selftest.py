@@ -10,7 +10,7 @@ Guided motion tests move the robot a little (10 cm, 90 deg, up to 2 m, a full tu
 arms stowed, a wall straight ahead at the right distance (the lidar is the ground truth) and room to turn, and they stop by themselves on any
 latched e-stop, a wall closer than 0.40 m, a lost sensor or their own time limit. Whatever happens the last thing sent is zero. This tool never
 clears the e-stop: estop_stop leaves it latched on purpose (clear it yourself); --estop-roundtrip restores the clear state it found.
-All commands go to /cmd_vel_raw, through the limiter, like every other source.
+All commands go to /cmd_vel/teleop_joy (twist_mux, priority 100), through the mux and the limiter, like every other source.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ class Rig(Node):
         self._track("cmd_vel_raw_in", "/cmd_vel_raw", Twist)
         self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", lambda m: self.last.__setitem__("amcl_pose", m),
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
-        self.pub = self.create_publisher(Twist, "/cmd_vel_raw", 10)
+        self.pub = self.create_publisher(Twist, "/cmd_vel/teleop_joy", 10)   # beats everything else running: the test needs the base to itself
         # time series for the motion tests
         self.rec = {"odom": [], "ekf": [], "cmd_vel": [], "gyro": [], "estop": []}
         self.gyro_int = 0.0

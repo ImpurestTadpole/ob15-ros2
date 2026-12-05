@@ -73,7 +73,7 @@ class Api(Node):
         self.goal_pub = self.create_publisher(String, "/go_to_zone/goal", 10)
         self.task_pub = self.create_publisher(String, "/ob15/task/start", 10)
         self.stop_pub = self.create_publisher(Empty, "/ob15/mission/stop", 10)
-        self.vel_pub = self.create_publisher(Twist, "/cmd_vel_raw", 10)
+        self.vel_pub = self.create_publisher(Twist, "/cmd_vel/teleop_foxglove", 10)     # the stop's zero burst: priority 90 beats nav and dock
         self.create_service(DoTask, "/ob15/do_task", self._do_task, callback_group=cb)
         self.create_service(Trigger, "/ob15/stop", self._stop, callback_group=cb)
         self.goto_cancel = self.create_client(Trigger, "/go_to_zone/cancel", callback_group=cb)

@@ -48,7 +48,7 @@ def generate_launch_description():
         DeclareLaunchArgument("interact", default_value="false", description="allow the short interact allowlist (see profiles.py)"),
         DeclareLaunchArgument("drive", default_value="false", description="interact + the Teleop panel's /foxglove/cmd_vel through drive_relay"),
         DeclareLaunchArgument("ignore_other_zero", default_value="true",
-                              description="drive: other publishers streaming exact zeros on /cmd_vel_raw (web panel bridge, velocity smoother at idle) do not block driving"),
+                              description="drive: other publishers streaming exact zeros on /cmd_vel/nav or /cmd_vel/dock (velocity smoother at idle) do not block driving"),
         DeclareLaunchArgument("tasks", default_value="false", description="interact + start taught tasks (zone, dock, policy) from /ob15/task/start via task_launcher"),
         DeclareLaunchArgument("allow_strafe", default_value="false", description="drive: allow sideways speed (+-0.10 m/s)"),
         DeclareLaunchArgument("port", default_value=str(BRIDGE_PORT), description="websocket port (8765 is the inference panel)"),

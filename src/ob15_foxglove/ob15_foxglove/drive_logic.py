@@ -1,11 +1,12 @@
 """Driving the OB15 from Foxglove's Teleop panel: the relay's decisions, with no ROS in them (so they are tested).
 
 The Teleop panel publishes /foxglove/cmd_vel (the only topic a client may publish in the drive profile). The relay forwards a CLAMPED copy to
-/cmd_vel_raw, so the cmd_vel_limiter's acceleration caps, the safety monitor's e-stop and the kiwi base's own timeout all still apply.
+/cmd_vel/teleop_foxglove (twist_mux input, priority 90), so the mux, the cmd_vel_limiter's acceleration caps, the safety monitor's e-stop and the kiwi base's own timeout all still apply.
 
 Rules (DriveCore.tick, called at 20 Hz):
   * e-stop True or unknown -> publish nothing (one zero when it turns True); the relay never touches set/reset_estop.
-  * another driver active on /cmd_vel_raw (a mission, Nav2's chain, an operator panel) -> publish nothing: never fight it.
+  * another driver active on /cmd_vel/nav or /cmd_vel/dock (Nav2's chain, a mission, docking) -> publish nothing: never fight it (the mux would
+    let priority 90 win; this relay chooses to yield until the task pre-emption of phase 9).
   * deadman: the last /foxglove/cmd_vel must be fresher than deadman_s (0.3 s); when it goes stale, zeros for zero_hold_s (1 s), then silence.
   * clamp: vx in [-0.08, +0.15] m/s, wz +-0.40 rad/s, vy 0 unless allow_strafe (then +-0.10); non-finite values -> zero.
 """
@@ -44,7 +45,7 @@ def clamp(cmd: Vel, lim: DriveLimits = DriveLimits()) -> Vel:
 
 
 class EchoFilter:
-    """The relay hears its own /cmd_vel_raw messages: remember what it published so only OTHER publishers count as 'someone else is driving'."""
+    """(No longer used by drive_relay: it listens to /cmd_vel/nav and /cmd_vel/dock, never to its own output.) Remembers what was published so only OTHER publishers count."""
 
     def __init__(self, keep_s: float = 0.5) -> None:
         self.keep_s = keep_s
@@ -84,7 +85,7 @@ class DriveCore:
         self.estop = bool(flag)
 
     def on_other(self, now: float, v: Vel) -> None:
-        """A /cmd_vel_raw message that was not the relay's own."""
+        """A message on /cmd_vel/nav or /cmd_vel/dock."""
         self.other_t = now
         self.other_zero = all(abs(x) < 1e-9 for x in v)
 
@@ -105,7 +106,7 @@ class DriveCore:
             return None
         self._estop_zero_sent = False
         if now - self.other_t <= lim.yield_window_s and not (self.other_zero and lim.ignore_other_zero):
-            self.status = "another driver is publishing /cmd_vel_raw: yielding"
+            self.status = "another driver is publishing /cmd_vel/nav or /cmd_vel/dock: yielding"
             self._was_fresh = False
             self._zero_until = -1e9
             return None

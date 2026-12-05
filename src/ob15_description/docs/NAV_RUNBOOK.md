@@ -225,8 +225,10 @@ home poses stay valid.
 ```
 Nav2 controller_server ─► /cmd_vel_nav_unsmoothed ─► velocity_smoother ─┐
 Nav2 behavior_server (spin/wait) ─► /cmd_vel_nav_unsmoothed ────────────┤
-xbox_teleop_node ───────────────────────────────────────────────────────┼─► /cmd_vel_raw
-LeRobot bridge (policy base motion) ────────────────────────────────────┘        │
+  (velocity_smoother output = /cmd_vel/nav, priority 10)                  │
+xbox_teleop_node (/cmd_vel/teleop_joy 100), Foxglove/web drive (/cmd_vel/teleop_foxglove 90),
+ob15_mission dock/undock (/cmd_vel/dock 60) ────────────────────────────┼─► twist_mux ─► /cmd_vel_raw
+(policy base motion is NOT on this path: the base is driven on the motor bus) ┘        │
                                        cmd_vel_limiter (clip, slew, watchdog, E-stop)
                                                                                  ▼
                                                      /cmd_vel ─► ob15_kiwi_drive_node ─► wheels
@@ -234,8 +236,9 @@ LeRobot bridge (policy base motion) ──────────────�
 
 Rules that follow from this:
 - **Everything goes through `cmd_vel_limiter`**. Never publish to `/cmd_vel` directly.
-- **There is no priority mux on `/cmd_vel_raw`.** Joystick and Nav2 both publish to it
-  and the result fights. **Cancel the Nav2 goal before driving manually.**
+- **`twist_mux` arbitrates** (config/twist_mux.yaml): joystick 100 > Foxglove/web drive 90 > dock 60 > nav 10, and `/e_stop` locks all inputs.
+  Moving the joystick overrides a running Nav2 goal; the goal is not cancelled and resumes when the stick is released (0.3 s). Nothing may publish
+  `/cmd_vel_raw` directly (`test_cmd_vel_publishers.py`).
 - **Nav2 never drives backwards.** The lidar only covers the front 180° and the camera
   faces forward, so `min_vel_x` is 0 and the BackUp recovery is removed (custom BTs in
   `behavior_trees/`). Nav2 still strafes and rotates in place. To get out of a dead end

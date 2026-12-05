@@ -17,16 +17,14 @@ stock node can't do a continuously adjustable speed scale (only one fixed
 "turbo" alternate) or arbitrary button-triggered actions (the mapping
 toggle), both needed here.
 
-IMPORTANT topic wiring: xbox_teleop_node publishes to /cmd_vel_raw, NOT
-/cmd_vel directly. robot_safety's cmd_vel_limiter (started by
-nav_bringup.launch.py when use_safety:=true, the default) is the sole
-authoritative publisher on /cmd_vel, subscribing to /cmd_vel_raw and applying
-the E-stop gate + velocity clamp before anything reaches kiwi_drive_node.
-
-No arbitration/priority exists between this and an active Nav2 goal -- unlike
-a twist_mux setup, both would publish to /cmd_vel_raw simultaneously with no
-override if you drive the joystick while Nav2 is mid-goal. Cancel any active
-goal first (see go_home_node's ~/cancel service) before taking manual control.
+IMPORTANT topic wiring: xbox_teleop_node publishes to /cmd_vel/teleop_joy, NOT
+/cmd_vel directly. twist_mux (started by nav_bringup.launch.py, config/twist_mux.yaml)
+gives it priority 100, above Nav2 (10), docking (60) and the Foxglove drive (90): moving
+a stick overrides whatever else is driving, and releasing it (0.3 s) hands control back.
+The mux output goes to /cmd_vel_raw; robot_safety's cmd_vel_limiter (use_safety:=true,
+the default) is the sole authoritative publisher on /cmd_vel and applies the E-stop gate +
+velocity clamp before anything reaches kiwi_drive_node. The Nav2 goal is NOT cancelled by
+the override: it resumes when the stick is released (task pre-emption is a later phase).
 
 Usage:
   ros2 launch ob15_description teleop_joy.launch.py

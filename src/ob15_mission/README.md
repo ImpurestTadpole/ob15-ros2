@@ -30,7 +30,7 @@ Nav2's drivers and LeRobot cannot share hardware: `/sts3215_node` holds bus 1 (l
 wheels), `/head_feedback_node` holds bus 2 (right arm + head + lift), and the RealSense node
 holds the D435i that the policy uses as its head camera. A `policy` subtask therefore:
 
-1. zeroes `/cmd_vel_raw`, turns the RealSense streams off (`enable_color/depth/gyro/accel`
+1. zeroes `/cmd_vel/dock`, turns the RealSense streams off (`enable_color/depth/gyro/accel`
    params on `/camera/camera`), and calls `~/enable_bus false` on both drivers;
 2. runs the profile's command (`lerobot-rollout --interactive=false --duration=...` from the
    `lerobot` conda env, remote inference on PC1), logging to `policy_<id>.log`;
@@ -120,7 +120,7 @@ first on every station). Rules the backend enforces (see `station.py` / `shape_m
 * **Motion**: forward and turn-in-place only. A lateral error is only corrected from >= 0.5 m out (turn, short
   drive, turn back, re-localise; <= 2 tries); closer it fails. The target is the taught pose, fixed; the total distance
   driven never exceeds the first measured distance + 5 cm, and a target that "moves away" is a failure. Speed <= 0.05 m/s,
-  0.02 within 0.15 m, yaw rate <= 0.15 rad/s, `/cmd_vel_raw`. Final check within tolerance, else one re-approach, else fail.
+  0.02 within 0.15 m, yaw rate <= 0.15 rad/s, `/cmd_vel/dock`. Final check within tolerance, else one re-approach, else fail.
 * **Stops** (fail, never guess): a lidar return in the base corridor (+-0.20 m, front 0.15 m + 0.05 m gap) that is not in
   the signature; >= 3 depth points inside the footprint extended 3 cm ahead (z 0.1-1.2 m) that are not in the expected
   occupancy (so the arms go over the tabletop as demonstrated, but not into a block, a cup or a person); cloud older

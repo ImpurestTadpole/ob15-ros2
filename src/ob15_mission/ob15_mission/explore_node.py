@@ -92,7 +92,7 @@ class Explorer(Node):
         p("stowed_left", [0.27, 1.78, 1.66, 1.25, 0.14])
         p("stowed_right", [-0.38, -1.77, 1.65, -1.18, -0.02])  # j4 sign flipped with the 2026-12-04 direction fix (ee224ab)
         p("stowed_tolerance_rad", 0.35)
-        p("cmd_vel_topic", "/cmd_vel_raw")
+        p("cmd_vel_topic", "/cmd_vel/nav")      # twist_mux input, priority 10
         self.cfg = {k: self.get_parameter(k).value for k in (
             "name", "maps_dir", "log_dir", "explore", "dry_run", "fence_radius_m", "fence_margin_m", "max_duration_s",
             "goal_timeout_s", "clearance_m", "standoff_m", "min_frontier_m", "distance_weight", "return_home",
@@ -389,7 +389,7 @@ class Explorer(Node):
         return float(np.min(np.hypot(x, y)))
 
     def look_around(self) -> str:
-        """Turn 360 deg in place (via /cmd_vel_raw, so the limiter/E-stop still apply), stopping at once
+        """Turn 360 deg in place (via /cmd_vel/nav -> twist_mux -> limiter, so the limiter/E-stop still apply), stopping at once
         if any lidar return comes within spin_min_clear_m."""
         speed, limit = float(self.cfg["spin_speed"]), float(self.cfg["spin_min_clear_m"])
         p0 = self.pose()
