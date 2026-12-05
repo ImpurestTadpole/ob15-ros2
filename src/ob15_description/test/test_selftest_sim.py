@@ -28,7 +28,7 @@ iso.force_env(85)                      # own DDS island (before rclpy initialise
 NS = iso.new_namespace()               # every fake node lives here, every absolute name is remapped under it
 NAMES = ["/scan", "/odom", "/odometry/filtered", "/bno055/imu", "/joint_states", "/tf", "/tf_static", "/e_stop", "/cmd_vel", "/cmd_vel_raw",
          "/cmd_vel/teleop_joy", "/amcl_pose", "/camera/camera/depth/color/points", "/camera/camera/depth/color/points_self_filtered",
-         "/safety_monitor/set_estop", "/safety_monitor/reset_estop", "/cmd_vel_limiter/get_parameters"]
+         "/selftest_safety_monitor/set_estop", "/selftest_safety_monitor/reset_estop", "/selftest_cmd_vel_limiter/get_parameters"]
 NODE_KW = dict(namespace=NS, cli_args=iso.remap_args(NS, NAMES))
 
 SCRIPTS = pathlib.Path(__file__).parent.parent / "scripts"
@@ -38,6 +38,7 @@ st = importlib.util.module_from_spec(spec)
 sys.modules["selftest"] = st
 spec.loader.exec_module(st)
 sc = st.sc
+st.LIMITER_NODE, st.SAFETY_NODE = "selftest_cmd_vel_limiter", "selftest_safety_monitor"      # what the tool looks for in these tests
 
 ROOM = (-3.0, 3.0, -2.0, 2.0)          # xmin xmax ymin ymax; the robot starts at (-1, 0) facing +x: the wall is 4 m ahead
 
@@ -52,12 +53,12 @@ class Sim:
         self.cmd_t = 0.0
         self.estop = False
         self.limit_log = []
-        self.node = Node("cmd_vel_limiter", **NODE_KW)         # the selftest looks for this NAME; the namespace keeps it off the live /cmd_vel_limiter
+        self.node = Node("selftest_cmd_vel_limiter", **NODE_KW)         # the selftest is told this NAME (--limiter-node); it can never be mistaken for the live cmd_vel_limiter
         for n, v in (("max_linear_vel", 0.3), ("max_angular_vel", 1.0), ("max_linear_accel", accel), ("max_angular_accel", 2.0), ("watchdog_timeout_s", 0.5)):
             self.node.declare_parameter(n, v)
-        self.safety = Node("safety_monitor", **NODE_KW)
-        self.safety.create_service(SetBool, "/safety_monitor/set_estop", self._set)
-        self.safety.create_service(Trigger, "/safety_monitor/reset_estop", self._reset)
+        self.safety = Node("selftest_safety_monitor", **NODE_KW)
+        self.safety.create_service(SetBool, "/selftest_safety_monitor/set_estop", self._set)
+        self.safety.create_service(Trigger, "/selftest_safety_monitor/reset_estop", self._reset)
         self.node.create_subscription(Twist, "/cmd_vel/teleop_joy", self._raw, 10)    # the selftest's input; the fake limiter stands in for mux + limiter
         self.pub_cmd = self.node.create_publisher(Twist, "/cmd_vel", 10)
         self.pub_odom = self.node.create_publisher(Odometry, "/odom", 10)
@@ -240,7 +241,15 @@ def test_the_sim_and_the_runner_never_use_the_live_names(world):
     for name in ("/e_stop", "/cmd_vel", "/cmd_vel_raw", "/cmd_vel/teleop_joy", "/scan", "/odom"):
         assert name not in topics, f"{name} exists un-namespaced"
         assert NS + name in topics or name == "/cmd_vel_raw" or name == "/cmd_vel/teleop_joy", f"{NS + name} missing"
-    for name in ("/safety_monitor/set_estop", "/safety_monitor/reset_estop"):
+    for name in ("/selftest_safety_monitor/set_estop", "/selftest_safety_monitor/reset_estop"):
         assert name not in services and NS + name in services, name
     nodes = {(n, s) for n, s in rig.get_node_names_and_namespaces()}
-    assert ("safety_monitor", "/") not in nodes and ("cmd_vel_limiter", "/") not in nodes
+    assert not nodes & {("safety_monitor", "/"), ("cmd_vel_limiter", "/"), ("selftest_safety_monitor", "/"), ("selftest_cmd_vel_limiter", "/")}
+    assert {n for n, _s in nodes} >= {"selftest_safety_monitor", "selftest_cmd_vel_limiter"} and not {n for n, _s in nodes} & {"safety_monitor", "cmd_vel_limiter"}   # the fakes carry the selftest_ names
+
+
+def test_the_tool_defaults_still_look_for_the_real_node_names_and_the_options_exist():
+    src = (SCRIPTS / "selftest.py").read_text()
+    assert 'LIMITER_NODE = "cmd_vel_limiter"' in src and 'SAFETY_NODE = "safety_monitor"' in src and "--limiter-node" in src and "--safety-node" in src
+    for lit in ('"/safety_monitor/', '"cmd_vel_limiter"'):
+        assert src.count(lit) <= (1 if lit == '"cmd_vel_limiter"' else 0), lit      # the only literal left is the default constant

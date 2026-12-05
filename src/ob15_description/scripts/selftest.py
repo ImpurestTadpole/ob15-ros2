@@ -70,6 +70,11 @@ def unwrap(prev: float, new: float) -> float:
     return prev + math.atan2(math.sin(d), math.cos(d))
 
 
+# the node names this tool looks for on the live graph; overridable (--limiter-node / --safety-node) so the simulated tests can run fakes named selftest_* that can never be
+# mistaken for (or collide with) the real nodes
+LIMITER_NODE = "cmd_vel_limiter"
+SAFETY_NODE = "safety_monitor"
+
 class Rig(Node):
     """One node that listens to everything the checks need and can publish drive commands."""
 
@@ -296,16 +301,16 @@ def run_read_only(rig: Rig, estop_roundtrip: bool = False) -> list[sc.Result]:
         out.append(sc.check_tf(f"tf_{a}_{b}", title, lk is not None, lk[1] if lk else None, f"cannot resolve {a} <- {b}", req))
     # 3 safety
     estop = rig.estop()
-    set_cli = rig.create_client(SetBool, "/safety_monitor/set_estop")
-    rst_cli = rig.create_client(Trigger, "/safety_monitor/reset_estop")
+    set_cli = rig.create_client(SetBool, f"/{SAFETY_NODE}/set_estop")
+    rst_cli = rig.create_client(Trigger, f"/{SAFETY_NODE}/reset_estop")
     set_ok, rst_ok = set_cli.wait_for_service(timeout_sec=1.5), rst_cli.wait_for_service(timeout_sec=1.5)
     out.append(sc.check_estop_state(estop is not None, estop, set_ok, rst_ok))
     if estop_roundtrip:
         out.append(roundtrip_estop(rig, set_cli, rst_cli, estop))
     # 4 limiter
     pubs = [i.node_name for i in rig.get_publishers_info_by_topic("/cmd_vel")]
-    limits = rig.params("cmd_vel_limiter", ["max_linear_vel", "max_angular_vel", "max_linear_accel", "max_angular_accel", "watchdog_timeout_s"])
-    out.append(sc.check_cmd_vel_chain(pubs, "cmd_vel_limiter" in nodes, limits))
+    limits = rig.params(LIMITER_NODE, ["max_linear_vel", "max_angular_vel", "max_linear_accel", "max_angular_accel", "watchdog_timeout_s"])
+    out.append(sc.check_cmd_vel_chain(pubs, LIMITER_NODE in nodes, limits))
     # 5 arms
     js = rig.last.get("joints")
     if js is None:
@@ -433,8 +438,8 @@ def preconditions(rig: Rig, front_min: float | None = None, front_max: float | N
     arms = sc.check_arms_stowed(dict(zip(js.name, js.position)))
     if arms.status != sc.PASS:
         raise Refuse("arms not stowed: " + arms.detail)
-    if "cmd_vel_limiter" not in set(rig.get_node_names()):
-        raise Refuse("cmd_vel_limiter is not running: nothing would limit or gate the command")
+    if LIMITER_NODE not in set(rig.get_node_names()):
+        raise Refuse(f"{LIMITER_NODE} is not running: nothing would limit or gate the command")
     pts = rig.mean_scan_points(1.0)
     if pts is None:
         raise Refuse("no /scan or no base_link->lidar TF")
@@ -586,7 +591,7 @@ def test_turn90(rig: Rig) -> sc.Result:
 
 def test_ramp(rig: Rig) -> list[sc.Result]:
     preconditions(rig, front_min=0.9, front_max=6.0)
-    lim = rig.params("cmd_vel_limiter", ["max_linear_accel", "watchdog_timeout_s"])
+    lim = rig.params(LIMITER_NODE, ["max_linear_accel", "watchdog_timeout_s"])
     acc, wd = lim.get("max_linear_accel", 0.5), lim.get("watchdog_timeout_s", 0.5)
     settle(rig, 0.5)
     n0 = len(rig.rec["cmd_vel"])
@@ -611,9 +616,9 @@ def test_ramp(rig: Rig) -> list[sc.Result]:
 
 def test_estop_stop(rig: Rig) -> sc.Result:
     preconditions(rig, front_min=0.9, front_max=6.0)
-    set_cli = rig.create_client(SetBool, "/safety_monitor/set_estop")
+    set_cli = rig.create_client(SetBool, f"/{SAFETY_NODE}/set_estop")
     if not set_cli.wait_for_service(timeout_sec=2.0):
-        raise Refuse("/safety_monitor/set_estop is not available")
+        raise Refuse(f"/{SAFETY_NODE}/set_estop is not available")
     settle(rig, 0.5)
     i_o = len(rig.rec["odom"])
     t0 = time.monotonic()
@@ -699,11 +704,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-read", action="store_true", help="with --motion: do not run the read-only checks first")
     ap.add_argument("--wheel-radius", type=float, default=WHEEL_RADIUS_M, help="the effective wheel_radius currently in ob15_kinematics.yaml (default 0.045)")
     ap.add_argument("--json", help="write the results as JSON to this file")
+    ap.add_argument("--limiter-node", default=LIMITER_NODE, help="name of the limiter node to look for (default cmd_vel_limiter; the simulated tests use a selftest_ name)")
+    ap.add_argument("--safety-node", default=SAFETY_NODE, help="name of the safety monitor node whose set/reset_estop services are used (default safety_monitor)")
     a = ap.parse_args(argv)
     if a.motion and not a.i_am_at_the_estop:
         print("REFUSED: motion tests need --i-am-at-the-estop (you are beside the e-stop, the robot has room, nobody is in the way)")
         return 2
     globals()["WHEEL_RADIUS_M"] = a.wheel_radius
+    globals()["LIMITER_NODE"], globals()["SAFETY_NODE"] = a.limiter_node, a.safety_node
     rclpy.init()
     rig = Rig()
 
