@@ -23,7 +23,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
 
-from ob15_foxglove.api_logic import check_zone, merge_status, resolve_do_task, task_rows, zone_lists
+from ob15_foxglove.api_logic import check_zone, merge_status, resolve_do_task, stop_summary, task_rows, zone_lists
 from ob15_foxglove.position_logic import check_go_to_position, position_rows
 
 
@@ -81,6 +81,7 @@ class Api(Node):
         self.create_service(Trigger, "/ob15/stop", self._stop, callback_group=cb)
         self.goto_cancel = self.create_client(Trigger, "/go_to_zone/cancel", callback_group=cb)
         self.nav_cancel = self.create_client(Trigger, "/ob15/nav_goal/cancel", callback_group=cb)
+        self.estop_trigger = self.create_client(Trigger, "/safety_monitor/trigger_estop", callback_group=cb)
         self.nav2_cancel = self.create_client(CancelGoal, "/navigate_to_pose/_action/cancel_goal", callback_group=cb)
         self.create_timer(1.0 / float(self.get_parameter("status_hz").value), self._publish_status, callback_group=cb)
         self._last_key = None
@@ -334,8 +335,21 @@ class Api(Node):
             time.sleep(0.02)
         return "ok" if fut.done() else "no answer"
 
+    def _latch_estop(self, wait: float = 2.0) -> str:
+        """Assert the software e-stop (safety_monitor/trigger_estop). "ok" only when the service answered success."""
+        if not self.estop_trigger.wait_for_service(timeout_sec=0.5):
+            return "not running"
+        fut = self.estop_trigger.call_async(Trigger.Request())
+        end = time.monotonic() + wait
+        while not fut.done() and time.monotonic() < end:
+            time.sleep(0.02)
+        if not fut.done():
+            return "no answer"
+        r = fut.result()
+        return "ok" if r is not None and r.success else f"refused: {getattr(r, 'message', '')}"
+
     def _stop(self, _req, res):
-        """Cancel everything that can move the base, then zero it. Always safe to call, any number of times."""
+        """Cancel everything that can move the base, zero it, then latch the e-stop (clearing it is not possible from here). Safe to call any number of times."""
         self.stopping_until = time.monotonic() + 2.0
         self.stop_pub.publish(Empty())                                           # the mission runner (dock, policy, undock)
         parts = {"mission": "sent"}
@@ -348,8 +362,7 @@ class Api(Node):
             self.vel_pub.publish(zero)
             time.sleep(0.05)
         self.stop_pub.publish(Empty())
-        res.success = True
-        res.message = "stop sent (" + ", ".join(f"{k}: {v}" for k, v in parts.items()) + "); base zeroed"
+        res.success, res.message = stop_summary(parts, self._latch_estop())
         self.get_logger().warn(res.message)
         return res
 

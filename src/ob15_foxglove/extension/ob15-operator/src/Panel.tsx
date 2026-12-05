@@ -128,7 +128,7 @@ function OperatorPanel({ context }: { context: PanelExtensionContext }): ReactEl
           {remaining && status?.mode === "idle" ? <div style={{ opacity: 0.7 }}>{remaining}</div> : null}
           {latest.positions?.current_map ? <div style={{ opacity: 0.55, fontSize: 11, marginTop: 2 }}>map {latest.positions.current_map}</div> : null}
         </div>
-        <button style={button("#d9534f", true, true)} onClick={() => void act(api.stop())} title="Cancels Nav2 goals, the dock and the policy and zeroes the base. Always enabled.">
+        <button style={button("#d9534f", true, true)} onClick={() => void act(api.stop())} title="Cancels Nav2 goals, the dock and the policy, zeroes the base and LATCHES THE E-STOP (clear it on the web panel or the hardware). Always enabled.">
           STOP
         </button>
       </div>

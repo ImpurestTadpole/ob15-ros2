@@ -49,7 +49,7 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 |---|---|
 | **Do something** | service `/ob15/do_task` (`ob15_interfaces/srv/DoTask`): `task` (or `zone`), `dry_run`, `skip_policy` -> `accepted`, `message`, `steps[]` |
 | **See what is happening** | topic `/ob15/status` (`ob15_interfaces/msg/Status`, 2 Hz and latched): `mode` (idle / going_to_zone / navigating / task / stopping), `phase`, `zone`, `last_error`, `detail`, `estop`, `estop_known`, `remaining_m` |
-| **Stop** | service `/ob15/stop` (`std_srvs/Trigger`) |
+| **Stop** | service `/ob15/stop` (`std_srvs/Trigger`): stops everything, zeroes the base, then **latches the e-stop** |
 | **Choose a zone** | topic `/ob15/zones` (`ob15_interfaces/msg/Zones`, latched): `zones` (measured, can be driven to) and `tasks` (zones with a taught station + policy) |
 | **Choose a task** | topic `/ob15/tasks` (`ob15_interfaces/msg/Tasks`, latched, re-published when the loaded map or the task file changes): per task `name`, `station`, `zone`, `policy`, `task` text, `duration_s`, `runnable`, `reason`; plus `current_map` and `problems` |
 
@@ -58,7 +58,7 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 - `skip_policy: true` is "go to zone" (go_to_zone_node, Nav2 to the zone's pose); `false` is the full task (preflight, drive to the predock, dock, policy, undock) through the task launcher. A full task needs the bridge launched with `tasks:=true`, otherwise the service says so and refuses.
   `dry_run: true` checks and returns the plan without moving anything.
 - Refused while something is already running (`busy`), while the e-stop is latched or unknown (a dry run is still allowed), and for an unknown or unmeasured zone, with the reason in `message`. The last refusal or failure stays in `last_error` until the next accepted request.
-- `/ob15/stop` is idempotent and always safe: it publishes `/ob15/mission/stop` (dock, policy, undock), cancels go_to_zone, the click-to-navigate goal and every Nav2 goal (action cancel-all), then publishes zero velocity on `/cmd_vel/teleop_foxglove` (twist_mux priority 90, so it beats Nav2 and docking) for 0.5 s. The reply lists which parts answered.
+- `/ob15/stop` is idempotent and always safe: it publishes `/ob15/mission/stop` (dock, policy, undock), cancels go_to_zone, the click-to-navigate goal and every Nav2 goal (action cancel-all), then publishes zero velocity on `/cmd_vel/teleop_foxglove` (twist_mux priority 90, so it beats Nav2 and docking) for 0.5 s. The reply lists which parts answered. **Then it latches the software e-stop** (`/safety_monitor/trigger_estop`): the reply says `stopped and e-stop latched: clear it to move again`; if the latch failed it says `stopped, but the e-stop was NOT latched (...)` and `success` is false. The e-stop can only be cleared on the web panel or the hardware, never from Foxglove, so every STOP needs a deliberate clear before the next move.
 - Why a service and not an action: Foxglove (and `foxglove_bridge`) can call services and publish topics but cannot send ROS actions, so progress is on `/ob15/status` and the request returns when accepted or refused.
 - Try it from the Jetson: `ros2 service call /ob15/do_task ob15_interfaces/srv/DoTask "{task: blockpass, dry_run: true}"`, `ros2 topic echo /ob15/status`, `ros2 service call /ob15/stop std_srvs/srv/Trigger`.
 - The software stop over a WebSocket can be delayed: keep the hardware e-stop within reach.
@@ -68,7 +68,7 @@ Typed messages live in the new package `ob15_interfaces`. The node is `ob15_api`
 `ob15_all.json` has two tabs, **Drive** and **Navigate & Tasks**, and the sidebar (ASSERT E-STOP, STOP MISSION, RELOCALIZE, events). The Navigate & Tasks tab:
 
 - the **3D view** (top-down, fixed on the map: a click sets a goal in the map frame, drag for the heading), one **/ob15/status** panel (mode, phase, task, last error, e-stop), the **/ob15/positions** list (saved positions, `usable` and why not on the loaded map) and the **/ob15/tasks** list;
-- **SAVE POSITION HERE** (`/ob15/save_position`, edit `name`; `overwrite` false by default), **GO TO POSITION** (`/ob15/do_task {"waypoint": name}`), **SAVE MAP** (`/ob15/save_map`), **STOP / CANCEL** (`/ob15/stop`: Nav2, dock, policy, base zeroed), **PLAN TASK** and **START TASK** (`/ob15/do_task {"task": name}`).
+- **SAVE POSITION HERE** (`/ob15/save_position`, edit `name`; `overwrite` false by default), **GO TO POSITION** (`/ob15/do_task {"waypoint": name}`), **SAVE MAP** (`/ob15/save_map`), **STOP / CANCEL** (`/ob15/stop`: Nav2, dock, policy, base zeroed, e-stop latched), **PLAN TASK** and **START TASK** (`/ob15/do_task {"task": name}`).
   A Foxglove button sends the request text in its box, so choosing a name means editing that text; a dropdown needs the extension panel (next step).
 - The old per-feature panels (GO TO ZONE, the JSON-in-JSON task buttons, the raw go_to_zone / nav_goal / task status panels) are gone from this layout; the topics and services behind them still exist.
 

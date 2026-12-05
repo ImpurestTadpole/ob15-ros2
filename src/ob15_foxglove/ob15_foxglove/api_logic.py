@@ -13,6 +13,16 @@ from typing import Any, Mapping
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$")
 
 
+def stop_summary(parts: Mapping[str, str], latch: str) -> tuple[bool, str]:
+    """(success, message) for /ob15/stop. latch: "ok" (the e-stop is now latched) | "not running" | "no answer" | "refused: <why>".
+    2026-12-04 (Owen): STOP also latches the software e-stop, after the task is stopped and the base zeroed; clearing it stays on the web panel / the hardware.
+    If the latch failed the stop itself still happened, so say both, loudly, and report failure: the operator must not think the robot is locked."""
+    sent = ", ".join(f"{k}: {v}" for k, v in parts.items())
+    if latch == "ok":
+        return True, f"stopped and e-stop latched: clear it to move again ({sent}; base zeroed)"
+    return False, f"stopped, but the e-stop was NOT latched ({latch}): use the hardware e-stop if the robot must stay locked ({sent}; base zeroed)"
+
+
 def check_zone(zone: str) -> str:
     """'' if the zone name is acceptable, else why not."""
     return "" if isinstance(zone, str) and NAME_RE.match(zone or "") else "zone must be a name (letters, digits, _ . -, up to 60 characters)"
