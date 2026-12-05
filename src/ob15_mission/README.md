@@ -41,6 +41,22 @@ holds the D435i that the policy uses as its head camera. A `policy` subtask ther
 Step 3 (plus cancelling Nav2 and stopping a running rollout) also runs when the mission ends
 for any reason: success, failure, `/ob15/mission/stop`, Ctrl-C.
 
+### The e-stop during a policy run (phase 1, H3)
+
+The rollout drives the arms (and head, lift) on the motor buses itself, so `/e_stop` never reached it. `run_policy` now watches `/e_stop` every 0.2 s
+(`policy_estop.EstopWatch`): a latch (`true`), or no `/e_stop` message for more than 1 s (same rule as `cmd_vel_limiter`; also "none heard since the policy started")
+aborts the run with end reason `estop` / `estop_stale`:
+
+1. SIGKILL the rollout's process group at once. Not SIGINT/SIGTERM: lerobot-rollout turns those into a graceful shutdown, which runs `--return_to_initial_position`
+   (a motion) and the robot disconnect (releases the arm torque). SIGKILL leaves the motors torqued at their last goal.
+2. `enable_bus true` on both drivers.
+3. **Hold position**: `<driver>/readonly_torque true` (Goal_Position := Present_Position, then torque ON, never off) on both arm groups. Best effort: a failure is reported, the hand-back goes on.
+4. camera streams on, wait for camera + arm feedback.
+
+No stow (only on an explicit later request); the `require_stowed_arms` check is skipped and the outcome is a failure with the per-step report in `data.estop_abort`.
+Known gaps: the lift's own failsafe (zero velocity) does not run on SIGKILL (the lift is not moving during a profile run: UNVERIFIED on hardware); the head motors are not in
+the hold group. Measure the latency and what keeps moving with `ob15_description/scripts/estop_probe.py` during a real run.
+
 ## Use
 
 ```bash

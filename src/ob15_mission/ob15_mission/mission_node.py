@@ -52,6 +52,7 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_station, edge_angle, edge_distance,
                                edge_height, lidar_corridor_min, remaining, straight_trail)
 from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
+from ob15_mission.policy_estop import EstopWatch, run_abort
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
 from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
@@ -209,11 +210,14 @@ class MissionNode(Node):
         self._estop: bool | None = None
         self._amcl_cov: list[float] | None = None
         self._start_pose: tuple[float, float, float] | None = None      # map pose when the mission began (nav2 {"mission_start": true})
-        self.create_subscription(Bool, "/e_stop", lambda m: setattr(self, "_estop", bool(m.data)), 10)
+        self._estop_t: float | None = None                              # monotonic time of the last /e_stop message (the policy watch needs its age)
+        self.create_subscription(Bool, "/e_stop", self._on_estop, 10)
         self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", lambda m: setattr(self, "_amcl_cov", list(m.pose.covariance)), latched)
         self.reloc_cli = self.create_client(Trigger, "/ob15/relocalize")
         self.nav = ActionClient(self, NavigateToPose, "navigate_to_pose")
         self.bus_clis = {d: self.create_client(SetBool, f"{d}/enable_bus") for d in self.cfg["drivers"]}
+        # Goal_Position := Present_Position, then torque on, for the arm motors each driver reports (the policy e-stop "hold position")
+        self.hold_clis = {d: self.create_client(SetBool, f"{d}/readonly_torque") for d in self.cfg["drivers"]}
         self.cam_cli = self.create_client(SetParameters, f"{self.cfg['camera_node']}/set_parameters")
         # the real latch: publishing /e_stop alone is overwritten by safety_monitor within 0.1 s
         self.estop_cli = self.create_client(SetBool, "/safety_monitor/set_estop")
@@ -223,6 +227,9 @@ class MissionNode(Node):
         self._events_fh = None
 
     # ── callbacks ────────────────────────────────────────────────────────────
+    def _on_estop(self, msg: Bool) -> None:
+        self._estop, self._estop_t = bool(msg.data), time.monotonic()
+
     def _on_scan(self, msg: LaserScan) -> None:
         self._scan, self._scan_t = msg, time.monotonic()
 
@@ -403,6 +410,43 @@ class MissionNode(Node):
         ok_c, mc = self._set_camera(True)
         if not (ok_b and ok_c):
             return False, f"buses: {mb} | camera: {mc}"
+        return self._wait_feedback()
+
+    def _hold_arms(self) -> tuple[bool, str]:
+        """Rewrite goal = present position on every arm motor and keep the torque on (never off). Needs the buses back under ROS."""
+        msgs, ok_all = [], True
+        for drv, cli in self.hold_clis.items():
+            if not cli.wait_for_service(timeout_sec=2.0):
+                msgs.append(f"{drv}: readonly_torque not available")
+                ok_all = False
+                continue
+            res = self._wait(cli.call_async(SetBool.Request(data=True)), 5.0)
+            ok = bool(res and res.success)
+            ok_all &= ok
+            msgs.append(f"{drv}: {res.message if res else 'no response'}")
+        return ok_all, "; ".join(msgs)
+
+    def estop_abort(self, why: str) -> dict[str, Any]:
+        """The e-stop during a policy: kill the rollout at once (SIGKILL), take the buses back, hold the arms where they are, camera on, wait for feedback.
+        Kill, not a graceful stop: that would run return_to_initial_position (a motion) and the robot disconnect, which releases the arm torque."""
+        self.get_logger().error(f"E-STOP during the policy run ({why}): killing the rollout, holding the arms")
+
+        def kill() -> tuple[bool, str]:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                return True, "rollout already gone"
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return True, "rollout already gone"
+            proc.wait(timeout=5.0)
+            return True, "SIGKILL sent, rollout gone"
+
+        rep = run_abort(kill, lambda: self._set_bus(True), self._hold_arms, lambda: self._set_camera(True), self._wait_feedback)
+        self.get_logger().error("estop abort: " + json.dumps(rep.as_dict()))
+        return rep.as_dict()
+
+    def _wait_feedback(self) -> tuple[bool, str]:
         t0 = time.monotonic()
         end = t0 + float(self.cfg["handback_timeout_s"])
         while time.monotonic() < end:
@@ -610,9 +654,18 @@ class MissionNode(Node):
                 self._proc = subprocess.Popen(run.argv, stdout=log, stderr=subprocess.STDOUT,
                                               stdin=subprocess.DEVNULL, start_new_session=True)
                 t0 = time.monotonic()
+                watch = EstopWatch(started=t0)
                 while self._proc.poll() is None:
                     el = time.monotonic() - t0
                     progress(min(1.0, el / max(run.duration_s, 1e-3)))
+                    verdict = watch.update(time.monotonic(), self._estop, self._estop_t)
+                    if verdict.stop:
+                        aborted = self.estop_abort(verdict.message)
+                        data["estop_abort"] = aborted
+                        data["seconds"] = round(time.monotonic() - t0, 1)
+                        outcome = Outcome(False, verdict.reason, f"{verdict.message}; rollout killed, arms held in place, no stow"
+                                          + ("" if aborted["ok"] else " (HAND-BACK INCOMPLETE: see estop_abort)"), data)
+                        break
                     if self.stop_event.is_set():
                         self._kill_proc()
                         raise StopRequested("operator stop during policy")
@@ -630,8 +683,13 @@ class MissionNode(Node):
         finally:
             self._kill_proc()
             self._proc = None
-            hb_ok, hb = self.handback()
+            if "estop_abort" in data:                        # the abort already took the hardware back; a second SIGINT path or a stow would undo the hold
+                hb_ok, hb = data["estop_abort"]["ok"], "e-stop abort: " + json.dumps(data["estop_abort"]["steps"])
+            else:
+                hb_ok, hb = self.handback()
             data["handback"] = hb
+        if "estop_abort" in data:
+            return outcome
         if not hb_ok:
             return Outcome(False, "handback", f"hardware not back under ROS: {hb}", data)
         if outcome.ok and self.cfg["require_stowed_arms"]:
