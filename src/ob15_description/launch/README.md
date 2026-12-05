@@ -78,6 +78,15 @@ policy the base is driven on the motor bus, outside this chain), `/cmd_vel/nav` 
 A source must publish only while it wants to drive (and one zero when it lets go): idle zeros would hold its priority.
 `cmd_vel_source` (robot_safety, listens only) publishes which input the mux is passing on `/ob15/cmd_vel_source` (JSON; `unknown` until it has heard `/e_stop`, `e_stop` while locked), and `/ob15/status.detail` shows `driving: <source>` while a source is moving the base. Its rule is `robot_safety/velocity_source.py`, tested against `config/twist_mux.yaml`.
 
+**Collision monitor and gate** (`use_collision_monitor:=true`, default): the mux output goes to `/cmd_vel_mux`, `nav2_collision_monitor`
+(`config/collision_monitor.yaml`: stop zone = footprint + 3 cm, slowdown zone = footprint + 15 cm at 50 %, sources `/scan` and the self-filtered depth cloud, the cloud only with
+`use_realsense:=true`) writes `/cmd_vel_safe`, and `cmd_vel_gate` (robot_safety, the only publisher of `/cmd_vel_raw`) forwards it to the limiter ONLY while its own copy of
+the source tracker names a source. Unknown (`/e_stop` never heard), nobody fresh, or the e-stop lock = nothing is forwarded (one zero is said when passing stops).
+**The dock skips the monitor** (it approaches a table inside footprint + 3 cm and enforces its own stop rules) but not the mux, the limiter or the gate: the bypass needs
+all of (1) the tracker says dock is the winner, (2) no higher-priority input is fresh, (3) the mux output equals a recent `/cmd_vel/dock` message; otherwise the command goes
+through the monitor. A source silent for `source_timeout` (1 s) makes the monitor stop the base. A stop zone stops every direction, also a move away from the obstacle.
+`use_collision_monitor:=false` feeds the mux straight to `/cmd_vel_raw` (no monitor, no gate). A missing package with the monitor enabled aborts the launch with the reason.
+
 ## Common variations
 
 ```bash

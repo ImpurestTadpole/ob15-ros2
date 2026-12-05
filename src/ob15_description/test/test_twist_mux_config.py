@@ -60,10 +60,37 @@ def test_the_mux_node_is_started_and_remapped_to_cmd_vel_raw(nb):
     assert [type(a).__name__ for a in acts] == ["Node", "Node"]                  # twist_mux + cmd_vel_source
     assert [type(a).__name__ for a in nb.twist_mux_actions(True, "x.yaml", True, False)] == ["Node", "LogInfo"]
     text = (ROOT / "launch" / "nav_bringup.launch.py").read_text()
-    assert '("cmd_vel_out", "/cmd_vel_raw")' in text and '"use_twist_mux"' in text and "twist_mux_actions(" in text
+    assert '("cmd_vel_out", output)' in text and 'output="/cmd_vel_raw"' in text and '"use_twist_mux"' in text and "twist_mux_actions(" in text
 
 
 def test_disabled_or_missing_package_is_reported_not_fatal(nb):
     assert nb.twist_mux_actions(False, "x.yaml", True) == []
     acts = nb.twist_mux_actions(True, "x.yaml", False)
     assert len(acts) == 1 and type(acts[0]).__name__ == "LogInfo"
+
+
+def test_collision_monitor_actions_and_refusal(nb):
+    cfg = str(ROOT / "config" / "collision_monitor.yaml")
+    acts = nb.collision_monitor_actions(True, cfg, "mux.yaml", True, True, True)
+    assert [type(a).__name__ for a in acts] == ["Node", "Node", "Node"]
+    assert nb.collision_monitor_actions(False, cfg, "mux.yaml", True, True, True) == []
+    for kw in ((False, True), (True, False), (False, False)):
+        with pytest.raises(RuntimeError) as e:
+            nb.collision_monitor_actions(True, cfg, "mux.yaml", True, *kw)
+        assert "use_collision_monitor:=false" in str(e.value)
+
+
+def test_the_mux_output_follows_the_monitor_switch(nb):
+    text = (ROOT / "launch" / "nav_bringup.launch.py").read_text()
+    assert 'output="/cmd_vel_mux" if use_monitor else "/cmd_vel_raw"' in text and '"use_collision_monitor"' in text
+    acts = nb.twist_mux_actions(True, "x.yaml", True, True, output="/cmd_vel_mux")
+    assert type(acts[0]).__name__ == "Node"
+
+
+def test_the_monitor_config_wires_the_gate_topics_and_sources():
+    import yaml as _y
+    c = _y.safe_load((ROOT / "config" / "collision_monitor.yaml").read_text())["collision_monitor"]["ros__parameters"]
+    assert c["cmd_vel_in_topic"] == "/cmd_vel_mux" and c["cmd_vel_out_topic"] == "/cmd_vel_safe"
+    assert c["base_frame_id"] == "base_link" and c["observation_sources"] == ["scan", "depth_cloud"]
+    assert c["scan"]["topic"] == "/scan" and c["depth_cloud"]["topic"].endswith("points_self_filtered")
+    assert c["source_timeout"] <= 1.0                    # a silent source must stop the base soon

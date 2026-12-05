@@ -28,6 +28,11 @@ def test_no_node_publishes_the_limiter_input_or_the_final_cmd_vel():
     assert bad == [], f"publishes /cmd_vel_raw, /cmd_vel_mux or /cmd_vel directly: {bad}"
 
 
+def test_only_the_gate_publishes_the_limiter_input():
+    pubs = sorted(p.name for p in (SRC / "robot_safety" / "robot_safety").glob("*.py") if 'create_publisher(Twist, pre + "/cmd_vel_raw"' in p.read_text())
+    assert pubs == ["cmd_vel_gate.py"], pubs
+
+
 def test_no_default_parameter_points_a_driver_at_the_limiter_input():
     bad = [str(p.relative_to(SRC)) for p in _py_files() if CFG.search(p.read_text())]
     assert bad == [], bad

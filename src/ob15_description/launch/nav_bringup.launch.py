@@ -58,7 +58,26 @@ def relocalize_actions(map_mode, map_file, enabled, package_present):
                  parameters=[{"map_yaml": map_file, "publish": True}])]
 
 
-def twist_mux_actions(enabled, params_file, package_present, source_present=True):
+def collision_monitor_actions(enabled, params_file, mux_params_file, use_cloud, monitor_present, safety_present):
+    """collision_monitor (+ its lifecycle manager) and the fail-closed cmd_vel_gate: /cmd_vel_mux -> monitor -> /cmd_vel_safe -> gate -> /cmd_vel_raw.
+    Asked for but a package missing = REFUSE the whole launch: silently dropping the monitor would remove a safety layer without anyone noticing."""
+    if not enabled:
+        return []
+    missing = [n for n, ok in (("nav2_collision_monitor", monitor_present), ("robot_safety", safety_present)) if not ok]
+    if missing:
+        raise RuntimeError(f"use_collision_monitor:=true but package(s) not installed: {missing}. Install them or launch with use_collision_monitor:=false "
+                           "(then the mux feeds /cmd_vel_raw directly, with no monitor and no gate).")
+    sources = ["scan", "depth_cloud"] if use_cloud else ["scan"]
+    return [
+        Node(package="nav2_collision_monitor", executable="collision_monitor", name="collision_monitor", output="log",
+             parameters=[params_file, {"observation_sources": sources}]),
+        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_collision_monitor", output="log",
+             parameters=[{"autostart": True, "node_names": ["collision_monitor"], "bond_timeout": 4.0}]),
+        Node(package="robot_safety", executable="cmd_vel_gate", name="cmd_vel_gate", output="log", parameters=[{"mux_config": mux_params_file}]),
+    ]
+
+
+def twist_mux_actions(enabled, params_file, package_present, source_present=True, output="/cmd_vel_raw"):
     """The velocity arbiter (config/twist_mux.yaml): inputs /cmd_vel/*, /e_stop lock, output /cmd_vel_raw (the collision monitor is inserted by a later task),
     plus cmd_vel_source (robot_safety), which publishes /ob15/cmd_vel_source from the same table (listens only)."""
     if not enabled:
@@ -66,7 +85,7 @@ def twist_mux_actions(enabled, params_file, package_present, source_present=True
     if not package_present:
         return [LogInfo(msg="[ob15] twist_mux is not installed (sudo apt install ros-humble-twist-mux): NO velocity arbitration")]
     acts = [Node(package="twist_mux", executable="twist_mux", name="twist_mux", output="log", parameters=[params_file],
-                 remappings=[("cmd_vel_out", "/cmd_vel_raw")])]
+                 remappings=[("cmd_vel_out", output)])]
     if source_present:
         acts.append(Node(package="robot_safety", executable="cmd_vel_source", name="cmd_vel_source", output="log", parameters=[{"mux_config": params_file}]))
     else:
@@ -279,10 +298,22 @@ def generate_launch_description():
                 )
             )
 
+        use_rs_cloud = LaunchConfiguration("use_realsense").perform(context).strip().lower() in ("true", "1", "yes")      # the cloud source needs the camera
+        use_mux = LaunchConfiguration("use_twist_mux").perform(context).strip().lower() in ("true", "1", "yes")
+        use_monitor = use_mux and LaunchConfiguration("use_collision_monitor").perform(context).strip().lower() in ("true", "1", "yes")
         actions.extend(twist_mux_actions(
-            LaunchConfiguration("use_twist_mux").perform(context).strip().lower() in ("true", "1", "yes"),
+            use_mux,
             LaunchConfiguration("twist_mux_params").perform(context).strip(),
             _package_present("twist_mux"),
+            _package_present("robot_safety"),
+            output="/cmd_vel_mux" if use_monitor else "/cmd_vel_raw",
+        ))
+        actions.extend(collision_monitor_actions(
+            use_monitor,
+            LaunchConfiguration("collision_monitor_params").perform(context).strip(),
+            LaunchConfiguration("twist_mux_params").perform(context).strip(),
+            use_rs_cloud,
+            _package_present("nav2_collision_monitor"),
             _package_present("robot_safety"),
         ))
 
@@ -534,6 +565,9 @@ def generate_launch_description():
             DeclareLaunchArgument("use_twist_mux", default_value="true",
                                   description="Velocity arbitration: highest-priority live source drives, /e_stop locks all (config/twist_mux.yaml)"),
             DeclareLaunchArgument("twist_mux_params", default_value=os.path.join(ob15_share, "config", "twist_mux.yaml")),
+            DeclareLaunchArgument("use_collision_monitor", default_value="true",
+                                  description="Collision monitor + fail-closed gate between the mux and the limiter (config/collision_monitor.yaml); false = mux straight to /cmd_vel_raw"),
+            DeclareLaunchArgument("collision_monitor_params", default_value=os.path.join(ob15_share, "config", "collision_monitor.yaml")),
             DeclareLaunchArgument("use_safety", default_value="true"),
             DeclareLaunchArgument("use_estop", default_value="true"),
             DeclareLaunchArgument("use_safety_monitor", default_value="true"),

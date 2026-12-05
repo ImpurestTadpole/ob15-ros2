@@ -1,0 +1,46 @@
+# nav2_collision_monitor (Humble 1.1.x), phase 1 task 4 of the autonomy plan.
+# Chain: twist_mux -> /cmd_vel_mux -> collision_monitor -> /cmd_vel_safe -> cmd_vel_gate -> /cmd_vel_raw -> cmd_vel_limiter -> /cmd_vel.
+# The dock (/cmd_vel/dock) skips this monitor but not the mux, the gate's rules or the limiter (robot_safety/gate_logic.py): it approaches a table inside
+# footprint + 3 cm, and it enforces its own stop rules. Everything else is stopped / slowed here.
+# Polygons are OB15_FOOTPRINT (ob15_mission/frontier.py, same as Nav2's footprint) grown by 3 cm (stop) and 15 cm (slow to 50 %); tested in robot_safety/test/test_footprint.py.
+# Limitation to know: a stop zone stops EVERY direction, also a move away from the obstacle, while something is within 3 cm of the footprint.
+collision_monitor:
+  ros__parameters:
+    use_sim_time: false
+    base_frame_id: "base_link"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "/cmd_vel_mux"
+    cmd_vel_out_topic: "/cmd_vel_safe"
+    transform_tolerance: 0.3
+    source_timeout: 1.0              # a source silent for this long: the monitor stops the base (fail closed); launch drops the cloud source without a RealSense
+    base_shift_correction: true
+    stop_pub_timeout: 2.0
+    polygons: ["PolygonStop", "PolygonSlow"]
+    PolygonStop:
+      type: "polygon"
+      points: [0.37, 0.34, 0.37, -0.34, -0.014, -0.34, -0.19, -0.131, -0.19, 0.131, -0.014, 0.34]
+      action_type: "stop"
+      max_points: 3
+      visualize: true
+      polygon_pub_topic: "polygon_stop"
+      enabled: true
+    PolygonSlow:
+      type: "polygon"
+      points: [0.49, 0.46, 0.49, -0.46, -0.07, -0.46, -0.31, -0.175, -0.31, 0.175, -0.07, 0.46]
+      action_type: "slowdown"
+      max_points: 3
+      slowdown_ratio: 0.5
+      visualize: true
+      polygon_pub_topic: "polygon_slowdown"
+      enabled: true
+    observation_sources: ["scan", "depth_cloud"]
+    scan:
+      type: "scan"
+      topic: "/scan"
+      enabled: true
+    depth_cloud:
+      type: "pointcloud"
+      topic: "/camera/camera/depth/color/points_self_filtered"
+      min_height: 0.06
+      max_height: 1.0
+      enabled: true

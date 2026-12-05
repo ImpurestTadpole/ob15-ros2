@@ -31,6 +31,7 @@
 
   <depend>rviz2</depend>
   <exec_depend>twist_mux</exec_depend>  <!-- velocity arbitration, config/twist_mux.yaml -->
+  <exec_depend>nav2_collision_monitor</exec_depend>  <!-- collision_monitor + cmd_vel_gate between the mux and the limiter -->
   <exec_depend>robot_zones</exec_depend>  <!-- default apartment map + costmap filter masks -->
 
   <!-- Nav/hardware deps (bob_1, bno055, Nav2, etc.) are Jetson workspace packages only.
