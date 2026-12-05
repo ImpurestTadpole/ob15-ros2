@@ -304,6 +304,7 @@ def test_float32_values_of_the_exact_limits_still_bypass_but_a_real_excess_does_
     import numpy as np
     tr, g = rig
     for v, ok in (((0.0, 0.0, float(np.float32(0.15))), True), ((float(np.float32(0.06)), 0.0, 0.0), True), ((0.0, float(np.float32(0.06)), -float(np.float32(0.15))), True),
+                  ((-float(np.float32(0.06)), 0.0, 0.0), True), ((-0.0601, 0.0, 0.0), False),     # undock: a straight reverse at exactly 0.06 (mission_node.run_undock clamps to min(0.06, speed))
                   ((0.0, 0.0, 0.1501), False), ((0.0602, 0.0, 0.0), False)):
         dock_says(tr, g, 10.0, v)
         assert (g.on_mux(10.01, v) is not None) is ok, v
