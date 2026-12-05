@@ -52,7 +52,7 @@ from tf2_ros import Buffer, TransformBroadcaster, TransformListener
 from ob15_mission.dock import (DockConfig, approach_speed, arms_clear_of, check_station, edge_angle, edge_distance,
                                edge_height, lidar_corridor_min, remaining, straight_trail)
 from ob15_mission.frontier import OB15_FOOTPRINT, backoff_distance
-from ob15_mission.policy_estop import EstopWatch, run_abort
+from ob15_mission.policy_estop import EstopWatch, run_abort, start_check
 from ob15_mission.profiles import ProfileError, build_run, load_profiles
 from ob15_mission.shape_match import compose, quat_to_rot, scan_to_xy
 from ob15_mission.station import (DEFAULT_FILE as STATIONS_FILE, FixObs, Obs, StationConfig, StationError,
@@ -426,6 +426,22 @@ class MissionNode(Node):
             msgs.append(f"{drv}: {res.message if res else 'no response'}")
         return ok_all, "; ".join(msgs)
 
+    def _estop_after_handback(self, data: dict[str, Any], hb_ok: bool) -> Outcome | None:
+        """The hardware is back under ROS (or the attempt failed). If the e-stop is latched or unknown NOW (it may have come during the handback, when nothing watched it),
+        the arms must hold where they are: goal = present, torque on, no stow, no arm-pose check. None = no e-stop, carry on as before."""
+        v = start_check(self._estop, self._estop_t, time.monotonic())
+        if not v.stop:
+            return None
+        hold: tuple[bool, str] = (False, "skipped: the buses did not come back under ROS")
+        if hb_ok:
+            try:
+                hold = self._hold_arms()
+            except Exception as exc:  # noqa: BLE001  never let the report fail
+                hold = (False, f"{type(exc).__name__}: {exc}")
+        data["estop_after_run"] = {"reason": v.reason, "message": v.message, "hold_ok": bool(hold[0]), "hold": hold[1]}
+        self.get_logger().error(f"E-STOP at the hand-back ({v.reason}): arms held={hold[0]} ({hold[1]}); no stow")
+        return Outcome(False, v.reason, f"{v.message} while the hardware was handed back; arms {'held in place' if hold[0] else 'NOT confirmed held: ' + hold[1]}, no stow", data)
+
     def estop_abort(self, why: str) -> dict[str, Any]:
         """The e-stop during a policy: kill the rollout at once (SIGKILL), take the buses back, hold the arms where they are, camera on, wait for feedback.
         Kill, not a graceful stop: that would run return_to_initial_position (a motion) and the robot disconnect, which releases the arm torque."""
@@ -641,10 +657,16 @@ class MissionNode(Node):
         log_path = (self.run_dir or Path("/tmp")) / f"policy_{task['id']}.log"
         data["log"] = str(log_path)
         self._check_stop()
+        v0 = start_check(self._estop, self._estop_t, time.monotonic())
+        if v0.stop:                                          # never start a rollout (it would own the arms with nothing watching ROS's e-stop yet)
+            return Outcome(False, v0.reason, f"{v0.message}: no policy was started, nothing moved", data)
         ok, msg = self.handoff()
         data["handoff"] = msg
         if not ok:
             hb_ok, hb = self.handback()
+            late = self._estop_after_handback(data, hb_ok)
+            if late is not None:
+                return late
             return Outcome(False, "handoff", f"{msg} (handback: {hb})", data)
         outcome: Outcome
         try:
@@ -690,6 +712,9 @@ class MissionNode(Node):
             data["handback"] = hb
         if "estop_abort" in data:
             return outcome
+        late = self._estop_after_handback(data, hb_ok)
+        if late is not None:
+            return late
         if not hb_ok:
             return Outcome(False, "handback", f"hardware not back under ROS: {hb}", data)
         if outcome.ok and self.cfg["require_stowed_arms"]:

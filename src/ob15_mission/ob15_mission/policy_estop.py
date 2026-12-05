@@ -25,6 +25,18 @@ class Verdict:
     message: str = ""
 
 
+def start_check(value: bool | None, heard_t: float | None, now: float, stale_s: float = STALE_S) -> Verdict:
+    """The e-stop as seen at one instant, for the moments that are not the policy loop: before a policy starts and right after the hardware was handed back.
+    Latched = "estop"; never heard or silent for more than stale_s = unknown = "estop_stale" (same rule as cmd_vel_limiter and EstopWatch). Never raises."""
+    if value is True:
+        return Verdict(True, "estop", "the e-stop is latched")
+    if value is None or heard_t is None:
+        return Verdict(True, "estop_stale", "no /e_stop heard (is safety_monitor running?)")
+    if now - heard_t > stale_s:
+        return Verdict(True, "estop_stale", f"/e_stop silent for {now - heard_t:.1f} s (is safety_monitor running?)")
+    return Verdict(False)
+
+
 @dataclass
 class EstopWatch:
     """Call update() from the policy wait loop (every 0.2 s). Once it says stop it keeps saying so."""

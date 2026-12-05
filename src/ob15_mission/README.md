@@ -54,6 +54,12 @@ aborts the run with end reason `estop` / `estop_stale`:
 4. camera streams on, wait for camera + arm feedback.
 
 No stow (only on an explicit later request); the `require_stowed_arms` check is skipped and the outcome is a failure with the per-step report in `data.estop_abort`.
+
+**H7 (the two other moments).** (1) A policy is NEVER started while `/e_stop` is latched, never heard, or silent for more than 1 s: `run_policy` returns `estop` / `estop_stale`
+("no policy was started, nothing moved") before it touches the camera or the buses. (2) The check is repeated right after every hand-back (the e-stop may have come while
+the buses were being taken back and nothing watched it): if it is latched or unknown then, the arms are HELD (`readonly_torque true`: goal = present, torque stays on),
+the `require_stowed_arms` check is skipped, the outcome is `estop` / `estop_stale` with the report in `data.estop_after_run`. No stow after an e-stop, ever, until the e-stop
+is reset AND the operator asks for it.
 Known gaps: the lift's own failsafe (zero velocity) does not run on SIGKILL (the lift is not moving during a profile run: UNVERIFIED on hardware); the head motors are not in
 the hold group. Measure the latency and what keeps moving with `ob15_description/scripts/estop_probe.py` during a real run.
 

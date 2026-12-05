@@ -152,3 +152,91 @@ def test_the_policy_loop_is_wired_to_the_watch_and_never_stows_or_releases_torqu
     assert not re.search(r"stow|torque_enable|data=False", abort), "the abort must not stow or release torque"
     hold = text[text.index("    def _hold_arms"):text.index("    def estop_abort")]
     assert "data=True" in hold and "data=False" not in hold            # torque stays ON
+
+
+
+# ---- H7: refuse to start on an e-stop, hold at the hand-back -------------------------------------------------------------------------------------------------------
+from ob15_mission.policy_estop import start_check  # noqa: E402
+
+
+@pytest.mark.parametrize("value,heard,now,reason", [(True, 99.9, 100.0, "estop"), (True, None, 100.0, "estop"), (None, None, 100.0, "estop_stale"), (False, None, 100.0, "estop_stale"),
+                                                   (False, 98.9, 100.0, "estop_stale"), (None, 99.9, 100.0, "estop_stale")])
+def test_start_check_refuses_latched_unknown_or_silent(value, heard, now, reason):
+    v = start_check(value, heard, now)
+    assert v.stop and v.reason == reason and v.message
+
+
+def test_start_check_passes_a_fresh_false_and_the_edge_is_one_second():
+    assert not start_check(False, 99.5, 100.0).stop
+    assert not start_check(False, 99.0, 100.0).stop              # exactly stale_s old: still fresh (the same edge as EstopWatch)
+    assert start_check(False, 98.99, 100.0).stop
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _policy_me(estop, heard):
+    def boom(*_a, **_k):
+        raise AssertionError("the hardware must not be touched")
+    return SimpleNamespace(cfg={"policies_file": str(ROOT / "config" / "policies.yaml")}, _estop=estop, _estop_t=heard, run_dir=None, _check_stop=lambda: None,
+                           handoff=boom, handback=boom, _hold_arms=boom, _set_bus=boom, _set_camera=boom)
+
+
+@pytest.mark.parametrize("estop,heard_age,reason", [(True, 0.1, "estop"), (None, None, "estop_stale"), (False, 5.0, "estop_stale")])
+def test_run_policy_refuses_to_start_on_an_estop_and_touches_nothing(estop, heard_age, reason):
+    from ob15_mission.mission_node import MissionNode
+    me = _policy_me(estop, None if heard_age is None else time.monotonic() - heard_age)
+    out = MissionNode.run_policy(me, {"id": "t1", "params": {"profile": "handoff_check"}}, lambda _p: None)
+    assert out.ok is False and out.reason == reason and "no policy was started" in out.message
+
+
+def _late_me(estop, heard, hb_calls):
+    calls = hb_calls
+    return SimpleNamespace(_estop=estop, _estop_t=heard, get_logger=lambda: _Log(), _hold_arms=lambda: (calls.append("hold") or (True, "held")))
+
+
+def test_an_estop_at_the_handback_holds_the_arms_and_never_stows():
+    from ob15_mission.mission_node import MissionNode
+    calls = []
+    data = {}
+    out = MissionNode._estop_after_handback(_late_me(True, time.monotonic(), calls), data, True)
+    assert calls == ["hold"] and out.ok is False and out.reason == "estop" and "no stow" in out.message and data["estop_after_run"]["hold_ok"] is True
+
+
+def test_a_stale_estop_at_the_handback_also_holds():
+    from ob15_mission.mission_node import MissionNode
+    calls = []
+    out = MissionNode._estop_after_handback(_late_me(False, time.monotonic() - 5, calls), {}, True)
+    assert calls == ["hold"] and out.reason == "estop_stale"
+
+
+def test_no_estop_at_the_handback_changes_nothing():
+    from ob15_mission.mission_node import MissionNode
+    calls = []
+    assert MissionNode._estop_after_handback(_late_me(False, time.monotonic(), calls), {}, True) is None and calls == []
+
+
+def test_an_estop_with_the_buses_not_back_reports_the_hold_as_not_done_and_does_not_try_it():
+    from ob15_mission.mission_node import MissionNode
+    calls = []
+    data = {}
+    out = MissionNode._estop_after_handback(_late_me(True, time.monotonic(), calls), data, False)
+    assert calls == [] and data["estop_after_run"]["hold_ok"] is False and "NOT confirmed held" in out.message
+
+
+def test_a_hold_that_raises_is_a_failed_hold_not_an_exception():
+    from ob15_mission.mission_node import MissionNode
+    me = _late_me(True, time.monotonic(), [])
+    me._hold_arms = lambda: (_ for _ in ()).throw(RuntimeError("bus gone"))
+    out = MissionNode._estop_after_handback(me, {}, True)
+    assert out.reason == "estop" and "RuntimeError" in out.message
+
+
+def test_run_policy_wiring_checks_before_the_handoff_and_after_every_handback():
+    text = SRC.read_text()
+    body = text[text.index("    def run_policy"):text.index("    # ── dock / undock")]
+    assert body.index("start_check(") < body.index("self.handoff()")
+    assert body.count("self._estop_after_handback(") == 2
+    assert body.index("self._estop_after_handback(", body.index('if "estop_abort" in data:\n            return outcome')) < body.index('if not hb_ok:\n            return Outcome(False, "handback"')
+    late = text[text.index("    def _estop_after_handback"):text.index("    def estop_abort")]
+    assert "stowed" not in late.replace("no stow", "") and "data=False" not in late
