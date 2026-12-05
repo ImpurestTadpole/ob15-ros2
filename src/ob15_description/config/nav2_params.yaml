@@ -188,8 +188,13 @@ controller_server:
       allow_reversing: false
       use_rotate_to_heading: true
       rotate_to_heading_min_angle: 0.6
-      rotate_to_heading_angular_vel: 0.4
-      max_angular_accel: 0.6
+      # 2026-12-04 (H5): was 0.4 / 0.6. Humble RPP clamps the in-place turn to measured wz +- max_angular_accel/controller_hz, so from standstill the
+      # first command was 0.6/20 = 0.03 rad/s: below the base's turn threshold (kiwi angular_deadband 0.03, servo stiction ~0.12), so it never moved, the odom
+      # speed stayed 0 and the command never ramped (a final yaw error above the tolerance stalled the goal, "Failed to make progress"). 2.4/20 = 0.12 clears it.
+      # The tip-over limit is still the velocity_smoother's (wz max_accel 0.6 / max_decel 0.8), not this. The lower cruise (0.25) keeps the stop overshoot ~2 deg
+      # (the controller's own "slow down to stop" cap uses this accel). Model + test: test/test_rpp_final_turn.py.
+      rotate_to_heading_angular_vel: 0.25
+      max_angular_accel: 2.4
       min_approach_linear_velocity: 0.08       # above the kiwi deadband + stiction
       approach_velocity_scaling_dist: 0.2
       use_collision_detection: true
